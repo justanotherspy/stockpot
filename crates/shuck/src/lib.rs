@@ -33,8 +33,8 @@ use shuck_gh::{
     target::{self, Target},
 };
 
-/// `upgrade`, `setup` and `version --check` need releases to look at.
-const NO_CHANNEL: &str = "stockpot has no release channel yet";
+/// What `upgrade` and `version --check` say: there is no shuck to upgrade.
+const PART_OF: &str = "this shuck is part of stockpot, which Homebrew or cargo upgrades as one";
 
 /// The version of the envelope around `shuck all --json`.
 const COMBINED_SCHEMA: u32 = 1;
@@ -128,8 +128,12 @@ pub fn run(args: Vec<OsString>) -> i32 {
             // The monitor reads what follows its own name.
             return shuck_monitor::cli::run(args.into_iter().skip(2).collect());
         }
-        "upgrade" | "setup" => {
-            eprintln!("shuck: {NO_CHANNEL}: `shuck {cmd}` is not part of it.");
+        "upgrade" => {
+            eprintln!("shuck: {PART_OF}");
+            return 2;
+        }
+        "setup" => {
+            eprintln!("shuck: `stockpot setup` wires this one into Claude Code");
             return 2;
         }
         "version" => run_version(rest),
@@ -237,7 +241,7 @@ fn run_version(args: &[String]) -> Result<i32> {
     let p = parsed!(parse("shuck version", usage, &specs, args, 0));
     println!("shuck {}", env!("CARGO_PKG_VERSION"));
     if p.on("check") {
-        println!("{NO_CHANNEL}");
+        println!("{PART_OF}");
     }
     Ok(0)
 }

@@ -141,17 +141,21 @@ impl Confirm for StdinConfirm {
 
 /// Parse arguments and dispatch, returning the process exit code.
 pub fn run() -> i32 {
-    run_from(std::env::args_os())
+    dispatch(Cli::parse(), true)
 }
 
 /// [`run`] over a given command line (the program name first), for a binary
-/// that carries garlic next to other tools.
+/// that carries garlic next to other tools. That binary is upgraded as a
+/// whole, so `version` does not look for a newer garlic.
 pub fn run_from<I, T>(args: I) -> i32
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = Cli::parse_from(args);
+    dispatch(Cli::parse_from(args), false)
+}
+
+fn dispatch(cli: Cli, own_release: bool) -> i32 {
     let paths = Paths::resolve();
 
     let stdout = io::stdout();
@@ -169,6 +173,10 @@ where
     let remote = Remote::from_env();
 
     match command {
+        Command::Version if !own_release => {
+            let _ = writeln!(out, "garlic {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
         Command::Version => cmd_version(&paths, unix_now(), &mut StdinConfirm, &mut out),
         Command::Setup {
             plugin,
