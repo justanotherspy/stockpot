@@ -89,8 +89,7 @@ Left out on purpose:
 - **The mods in claude-plugins** (garlic's panel among them) have to be TypeScript,
   because Claude Code loads them. They keep working through the links.
 - `shuck upgrade` and `shuck setup`, because stockpot has no releases yet.
-- The templates, the tap, the renovate preset, the site and the acme repositories
-  are not tools.
+- The templates, the tap, the renovate preset and the site are not tools.
 
 ## Development
 
