@@ -71,8 +71,11 @@ scripts/render-cask.sh "$next" "file://$dist" > "$tap/Casks/stockpot.rb"
 brew upgrade --cask stockpot/try/stockpot
 [ -d "$(brew --prefix)/Caskroom/stockpot/$next" ] || fail "no Caskroom/stockpot/$next"
 [ ! -e "$(brew --prefix)/Caskroom/stockpot/$version" ] || fail "$version was left behind"
-for name in garlic garnish shuck devup; do
-  "$bin/$name" --help >/dev/null || fail "$name does not run after the upgrade"
+# `shuck --help` exits 2, as it always has, so these ask each for something it
+# answers with 0.
+for ask in "garlic --version" "garnish --version" "shuck --version" "devup --help"; do
+  # shellcheck disable=SC2086 # a name and one flag
+  HOME="$home" "$bin/"$ask >/dev/null || fail "'$ask' does not run after the upgrade"
 done
 
 step "take it out"

@@ -80,8 +80,9 @@ jobs:
             exit 1
           fi
       # Asked of the API, because a checkout can turn a tag into a plain ref.
-      # The tag ruleset is what refuses an unsigned one, when it is pushed.
-      - name: The tag must be annotated
+      # The signature is checked here because nothing else does: a ruleset's
+      # "require signed commits" looks at commits, never at the tag itself.
+      - name: The tag must be annotated and signed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -92,7 +93,8 @@ jobs:
           fi
           object="$(jq -r .object.sha <<< "$ref")"
           if [ "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)" != true ]; then
-            echo "::warning::GitHub did not verify the signature on $TAG"
+            echo "::error::GitHub did not verify a signature on $TAG; 'just tag' signs, and the key has to be a signing key at https://github.com/settings/keys"
+            exit 1
           fi
 
   build:
@@ -203,6 +205,20 @@ jobs:
           if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
           fi
+      # The cask pins these files' digests, so it is not made from a release
+      # that can still change.
+      - name: The release must be frozen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in 1 2 3 4 5; do
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .immutable)" = true ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::immutable releases are off; run scripts/release-settings.sh, delete release $TAG (keep the tag) and re-run all jobs"
+          exit 1
 
   # The cask is printed here and kept as an artifact: the approval is for
   # exactly that file.

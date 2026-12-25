@@ -13,8 +13,12 @@ for your approval.
 
    - The `release` environment: you as required reviewer, admins cannot bypass
      it, only `v*` tags deploy. The workflow refuses to start without it.
-   - Two tag rulesets: only admins create `v*` tags, and those are signed and
-     never move.
+   - A ruleset for `main`: changes come through a pull request with green CI,
+     because a release builds whatever is on `main` and runs no tests of its own.
+     An admin can still merge a red one, but not push past it.
+   - Two tag rulesets: only admins create `v*` tags, and those never move. The
+     signature is checked by the workflow, which refuses a tag GitHub cannot
+     verify.
    - Immutable releases: a published release's files are frozen.
 
    By hand it is

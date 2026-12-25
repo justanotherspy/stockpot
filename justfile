@@ -49,8 +49,8 @@ release-check version:
 # A signed tag vX.Y.Z on this commit, with the changelog section as message.
 [confirm("Create a signed release tag on this commit?")]
 tag version: (release-check version)
-    scripts/changelog-section.sh {{ quote(version) }} | git tag -s {{ quote("v" + version) }} --cleanup=verbatim -F -
-    @echo "Tagged. This releases it: git push origin v{{ version }}"
+    scripts/changelog-section.sh {{ quote(version) }} | git tag -s {{ quote("v" + trim_start_match(version, "v")) }} --cleanup=verbatim -F -
+    @echo "Tagged. This releases it: git push origin v{{ trim_start_match(version, "v") }}"
 
 # Lint the scripts and workflows (needs shellcheck, actionlint and zizmor).
 lint-release:

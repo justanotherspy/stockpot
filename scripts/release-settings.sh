@@ -7,8 +7,8 @@
 #   scripts/release-settings.sh
 #
 #   release environment  you approve, admins included, and only v* tags deploy
-#   tag rulesets         .github/rulesets: only admins make v* tags, which are
-#                        signed and never move
+#   rulesets             .github/rulesets: main takes pull requests with green
+#                        CI, only admins make v* tags, and those never move
 #   immutable releases   a published release's files and tag are frozen
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -54,7 +54,7 @@ case "$rules" in
     ;;
 esac
 
-echo "tag rulesets"
+echo "rulesets"
 existing="$(gh api "$repo/rulesets?per_page=100" --jq '.[] | "\(.id) \(.name)"')"
 for file in .github/rulesets/*.json; do
   name="$(jq -r .name "$file")"
