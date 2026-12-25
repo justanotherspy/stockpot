@@ -2,8 +2,9 @@
 //! compares what they print, how they exit and what they leave behind.
 //!
 //! The original is `tests/fixtures/devup-original.sh`, a verbatim copy. It
-//! needs bash and jq; without them these tests pass without checking anything.
-#![cfg(unix)]
+//! runs on Linux only (bash 4 and GNU stat; macOS ships bash 3.2), and needs jq:
+//! without it these tests pass without checking anything.
+#![cfg(target_os = "linux")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
