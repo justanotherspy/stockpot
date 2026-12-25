@@ -63,6 +63,8 @@ if grep '@@' <<< "$cask" >&2; then
   exit 1
 fi
 if [ "$#" -eq 2 ]; then
-  cask="${cask//"$released/v#{version}"/$base}"
+  # In a variable, because macOS's bash 3.2 ends a quoted pattern at its slash.
+  from="$released/v#{version}"
+  cask="${cask//"$from"/$base}"
 fi
 printf '%s\n' "$cask"

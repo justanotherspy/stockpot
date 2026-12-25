@@ -15,6 +15,7 @@ on:
 permissions: {}
 
 # One at a time, whatever the tag: two would race for the tap's main branch.
+# One that waits for approval counts, and a third tag cancels a waiting second.
 concurrency:
   group: release
   cancel-in-progress: false

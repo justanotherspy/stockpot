@@ -42,7 +42,9 @@ lock="$(awk '
 if grep -q '^## Unreleased' CHANGELOG.md; then
   fail "CHANGELOG.md still has an Unreleased section; name it \"## $version (YYYY-MM-DD)\""
 fi
-heading="$(scripts/changelog-section.sh "$version" | head -n 1)"
+# Not through `head`, which can stop reading first and fail the pipe.
+section="$(scripts/changelog-section.sh "$version")"
+heading="${section%%$'\n'*}"
 [[ "$heading" =~ ^[0-9.]+\ \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$ ]] ||
   fail "CHANGELOG.md: \"## $heading\" is not \"## $version (YYYY-MM-DD)\""
 [ -n "$(scripts/changelog-section.sh --body "$version")" ] ||

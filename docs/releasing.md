@@ -32,9 +32,10 @@ for your approval.
 
 ## Each release
 
-1. In a pull request: bump `version` in `Cargo.toml`, let `just check` update
-   `Cargo.lock`, and give the changelog section its heading,
-   `## X.Y.Z (YYYY-MM-DD)`. Collect changes under `## Unreleased` until then.
+1. In a pull request: bump `version` in `Cargo.toml`, run
+   `cargo update --workspace` to bring `Cargo.lock` along, and give the changelog
+   section its heading, `## X.Y.Z (YYYY-MM-DD)`. Collect changes under
+   `## Unreleased` until then.
 2. After the merge:
 
    ```sh
@@ -73,3 +74,6 @@ again.
 - The code: fix it on `main` and release the next version. A tag is never moved,
   and the tag of a deleted release cannot be used again. Delete a draft that was
   left over.
+- The next release does not start: one runs at a time, and one that waits for
+  your approval counts. Approve or reject it first. A third tag cancels the
+  second while that one waits, so re-run the second's workflow.
