@@ -17,9 +17,6 @@ use crate::{
     summary::Paint,
 };
 
-/// The cells Claude Code keeps for itself on each row.
-const HARNESS_PADDING: usize = 4;
-
 /// Render the payload on stdin to stdout.
 pub fn run(config: Option<&Path>) {
     std::panic::set_hook(Box::new(|info| {
@@ -32,7 +29,7 @@ pub fn run(config: Option<&Path>) {
     // A payload cut short still renders what it can.
     let _ = std::io::stdin().read_to_end(&mut bytes);
     let payload = String::from_utf8_lossy(&bytes);
-    let columns = std::env::var("COLUMNS").ok().and_then(|c| c.trim().parse().ok());
+    let columns = garnish::cli::env_columns();
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
 
     let mut text = garnish::render::render(&Request {
@@ -49,7 +46,8 @@ pub fn run(config: Option<&Path>) {
     }
     let dir = directory(&payload);
     let ci = dir.as_deref().map(snapshot::ci_last_known).unwrap_or_default();
-    let width = columns.unwrap_or(120).saturating_sub(HARNESS_PADDING).max(20);
+    // The width garnish's own rows get, its config's padding included.
+    let width = garnish::config::load(config, &garnish::modules::SCHEMAS).config.width(columns);
     text.push_str(&row(&time(), &ci, width, Paint(!no_color)));
     text.push('\n');
     // A closed stdout is Claude Code moving on, not an error.

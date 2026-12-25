@@ -150,7 +150,10 @@ fn reports_come_from_github_then_from_the_cache() {
     );
     assert!(stderr.contains("repository o/none not found"), "{stderr}");
     assert!(stderr.contains("no release channel yet"), "{stderr}");
-    assert!(stderr.contains("unknown command \"no-such-command\""), "{stderr}");
+    assert!(
+        stderr.contains("shuck monitor: ") && stderr.contains("\"no-such-command\""),
+        "{stderr}"
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.iter().filter(|p| *p == "/blob").count(), 1, "one log download: {seen:?}");
 }

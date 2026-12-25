@@ -185,7 +185,8 @@ impl App<'_> {
         };
         if !self.o.reviews_only {
             let mut jobs = self.client.list_jobs(owner, repo, &pr.head_sha)?;
-            let other = self.client.other_checks(owner, repo, &pr.head_sha)?;
+            let mut other = self.client.other_checks(owner, repo, &pr.head_sha)?;
+            other.append(&mut jobs.broken);
             // A finished job's log never changes: on the same commit the cached
             // one is parsed again under the current flags.
             let same = cached.as_ref().is_some_and(|c| c.pr.head_sha == pr.head_sha);

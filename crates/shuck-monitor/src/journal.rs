@@ -42,21 +42,28 @@ impl Journal {
     /// make one consumer's position skip another's events.
     pub fn open(paths: &Paths) -> Result<Self> {
         let mut events: Vec<Event> = Vec::new();
-        for line in
-            read_or_empty(&paths.journal).wrap_err("open event journal")?.split(|b| *b == b'\n')
-        {
+        let stored = read_or_empty(&paths.journal).wrap_err("open event journal")?;
+        for line in stored.split(|b| *b == b'\n') {
             let Ok(event) = serde_json::from_slice::<Event>(line) else { continue };
             if event.id > events.last().map_or(0, |e| e.id) {
                 events.push(event);
             }
         }
+        if stored.last().is_some_and(|b| *b != b'\n') {
+            // A line cut short would swallow the next one appended to it.
+            let _ = write_file_atomic(&paths.journal, &lines(&events));
+        }
         let raw = read_or_empty(&paths.cursors).wrap_err("read consumer cursors")?;
+        let marks: BTreeMap<String, u64> = serde_json::from_slice(&raw).unwrap_or_default();
+        // Past every cursor too: an id used twice is an event nobody is shown.
+        let last =
+            events.last().map_or(0, |e| e.id).max(marks.values().copied().max().unwrap_or(0));
         Ok(Self {
             path: paths.journal.clone(),
             cursors: paths.cursors.clone(),
-            next: events.last().map_or(1, |e| e.id.saturating_add(1)),
+            next: last.saturating_add(1),
             events,
-            marks: serde_json::from_slice(&raw).unwrap_or_default(),
+            marks,
         })
     }
 
@@ -186,6 +193,25 @@ mod tests {
 
     fn open(dir: &Path) -> Journal {
         Journal::open(&Paths::new(dir)).unwrap()
+    }
+
+    #[test]
+    fn a_line_cut_short_costs_one_event_and_no_id() {
+        let state = tempfile::tempdir().unwrap();
+        let paths = Paths::new(state.path());
+        let event = |t: &str| Event::new(Timestamp::now(), Kind::CiFailed, "o/r#7", t.into());
+        let mut journal = open(state.path());
+        journal.append(event("one"));
+        journal.append(event("two"));
+        assert_eq!(journal.drain("c", 0).len(), 2);
+        let whole = std::fs::read(&paths.journal).unwrap();
+        std::fs::write(&paths.journal, whole.get(..whole.len() - 9).unwrap()).unwrap();
+
+        let mut journal = open(state.path());
+        journal.append(event("three"));
+        let mut journal = open(state.path());
+        let titles: Vec<String> = journal.drain("c", 0).into_iter().map(|e| e.title).collect();
+        assert_eq!(titles, ["three"]);
     }
 
     #[test]

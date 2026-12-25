@@ -6,6 +6,7 @@
 //! backed up, and replaced by a rename.
 
 use std::{
+    collections::BTreeSet,
     io::Write,
     path::{Path, PathBuf},
 };
@@ -17,31 +18,48 @@ use color_eyre::{
 use serde_json::{Map, Value, json};
 
 /// Claude Code's event, its matcher, and the word `stockpot hook` takes.
-const HOOKS: [(&str, &str, &str); 5] = [
+const HOOKS: [(&str, &str, &str); 6] = [
     ("SessionStart", "startup", "session-start"),
+    ("SessionStart", "startup", WATCH),
     ("UserPromptSubmit", "", "prompt"),
     ("Stop", "", "stop"),
     ("SessionEnd", "", "session-end"),
     ("PostToolUse", "", "post-tool-use"),
 ];
 
+/// Starts the CI monitor only. `session-start` does that too, so this is for
+/// a session whose time the garlic plugin already keeps.
+const WATCH: &str = "watch";
+
 /// Change the settings file and say what changed.
 pub fn run(settings: Option<PathBuf>, remove: bool, dry_run: bool) -> Result<()> {
     let path = settings.map_or_else(default_path, Ok)?;
     // A settings file that is a link (dotfiles) is changed where it points.
-    let path = path.canonicalize().unwrap_or(path);
+    let path = resolve(path);
     let before = read(&path)?;
     let mut after = before.clone();
     let mut notes = Vec::new();
     if remove {
         unwire(&mut after)?;
+        let bak = path.with_extension("json.stockpot.bak");
+        if after != before && bak.exists() {
+            notes.push(format!(
+                "a garlic or garnish wiring that setup took over is not put back; it is in {}",
+                bak.display()
+            ));
+        }
     } else {
         wire(&mut after, &program(), &mut notes)?;
     }
-    let mut out = std::io::stdout().lock();
+    // Under --dry-run stdout is the file and nothing else.
     for note in &notes {
-        writeln!(out, "note: {note}")?;
+        if dry_run {
+            writeln!(std::io::stderr(), "note: {note}")?;
+        } else {
+            writeln!(std::io::stdout(), "note: {note}")?;
+        }
     }
+    let mut out = std::io::stdout().lock();
     if after == before {
         writeln!(out, "{}: nothing to change", path.display())?;
         return Ok(());
@@ -51,16 +69,29 @@ pub fn run(settings: Option<PathBuf>, remove: bool, dry_run: bool) -> Result<()>
         out.write_all(text.as_bytes())?;
         return Ok(());
     }
-    replace(&path, &text)?;
+    // The backup is the file from before stockpot, also the second time.
+    let untouched = matches!(wiring(&before), (line, 0) if !line.as_deref().is_some_and(runs_us));
+    replace(&path, &text, untouched)?;
     writeln!(out, "{}: {}", path.display(), if remove { "unwired" } else { "wired" })?;
     if path.with_extension("json.stockpot.bak").exists() {
         writeln!(
             out,
-            "the file as it was: {}",
+            "the file from before stockpot: {}",
             path.with_extension("json.stockpot.bak").display()
         )?;
     }
     Ok(())
+}
+
+/// The file itself when `path` is a link, one that dangles included.
+fn resolve(path: PathBuf) -> PathBuf {
+    if let Ok(file) = path.canonicalize() {
+        return file;
+    }
+    match (path.parent(), path.read_link()) {
+        (Some(dir), Ok(to)) => dir.join(to),
+        _ => path,
+    }
 }
 
 /// `~/.claude/settings.json`, or under `CLAUDE_CONFIG_DIR`.
@@ -115,10 +146,60 @@ fn quote(path: &str) -> String {
     }
 }
 
+/// The words of a command as written, a quoted part kept whole.
+fn words(command: &str) -> Vec<&str> {
+    let mut quote = None;
+    command
+        .split(|c: char| {
+            match quote {
+                Some(q) if c == q => quote = None,
+                None if c == '\'' || c == '"' => quote = Some(c),
+                _ => {}
+            }
+            quote.is_none() && c.is_whitespace()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// A command without the `NAME=value` words (and `env`) in front, and those.
+fn split_env(command: &str) -> (String, &str) {
+    let mut rest = command.trim_start();
+    let mut env = Vec::new();
+    while let Some(word) = words(rest).first().copied() {
+        let name = word.split_once('=').map(|(name, _)| name);
+        let assigns = name.is_some_and(|n| {
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if !assigns && word != "env" {
+            break;
+        }
+        env.push(word);
+        rest = rest.strip_prefix(word).unwrap_or_default().trim_start();
+    }
+    (env.join(" "), rest)
+}
+
+/// The `--config` among a garnish command's arguments, or `None` when there
+/// is anything `stockpot line` does not take.
+fn config_only(rest: &str) -> Option<String> {
+    let mut kept = Vec::new();
+    let mut all = words(rest).into_iter();
+    while let Some(word) = all.next() {
+        match word {
+            "render" | "line" | "garnish" => {}
+            "--config" => kept.extend([word, all.next()?]),
+            _ if word.starts_with("--config=") => kept.push(word),
+            _ => return None,
+        }
+    }
+    Some(kept.join(" "))
+}
+
 /// The program a command runs, without its directory, and the rest of the
 /// command. A quoted path may hold spaces.
 fn split_command(command: &str) -> (&str, &str) {
-    let command = command.trim_start();
+    let (_, command) = split_env(command);
     let (path, rest) = match command.chars().next() {
         Some(q @ ('\'' | '"')) => {
             command.trim_start_matches(q).split_once(q).unwrap_or((command, ""))
@@ -132,6 +213,11 @@ fn split_command(command: &str) -> (&str, &str) {
 /// (`stockpot-linux`).
 fn is_stockpot(name: &str) -> bool {
     name.starts_with("stockpot")
+}
+
+/// Whether a command runs this program.
+fn runs_us(command: &str) -> bool {
+    is_stockpot(split_command(command).0)
 }
 
 /// Whether a hook command is stockpot's, or garlic's own that it replaces.
@@ -165,7 +251,11 @@ fn wire(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> Result<
     let own_plugin = plugin_on(settings, "stockpot");
 
     status_line(settings, program, notes)?;
-    drop_our_hooks(settings)?;
+    for env in drop_hooks(settings, is_our_hook)? {
+        notes.push(format!(
+            "a hook ran with {env}; put that under `env` in the settings to keep it"
+        ));
+    }
     if own_plugin {
         notes.push("the stockpot plugin is on and brings its own hooks, so none were added".into());
         return Ok(());
@@ -181,7 +271,11 @@ fn wire(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> Result<
         notes.push("the shuck plugin is on, so its hook was not added".into());
     }
     for (event, matcher, word) in HOOKS {
-        let covered = if word == "post-tool-use" { shuck_plugin } else { garlic_plugin };
+        let covered = match word {
+            WATCH => shuck_plugin || !garlic_plugin,
+            "post-tool-use" => shuck_plugin,
+            _ => garlic_plugin,
+        };
         if covered {
             continue;
         }
@@ -212,9 +306,9 @@ fn status_line(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> 
         .unwrap_or_default()
         .to_owned();
     let rest = match split_command(&current) {
-        ("" | "garlic", _) => "",
-        ("garnish", rest) => rest,
-        (name, rest) if is_stockpot(name) => rest.strip_prefix("line").unwrap_or_default().trim(),
+        ("" | "garlic", _) => Some(String::new()),
+        ("garnish", rest) => config_only(rest),
+        (name, rest) if is_stockpot(name) => config_only(rest),
         (other, _) => {
             notes.push(format!(
                 "the status line runs {other}, which is not one of these tools, so it was kept"
@@ -222,16 +316,26 @@ fn status_line(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> 
             return Ok(());
         }
     };
+    let Some(rest) = rest else {
+        notes.push(format!(
+            "the status line runs `{current}`, which `stockpot line` cannot stand in for, so it \
+             was kept"
+        ));
+        return Ok(());
+    };
+    let (env, _) = split_env(&current);
     let line = object(settings, "statusLine")?;
     line.insert("type".into(), json!("command"));
-    line.insert("command".into(), json!(format!("{program} line {rest}").trim_end()));
+    line.insert("command".into(), json!(format!("{env} {program} line {rest}").trim()));
     line.entry("refreshInterval").or_insert(json!(1));
     Ok(())
 }
 
-/// Take our hook commands out, and the groups and events left empty by that.
-fn drop_our_hooks(settings: &mut Value) -> Result<()> {
-    let Some(hooks) = settings.get_mut("hooks") else { return Ok(()) };
+/// Take the hook commands `ours` picks out, and the groups and events left
+/// empty by that. Returns the environment words the commands had in front.
+fn drop_hooks(settings: &mut Value, ours: fn(&str) -> bool) -> Result<BTreeSet<String>> {
+    let mut envs = BTreeSet::new();
+    let Some(hooks) = settings.get_mut("hooks") else { return Ok(envs) };
     let hooks = hooks
         .as_object_mut()
         .ok_or_else(|| eyre!("`hooks` in the settings is not an object, so nothing was changed"))?;
@@ -244,7 +348,14 @@ fn drop_our_hooks(settings: &mut Value) -> Result<()> {
                 return true;
             };
             let had = list.len();
-            list.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(is_our_hook));
+            list.retain(|h| {
+                let Some(command) = h.get("command").and_then(Value::as_str) else { return true };
+                if !ours(command) {
+                    return true;
+                }
+                envs.insert(split_env(command).0);
+                false
+            });
             had == list.len() || !list.is_empty()
         });
         if groups.is_empty() && before > 0 {
@@ -259,29 +370,27 @@ fn drop_our_hooks(settings: &mut Value) -> Result<()> {
     {
         settings.shift_remove("hooks");
     }
-    Ok(())
+    envs.remove("");
+    Ok(envs)
 }
 
 fn unwire(settings: &mut Value) -> Result<()> {
-    drop_our_hooks(settings)?;
-    let ours = settings
-        .pointer("/statusLine/command")
-        .and_then(Value::as_str)
-        .is_some_and(|c| is_stockpot(split_command(c).0));
+    drop_hooks(settings, |c| runs_us(c) && is_our_hook(c))?;
+    let ours = settings.pointer("/statusLine/command").and_then(Value::as_str).is_some_and(runs_us);
     if ours && let Some(settings) = settings.as_object_mut() {
         settings.shift_remove("statusLine");
     }
     Ok(())
 }
 
-/// Write the file beside itself and rename it into place. The first backup
-/// is kept: it is the file from before stockpot.
-fn replace(path: &Path, text: &str) -> Result<()> {
+/// Write the file beside itself and rename it into place, keeping a copy of
+/// a file stockpot had not touched yet.
+fn replace(path: &Path, text: &str, untouched: bool) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let backup = path.with_extension("json.stockpot.bak");
-    if path.exists() && !backup.exists() {
+    if path.exists() && (untouched || !backup.exists()) {
         std::fs::copy(path, &backup).wrap_err("keeping a backup")?;
     }
     let temp = path.with_extension(format!("json.stockpot.{}", std::process::id()));
@@ -307,7 +416,7 @@ pub fn wiring(settings: &Value) -> (Option<String>, usize) {
         .filter_map(|g| g.get("hooks").and_then(Value::as_array))
         .flatten()
         .filter_map(|h| h.get("command").and_then(Value::as_str))
-        .filter(|c| is_stockpot(split_command(c).0))
+        .filter(|c| runs_us(c))
         .count();
     (line, hooks)
 }
@@ -329,6 +438,41 @@ mod tests {
         assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "stockpot hook stop");
         assert_eq!(s["hooks"].as_object().unwrap().len(), 5);
         assert!(notes.is_empty());
+    }
+
+    #[test]
+    fn a_status_line_keeps_working_however_it_was_spelled() {
+        for (before, after) in [
+            ("garnish render", "stockpot line"),
+            ("garnish --config ~/g.toml render", "stockpot line --config ~/g.toml"),
+            ("garnish --config='/a b/g.toml'", "stockpot line --config='/a b/g.toml'"),
+            ("stockpot garnish --config ~/g.toml", "stockpot line --config ~/g.toml"),
+            ("GARNISH_CONFIG=/x/g.toml garnish", "GARNISH_CONFIG=/x/g.toml stockpot line"),
+            ("garnish preview --all", "garnish preview --all"),
+        ] {
+            let (s, _) = wired(json!({"statusLine": {"type": "command", "command": before}}));
+            assert_eq!(s["statusLine"]["command"], after, "{before}");
+        }
+    }
+
+    #[test]
+    fn unwiring_leaves_the_originals_own_hooks() {
+        let before = json!({"hooks": {"Stop": [
+            {"matcher": "", "hooks": [{"type": "command", "command": "garlic hook stop"}]}
+        ]}});
+        let mut after = before.clone();
+        unwire(&mut after).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_hook_with_a_variable_in_front_is_taken_over_and_said() {
+        let command = "GARLIC_SYNC=blocking garlic hook stop";
+        let (s, notes) = wired(json!({"hooks": {"Stop": [
+            {"matcher": "", "hooks": [{"type": "command", "command": command}]}
+        ]}}));
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        assert!(notes.iter().any(|n| n.contains("GARLIC_SYNC=blocking")), "{notes:?}");
     }
 
     #[test]
@@ -361,6 +505,8 @@ mod tests {
         let (s, notes) = wired(json!({"enabledPlugins": {"garlic@justanotherspy": true}}));
         assert!(s["hooks"].get("Stop").is_none());
         assert!(s["hooks"].get("PostToolUse").is_some());
+        // Only the monitor starts here: garlic's plugin counts the session.
+        assert_eq!(s["hooks"]["SessionStart"][0]["hooks"][0]["command"], "stockpot hook watch");
         assert_eq!(notes.len(), 1);
     }
 

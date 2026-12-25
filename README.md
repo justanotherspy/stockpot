@@ -65,6 +65,23 @@ run beside it.
 | `crates/serve` | [dead-drop](https://github.com/justanotherspy/dead-drop) `ccd2f012f602` (TypeScript, Cloudflare Workers) and garlic's `backend/` (axum and Redis) | one server, with a queue and state on disk in place of Cloudflare Queues, KV and Redis |
 | `crates/stockpot` | new | the binary: dispatch, status, board, line, hook, mcp, link, setup, doctor |
 
+What the ports do differently, on purpose:
+
+- **CI verdicts.** The monitor no longer says "all checks passed" when an outside
+  check (Vercel, Codecov) goes red after the last job, when those checks could not
+  be read, or when a run has no job to show for it. It notices a new pull request
+  on a branch name that was used before, and a re-run that turned green between
+  two looks. A pull request that was green before anyone watched shows as passing.
+- **Reviews** fall back to REST when GraphQL is refused, and say so. **`shuck pins`**
+  takes flags after the directory. Dependabot alerts follow every page.
+  `--download-artifacts` is gone.
+- **`serve`** counts an IPv6 client by its /64, so one network is one client, and
+  closes a connection 60 s after its last answer. A drop that grows past Slack's
+  block limit is split. It has no limit on connections per address: keep it behind
+  a proxy.
+- **devup** refuses a manifest with an entry that is not an object, where the bash
+  one skipped it, and a module that exits 130 stops the run.
+
 Left out on purpose:
 
 - **hey-cli** is Basecamp's program, not one of these. `stockpot status` calls the
@@ -77,5 +94,5 @@ Left out on purpose:
 
 ## Development
 
-`just check` is the gate: format, clippy with every panic path denied, tests,
-doctests. `cargo build --release` makes the one binary.
+`just check` is the gate: format, clippy (panic paths denied in every crate but
+garlic, which keeps its own lints), tests, doctests. `cargo build --release` makes the one binary.

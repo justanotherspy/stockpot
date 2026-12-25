@@ -17,12 +17,14 @@ pub fn run(event: &str) {
         "post-tool-use" => {
             shuck_monitor::hook::run_hook(event, &mut payload.as_bytes(), &mut out);
         }
-        "session-start" => {
-            // Following the tree from the start is what gives the status line
-            // a CI verdict. What the monitor would say here is the plugin's
-            // stream to say, so it goes nowhere.
-            shuck_monitor::hook::run_hook(event, &mut payload.as_bytes(), &mut std::io::sink());
-            garlic::cli::hook_from_str(event, &payload, &mut out);
+        // Following the tree from the start is what gives the status line a CI
+        // verdict. The monitor has nothing to say here.
+        "watch" | "session-start" => {
+            let mut nowhere = std::io::sink();
+            shuck_monitor::hook::run_hook("follow", &mut payload.as_bytes(), &mut nowhere);
+            if event == "session-start" {
+                garlic::cli::hook_from_str(event, &payload, &mut out);
+            }
         }
         _ => {
             garlic::cli::hook_from_str(event, &payload, &mut out);

@@ -320,7 +320,14 @@ impl Daemon {
         let settled =
             (&w.owner, &w.repo, &w.branch) == (&checkout.owner, &checkout.repo, &checkout.branch);
         let recent = w.resolved.is_some_and(|at| since(now, at) < RESOLVE_INTERVAL);
-        if settled && (w.number != 0 || recent) {
+        // A finished pull request is worth asking past: the same branch may
+        // have opened another.
+        let over = self
+            .lock()
+            .targets
+            .get(&w.target())
+            .is_some_and(|t| matches!(t.lifecycle.as_str(), "merged" | "closed"));
+        if settled && (recent || (w.number != 0 && !over)) {
             return;
         }
 

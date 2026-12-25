@@ -172,7 +172,7 @@ fn update(options: &Options, env: &Env) -> Result<i32> {
         && !env.self_updated
         && source.path().is_some_and(|manifest| manifest.is_file())
     {
-        let updated = selfupdate::pull(dir);
+        let updated = selfupdate::pull(dir, &interrupt);
         if interrupt.seen() {
             return Ok(interrupted());
         }

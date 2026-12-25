@@ -97,6 +97,15 @@ pub fn save_config(paths: &Paths, config: &Config) -> std::io::Result<()> {
 /// If the config file is corrupt or has invalid TOML syntax, overwrite it with
 /// defaults and continue. This ensures hooks don't break after upgrades that
 /// change the config format. Missing keys are filled from defaults.
+/// The config as it is, or the defaults when it is missing or does not
+/// parse. Writes nothing, for a reader that promises not to.
+pub fn read_config(paths: &Paths) -> Config {
+    fs::read_to_string(paths.config())
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 pub fn load_config(paths: &Paths) -> Config {
     let path = paths.config();
     let contents = match fs::read_to_string(&path) {

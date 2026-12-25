@@ -16,11 +16,11 @@ fn job_rank(key: &str) -> (i128, i128) {
     parsed.map_or((-1, -1), |(id, attempt)| (id.into(), attempt.into()))
 }
 
-/// Sorts job keys by age and keeps the newest [`MAX_REMEMBERED`].
-pub fn trim_job_keys(mut keys: Vec<String>) -> Vec<String> {
+/// Sorts job keys by age and keeps the newest `keep`.
+pub fn trim_job_keys(mut keys: Vec<String>, keep: usize) -> Vec<String> {
     keys.sort_by(|a, b| job_rank(a).cmp(&job_rank(b)).then_with(|| a.cmp(b)));
     keys.dedup();
-    let drop = keys.len().saturating_sub(MAX_REMEMBERED);
+    let drop = keys.len().saturating_sub(keep);
     keys.split_off(drop)
 }
 
@@ -41,7 +41,7 @@ mod tests {
             (0..MAX_REMEMBERED).map(|i| format!("{}/1", 123_456_789_012 + i)).collect();
         keys.push("9999999999/1".to_owned());
         keys.push("garbage".to_owned());
-        let kept = trim_job_keys(keys);
+        let kept = trim_job_keys(keys, MAX_REMEMBERED);
         assert_eq!(kept.len(), MAX_REMEMBERED);
         assert!(!kept.contains(&"9999999999/1".to_owned()), "the shorter, older id goes first");
         assert!(!kept.contains(&"garbage".to_owned()));

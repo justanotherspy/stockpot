@@ -136,16 +136,25 @@ impl Client {
         }
         let mut child = command.spawn().map_err(|err| eyre!("start the shuck monitor: {err}"))?;
         // Reaped if it exits first, so a long-lived client leaves no zombie.
+        let (exited, gone) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = child.wait();
+            let _ = exited.send(());
         });
 
         let deadline = Instant::now() + START_TIMEOUT;
         let mut pause = Duration::from_millis(15);
         while Instant::now() < deadline {
-            std::thread::sleep(pause);
+            let dead = gone.recv_timeout(pause).is_ok();
+            // One that lost the race to another daemon exits too, so ask first.
             if self.send(&Request { op: Op::Ping, ..Request::default() }).is_ok() {
                 return Ok(());
+            }
+            if dead {
+                return Err(eyre!(
+                    "the shuck monitor stopped as soon as it started (see {})",
+                    self.paths.log.display()
+                ));
             }
             pause = pause.saturating_mul(2).min(Duration::from_millis(200));
         }

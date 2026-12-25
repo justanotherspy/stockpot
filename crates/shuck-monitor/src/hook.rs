@@ -64,6 +64,11 @@ pub(crate) fn run_hook_with(
     client.timeout = Some(TIMEOUT);
     match event {
         "session-start" => session_start(&client, &input, stdout),
+        // The same without the words, for a caller that has its own: asking
+        // for the status costs a round trip to GitHub.
+        "follow" => {
+            follow(&client, &input);
+        }
         "user-prompt-submit" => {
             client.auto_start = false;
             let _ = register(&client, &input);
@@ -150,14 +155,20 @@ fn starts_ci(command: &str) -> bool {
     })
 }
 
-/// Not installed by the plugin any more, but an older manifest may call it.
-fn session_start(client: &Client, input: &Input, stdout: &mut dyn Write) {
-    let Some((watch, dir)) = register(client, input) else { return };
+/// Registers the session's tree and starts its reading at the present.
+fn follow(client: &Client, input: &Input) -> Option<(Option<Watch>, PathBuf)> {
+    let found = register(client, input)?;
     let session = text(&input.session_id);
     // A resumed session picks up where it left off; a new one starts now.
     if !session.is_empty() && !matches!(text(&input.source), "resume" | "compact") {
         let _ = client.seek(session);
     }
+    Some(found)
+}
+
+/// Not installed by the plugin any more, but an older manifest may call it.
+fn session_start(client: &Client, input: &Input, stdout: &mut dyn Write) {
+    let Some((watch, dir)) = follow(client, input) else { return };
     let streaming = stream_serves(client.state_dir(), &dir);
     let context = session_context(watch.as_ref(), streaming, client.status("").ok().as_ref());
     let reply = serde_json::json!({

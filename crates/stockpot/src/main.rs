@@ -15,7 +15,7 @@ mod setup;
 mod snapshot;
 mod summary;
 
-use std::{ffi::OsString, path::PathBuf, process::ExitCode};
+use std::{ffi::OsString, io::Write as _, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
 
@@ -114,7 +114,28 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
     match route(&args) {
         Route::Tool(tool, args) => run_tool(&tool, args),
-        Route::Shared => shared(Cli::parse_from(args)),
+        Route::Shared => match Cli::try_parse_from(&args) {
+            Ok(cli) => shared(cli),
+            Err(e) => refused(&e, args.get(1).and_then(|w| w.to_str())),
+        },
+    }
+}
+
+/// A command line clap refuses. The status line and the hooks still exit 0:
+/// a failing status line is cleared, and a failing hook interrupts a session.
+fn refused(e: &clap::Error, word: Option<&str>) -> ExitCode {
+    let first = e.to_string().lines().next().unwrap_or_default().to_owned();
+    let first = first.trim_start_matches("error: ");
+    match word {
+        Some("line") if e.use_stderr() => {
+            let _ = writeln!(std::io::stdout(), "⚠ stockpot: {first}");
+            ExitCode::SUCCESS
+        }
+        Some("hook") if e.use_stderr() => {
+            let _ = writeln!(std::io::stderr(), "stockpot hook: {first}");
+            ExitCode::SUCCESS
+        }
+        _ => e.exit(),
     }
 }
 
@@ -144,9 +165,10 @@ fn route(args: &[OsString]) -> Route {
         "garlic" | "garnish" | "shuck" | "devup" | "serve" | "drop" => {
             Route::Tool(word.to_owned(), rest())
         }
-        // garnish respawns its own binary as `<exe> refresh ...` to refresh a
-        // cached module, and through a link that binary is this one.
-        "refresh" => Route::Tool("garnish".to_owned(), args.to_vec()),
+        // garnish respawns its own binary as `<exe> [--config FILE] refresh ...`
+        // to refresh a cached module, and that binary is this one. No shared
+        // command takes a flag before its name.
+        "refresh" | "--config" => Route::Tool("garnish".to_owned(), args.to_vec()),
         _ => Route::Shared,
     }
 }
@@ -248,6 +270,13 @@ mod tests {
         assert_eq!(
             route(&words("/opt/stockpot refresh --module diff")),
             Route::Tool("garnish".into(), words("/opt/stockpot refresh --module diff"))
+        );
+        assert_eq!(
+            route(&words("/opt/stockpot --config /c.toml refresh --module branch")),
+            Route::Tool(
+                "garnish".into(),
+                words("/opt/stockpot --config /c.toml refresh --module branch")
+            )
         );
     }
 }

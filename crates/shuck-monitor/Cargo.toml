@@ -10,7 +10,6 @@ description = "shuck's background monitor: follows working trees and turns CI an
 workspace = true
 
 [dependencies]
-clap.workspace = true
 color-eyre.workspace = true
 jiff.workspace = true
 serde.workspace = true
@@ -18,7 +17,6 @@ serde_json.workspace = true
 sha2.workspace = true
 shuck-core.workspace = true
 shuck-gh.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

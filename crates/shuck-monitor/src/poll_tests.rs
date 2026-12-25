@@ -235,6 +235,111 @@ fn a_re_run_is_judged_on_its_own_attempt() {
 }
 
 #[test]
+fn already_green_at_first_sight_is_known_and_not_said() {
+    let fake = fake();
+    fake.set(|c| c.passed = 3);
+    let first = PrState {
+        target: "o/r#7".into(),
+        owner: "o".into(),
+        repo: "r".into(),
+        number: 7,
+        ..PrState::default()
+    };
+    let (st, events) = poll(&fake, first, at(60));
+    assert!(of(&events, Kind::CiPassed).is_empty(), "{events:?}");
+    assert!(st.green);
+    fake.set(|c| c.cancelled = vec![failed(1, 99, "test", 60)]);
+    assert!(!poll(&fake, st.clone(), at(120)).0.green, "a cancelled check did not pass");
+    fake.set(|c| {
+        c.cancelled.clear();
+        c.running = vec![running(100, "test")];
+    });
+    assert!(!poll(&fake, st.clone(), at(120)).0.green, "one in flight has not passed");
+    fake.set(|c| {
+        c.running.clear();
+        c.passed = 0;
+    });
+    assert!(!poll(&fake, st, at(120)).0.green, "no checks at all is not a pass");
+}
+
+fn vercel() -> OtherCheck {
+    OtherCheck { name: "vercel".into(), conclusion: "failure".into(), url: String::new() }
+}
+
+#[test]
+fn an_outside_check_that_goes_red_late_is_still_said() {
+    let fake = fake();
+    fake.set(|c| c.running = vec![running(99, "test")]);
+    let (st, _) = poll(&fake, going(), at(60));
+    fake.set(|c| c.running.clear());
+    let (st, events) = poll(&fake, st, at(120));
+    assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
+    fake.set(|c| c.other = vec![vercel()]);
+    let (st, events) = poll(&fake, st, at(240));
+    assert_eq!(of(&events, Kind::CiFailed).len(), 1, "{events:?}");
+    assert_eq!(st.verdict, "failed");
+    assert!(poll(&fake, st, at(360)).1.is_empty(), "once");
+}
+
+#[test]
+fn nothing_passes_while_the_outside_checks_cannot_be_read() {
+    let fake = fake();
+    fake.set(|c| {
+        c.running = vec![running(99, "test")];
+        c.other = vec![vercel()];
+    });
+    let (st, _) = poll(&fake, going(), at(60));
+    fake.set(|c| {
+        c.running.clear();
+        c.passed = 1;
+        c.other_err = Some("502".into());
+    });
+    let (st, events) = poll(&fake, st, at(120));
+    assert!(of(&events, Kind::CiPassed).is_empty(), "{events:?}");
+    assert!(!st.green);
+    assert_eq!(st.failing, ["vercel"]);
+    fake.set(|c| c.other_err = None);
+    assert_eq!(of(&poll(&fake, st, at(240)).1, Kind::CiFailed).len(), 1);
+}
+
+#[test]
+fn a_run_with_no_job_to_show_is_a_failure() {
+    let fake = fake();
+    fake.set(|c| c.broken = vec![OtherCheck { name: "ci".into(), ..vercel() }]);
+    let (st, events) = poll(&fake, going(), at(60));
+    assert_eq!(of(&events, Kind::CiFailed).len(), 1, "{events:?}");
+    assert_eq!(st.failing, ["ci"]);
+}
+
+#[test]
+fn a_rerun_that_turned_green_between_rounds_is_seen() {
+    let fake = fake();
+    fake.set(|c| c.failed = vec![failed(1, 99, "test", 60)]);
+    let (st, _) = poll(&fake, going(), at(900));
+    assert_eq!(st.verdict, "failed");
+    fake.set(|c| {
+        c.failed.clear();
+        c.passed = 1;
+    });
+    let (st, events) = poll(&fake, st, at(1000));
+    assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
+    assert_eq!(st.verdict, "passed");
+}
+
+#[test]
+fn a_rate_limit_is_said_once_whatever_its_request_id() {
+    let fake = fake();
+    let refuse = |id: &str| Some(format!("API rate limit exceeded, include the request ID {id}"));
+    fake.set(|c| c.pr_err = refuse("AB:1"));
+    let (st, events) = poll(&fake, seen(), at(60));
+    assert_eq!(of(&events, Kind::Error).len(), 1, "{events:?}");
+    fake.set(|c| c.pr_err = refuse("CD:2"));
+    let (st, events) = poll(&fake, st, at(120));
+    assert!(events.is_empty(), "{events:?}");
+    assert!(st.last_error.contains("CD:2"));
+}
+
+#[test]
 fn green_after_running_is_said_once() {
     let fake = fake();
     fake.set(|c| c.running = vec![running(99, "test")]);
@@ -365,4 +470,36 @@ fn a_new_commit_forgets_the_old_ones_failures() {
     assert_eq!(st.head_sha, "fff0000aaa");
     assert_eq!(st.verdict, "");
     assert!(!st.failing.contains(&"test".to_owned()), "{:?}", st.failing);
+}
+
+#[test]
+fn watermarks_come_from_github_and_not_from_this_clock() {
+    let fake = fake();
+    let review = |id, state: &str, when| Review {
+        id,
+        state: state.into(),
+        body: "one blocker".into(),
+        user_login: "bob".into(),
+        submitted_at: Some(when),
+    };
+    let yesterday = at(-86_400);
+    fake.set(|c| c.reviews = vec![review(1, "APPROVED", yesterday)]);
+    let new = PrState {
+        target: "o/r#7".into(),
+        owner: "o".into(),
+        repo: "r".into(),
+        number: 7,
+        ..PrState::default()
+    };
+    // This machine runs a minute fast.
+    let (st, _) = poll(&fake, new, at(60));
+    assert_eq!(st.reviews_since, Some(yesterday));
+    fake.set(|c| {
+        c.fingerprint = "fp-2".into();
+        c.reviews.push(review(2, "CHANGES_REQUESTED", at(1)));
+    });
+    let (_, events) = poll(&fake, st, at(70));
+    let found = of(&events, Kind::ReviewSubmitted);
+    assert_eq!(found.len(), 1, "{events:?}");
+    assert_eq!(found[0].severity(), Severity::Action);
 }

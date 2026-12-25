@@ -106,7 +106,8 @@ impl Module {
             cadence: text(field("cadence")),
             requires: given(field("requires")).map(lines),
             update: given(field("update")).map(lines).unwrap_or_default(),
-            script: text(field("script")),
+            // The original asks whether it is empty, not whether it is there.
+            script: text(field("script")).filter(|script| !script.is_empty()),
             completions: text(field("completions").get("generate").unwrap_or(&Value::Null)),
         }
     }
@@ -373,5 +374,8 @@ mod tests {
         assert_eq!(b.required_tools(), ["x", "y"]);
         assert_eq!(b.script, None);
         assert_eq!(b.completions.as_deref(), Some("g"));
+        // An empty script is no script: the entry's commands run.
+        let empty = r#"{"a": {"script": "", "update": ["one"]}}"#;
+        assert_eq!(Manifest::parse(empty, Source::Embedded).unwrap().modules[0].script, None);
     }
 }

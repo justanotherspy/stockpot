@@ -2424,7 +2424,6 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "shuck"
 version = "0.1.0"
 dependencies = [
- "clap",
  "color-eyre",
  "jiff",
  "regex",
@@ -2465,7 +2464,6 @@ dependencies = [
 name = "shuck-monitor"
 version = "0.1.0"
 dependencies = [
- "clap",
  "color-eyre",
  "jiff",
  "serde",
@@ -2474,7 +2472,6 @@ dependencies = [
  "shuck-core",
  "shuck-gh",
  "tempfile",
- "uuid",
 ]
 
 [[package]]

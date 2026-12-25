@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
 };
 
-use color_eyre::Result;
+use color_eyre::{Result, eyre::bail};
 use garlic::format::format_duration;
 
 use crate::snapshot::{self, Snapshot};
@@ -27,7 +27,11 @@ pub fn run(json: bool, offline: bool, dir: Option<PathBuf>) -> Result<()> {
 
 /// The directory asked for, or the current one, as an absolute path.
 pub fn directory(dir: Option<PathBuf>) -> Result<PathBuf> {
-    Ok(std::path::absolute(dir.map_or_else(std::env::current_dir, Ok)?)?)
+    let dir = std::path::absolute(dir.map_or_else(std::env::current_dir, Ok)?)?;
+    if !dir.is_dir() {
+        bail!("{} is not a directory", dir.display());
+    }
+    Ok(dir)
 }
 
 /// ANSI colour, or none.

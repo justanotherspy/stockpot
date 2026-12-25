@@ -29,8 +29,8 @@ pub struct Standing {
     pub title: String,
     /// The commit the checks belong to.
     pub head_sha: String,
-    /// `passing`, `failing`, `running` or `unknown`. A commit whose checks were
-    /// over before the monitor first saw it, or that has none, is `unknown`.
+    /// `passing`, `failing`, `running` or `unknown`. A commit with no checks, or
+    /// with a cancelled one and nothing red, is `unknown`: neither is a pass.
     pub verdict: String,
     /// The checks that are red on this commit, by name.
     pub failed: Vec<String>,
@@ -50,7 +50,7 @@ impl Standing {
             "failing"
         } else if st.running > 0 {
             "running"
-        } else if st.verdict == "passed" {
+        } else if st.green {
             "passing"
         } else {
             "unknown"

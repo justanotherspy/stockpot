@@ -35,7 +35,8 @@ const FAINT: Color = Color::Rgb(0x4a, 0x52, 0x55);
 const GOOD: Color = Color::Rgb(0x7f, 0xb8, 0x8a);
 const WAIT: Color = Color::Rgb(0xd9, 0xa4, 0x5b);
 
-const LOOK_EVERY: Duration = Duration::from_secs(20);
+/// One look costs around ten GitHub calls, of 5000 an hour.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Run the board until `q`, or print one frame.
 pub fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<()> {

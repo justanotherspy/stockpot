@@ -145,6 +145,11 @@ const fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde hands the field over by reference")]
+const fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// One polled pull request's state.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -154,6 +159,9 @@ pub struct TargetStatus {
     /// "passed", "failed", or "" while checks run or none have registered.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub verdict: String,
+    /// Every check had passed at the last poll, said or not.
+    #[serde(skip_serializing_if = "is_false")]
+    pub green: bool,
     /// The commit the checks belong to.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub head_sha: String,

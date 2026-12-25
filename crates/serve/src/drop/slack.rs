@@ -90,11 +90,8 @@ fn cut(line: &str, room: usize) -> (&str, &str) {
     let (mut at, mut used) = (0_usize, 0_usize);
     let mut rest = line;
     while let Some(first) = rest.chars().next() {
-        let bytes = if first == '&' {
-            rest.find(';').map_or(1, |end| end + 1)
-        } else {
-            first.len_utf8()
-        };
+        let bytes =
+            if first == '&' { rest.find(';').map_or(1, |end| end + 1) } else { first.len_utf8() };
         let Some((token, tail)) = rest.split_at_checked(bytes) else { break };
         used += js_len(token);
         if used > room {
@@ -257,8 +254,12 @@ mod tests {
     fn sections(message: &str) -> (usize, String) {
         let payload = Payload { message: message.to_owned(), ..base() };
         let Formatted { blocks, .. } = format_message(&payload);
-        let texts: Vec<&str> =
-            blocks.as_array().unwrap().iter().map(|b| b["text"]["text"].as_str().unwrap()).collect();
+        let texts: Vec<&str> = blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"]["text"].as_str().unwrap())
+            .collect();
         assert!(texts.iter().all(|t| js_len(t) <= MAX_SECTION_CHARS), "a section is too long");
         let lines = texts[1..].iter().flat_map(|t| t.split('\n'));
         (texts.len() - 1, lines.map(|l| l.strip_prefix("> ").expect("a quoted line")).collect())

@@ -2,12 +2,7 @@
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
-use crate::{
-    TOOLS,
-    link::{self, Found},
-    setup, snapshot,
-    summary::Paint,
-};
+use crate::{TOOLS, setup, snapshot, summary::Paint};
 
 enum Mark {
     Good,
@@ -18,7 +13,7 @@ enum Mark {
 
 /// Print every check. The exit code is 1 when something is broken.
 pub fn run() -> ExitCode {
-    use std::io::IsTerminal as _;
+    use std::io::{IsTerminal as _, Write as _};
     let paint = Paint(std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
     let mut broken = false;
     for (mark, what, detail) in checks() {
@@ -30,7 +25,8 @@ pub fn run() -> ExitCode {
                 paint.red("✗")
             }
         };
-        println!("{mark} {what:<12} {detail}");
+        // A reader that stopped reading is not a failure.
+        let _ = writeln!(std::io::stdout(), "{mark} {what:<12} {detail}");
     }
     ExitCode::from(u8::from(broken))
 }
@@ -49,7 +45,7 @@ fn checks() -> Vec<(Mark, &'static str, String)> {
     };
     for tool in TOOLS {
         all.push(match first(tool) {
-            Some(p) if link::look(&p, &exe) == Found::Ours => {
+            Some(p) if p.canonicalize().is_ok_and(|p| p == exe) => {
                 (Mark::Good, tool, format!("{} is this binary", p.display()))
             }
             Some(p) => (
@@ -67,13 +63,13 @@ fn checks() -> Vec<(Mark, &'static str, String)> {
             (Some(line), hooks) if line.contains("stockpot") => (
                 Mark::Good,
                 "settings",
-                format!("status line and {hooks} hooks wired in {}", path.display()),
+                format!("status line and {hooks} hook(s) wired in {}", path.display()),
             ),
             (line, hooks) => (
                 Mark::Note,
                 "settings",
                 format!(
-                    "the status line runs {}, {hooks} hooks wired (stockpot setup wires them)",
+                    "the status line runs {}, {hooks} hook(s) wired (stockpot setup wires them)",
                     line.unwrap_or_else(|| "nothing".into())
                 ),
             ),

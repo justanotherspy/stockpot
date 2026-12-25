@@ -14,13 +14,16 @@ use serde_json::{Value, json};
 
 use crate::snapshot;
 
-const PROTOCOLS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+/// 2025-03-26 is left out: it is the one version that allows batches.
+const PROTOCOLS: [&str; 2] = ["2025-11-25", "2025-06-18"];
 
 /// Serve until stdin closes.
 pub fn run() -> Result<()> {
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
+    // By bytes: one bad character spoils one message, not the session.
+    for line in std::io::stdin().lock().split(b'\n') {
         let line = line?;
+        let line = String::from_utf8_lossy(&line);
         if line.trim().is_empty() {
             continue;
         }
@@ -37,7 +40,16 @@ fn answer(line: &str) -> Option<Value> {
     let Ok(message) = serde_json::from_str::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "parse error"));
     };
+    if !message.is_object() {
+        return Some(error(&Value::Null, -32600, "not a request"));
+    }
     let id = message.get("id")?.clone();
+    // An answer to something nobody asked.
+    if message.get("method").is_none()
+        && (message.get("result").is_some() || message.get("error").is_some())
+    {
+        return None;
+    }
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         return Some(error(&id, -32600, "not a request"));
     };

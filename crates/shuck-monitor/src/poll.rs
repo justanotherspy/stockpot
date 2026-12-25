@@ -87,6 +87,9 @@ pub struct PrState {
     pub failing: Vec<String>,
     /// How many jobs the last round saw in flight.
     pub running: usize,
+    /// The last round saw at least one job succeed and nothing red, cancelled
+    /// or in flight. A fact for the standing file, never an event.
+    pub green: bool,
     /// Ids of review events no reader has been handed yet.
     pub unread_reviews: Vec<u64>,
     /// A client brought the deadline forward; the poll in flight must not put
@@ -175,6 +178,7 @@ impl Poller {
             st.announced = false;
             st.verdict.clear();
             st.running = 0;
+            st.green = false;
             st.failing.clear();
             st.reported_jobs.clear();
         }
@@ -195,16 +199,43 @@ impl Poller {
         }
         // Only non-Actions checks that already went red show up here. Losing
         // them costs the verdict some precision, not the round its point.
-        let other =
-            self.client.other_checks(&st.owner, &st.repo, &pr.head_sha).unwrap_or_else(|err| {
-                self.log.line(&format!("other checks for {}: {err:#}", st.target));
-                Vec::new()
-            });
+        let other = self.client.other_checks(&st.owner, &st.repo, &pr.head_sha);
+        let complete = other.is_ok();
+        let mut other = other.unwrap_or_else(|err| {
+            self.log.line(&format!("other checks for {}: {err:#}", st.target));
+            Vec::new()
+        });
+        other.extend(jobs.broken.iter().cloned());
         let red = jobs.failed.iter().map(|j| &j.name).chain(other.iter().map(|c| &c.name));
-        st.failing = red.cloned().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut red: BTreeSet<String> = red.cloned().collect();
+        if !complete {
+            // What could not be read is as red as it last was.
+            red.extend(std::mem::take(&mut st.failing));
+        }
+        st.failing = red.into_iter().collect();
+        st.green = complete
+            && jobs.passed > 0
+            && st.running == 0
+            && st.failing.is_empty()
+            && jobs.cancelled.is_empty();
+
+        // A verdict stands only while what it was based on does: an outside
+        // check can go red after the last job, and a re-run can turn green
+        // between two rounds.
+        let gone_red = st.verdict == "passed" && !other.is_empty();
+        let gone_green =
+            st.verdict == "failed" && complete && st.running == 0 && st.failing.is_empty();
+        if gone_red || gone_green {
+            st.verdict.clear();
+            st.announced = true;
+        }
 
         let mut events = self.failure_events(st, pr, &jobs, now);
-        events.extend(verdict_event(st, pr, &jobs, &other, now));
+        // Without the outside checks "all passed" would be a guess, and one
+        // nothing takes back. The next round asks again.
+        if complete {
+            events.extend(verdict_event(st, pr, &jobs, &other, now));
+        }
         events
     }
 
@@ -231,7 +262,9 @@ impl Poller {
             if fresh.is_empty() {
                 continue;
             }
-            st.reported_jobs = trim_job_keys(std::mem::take(&mut st.reported_jobs));
+            // Never fewer than are failed now, or the oldest would be news again.
+            let keep = crate::sets::MAX_REMEMBERED.max(jobs.failed.len());
+            st.reported_jobs = trim_job_keys(std::mem::take(&mut st.reported_jobs), keep);
             "failed".clone_into(&mut st.verdict);
             events.push(self.run_failure_event(st, pr, &group, &fresh, now));
         }
@@ -525,10 +558,13 @@ fn fail(mut st: PrState, now: Timestamp, message: &str) -> (PrState, Vec<Event>)
     st.failures = st.failures.saturating_add(1);
     st.last_polled = Some(now);
     st.next_poll = Some(after(now, backoff(st.failures)));
-    if st.last_error == message {
+    // GitHub signs a rate limit refusal with a new request id every time.
+    let gist = |text: &str| text.split("request ID").next().unwrap_or_default().to_owned();
+    let known = gist(&st.last_error) == gist(message);
+    message.clone_into(&mut st.last_error);
+    if known {
         return (st, Vec::new());
     }
-    message.clone_into(&mut st.last_error);
     let title = format!("could not check {}", st.target);
     let event =
         Event { body: message.to_owned(), ..Event::new(now, Kind::Error, &st.target, title) };

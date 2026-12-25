@@ -227,6 +227,28 @@ fn a_poke_during_a_poll_is_not_lost() {
 }
 
 #[test]
+fn a_new_pull_request_on_a_reused_branch_is_found() {
+    let rig = rig();
+    let dir = rig.tree("a", "topic");
+    rig.follow(&dir);
+    rig.fake.set(|c| {
+        c.open_pr = Some(7);
+        c.pr = shuck_core::model::Pr {
+            number: 7,
+            head_sha: "abc".into(),
+            state: "closed".into(),
+            merged: true,
+            ..shuck_core::model::Pr::default()
+        };
+    });
+    rig.daemon.round(now());
+    rig.fake.set(|c| c.open_pr = Some(8));
+    rig.daemon.round(after(now(), SignedDuration::from_secs(3600)));
+    let numbers: Vec<u64> = rig.daemon.lock().watches.iter().map(|w| w.number).collect();
+    assert_eq!(numbers, [8]);
+}
+
+#[test]
 fn the_last_standing_is_readable_without_the_daemon() {
     let rig = rig();
     let dir = rig.tree("a", "topic");
@@ -438,4 +460,38 @@ fn a_pin_finding_is_reported_once_per_repository_and_only_when_subscribed() {
     assert!(scan(|_| false).is_empty());
     let title = ".github/workflows/ci.yml:4 uses actions/checkout@v4, which is not SHA-pinned";
     assert_eq!(scan(|_| true), [("o/r".to_owned(), title.to_owned())]);
+}
+
+#[test]
+fn two_trees_on_one_pull_request_cost_one_poll() {
+    let rig = rig();
+    rig.fake.set(|c| c.open_pr = Some(7));
+    for name in ["a", "b"] {
+        rig.follow(&rig.tree(name, "topic"));
+    }
+    rig.daemon.round(now());
+    assert_eq!(rig.fake.calls("get_pr"), 1);
+    assert_eq!(rig.daemon.lock().targets.len(), 1);
+    // And nothing more is asked until the target is due again.
+    rig.daemon.round(now());
+    assert_eq!(rig.fake.calls("get_pr"), 1);
+}
+
+#[test]
+fn a_failed_lookup_does_not_forget_what_was_reported() {
+    let rig = rig();
+    let watch = rig.follow(&rig.tree("a", "topic"));
+    rig.fake.set(|c| c.open_pr = Some(7));
+    rig.daemon.round(now());
+    rig.daemon.update_watch(&watch.id, |w| {
+        w.number = 0;
+        None
+    });
+    rig.daemon.retarget(now() + SignedDuration::from_secs(1));
+    assert!(rig.daemon.lock().targets.contains_key("o/r#7"));
+    let _ = rig.daemon.handle(&Request { op: Op::Unwatch, id: watch.id, ..Request::default() });
+    rig.daemon.retarget(now() + SignedDuration::from_secs(10));
+    assert!(rig.daemon.lock().targets.contains_key("o/r#7"));
+    rig.daemon.retarget(now() + SignedDuration::from_secs(400));
+    assert!(rig.daemon.lock().targets.is_empty());
 }

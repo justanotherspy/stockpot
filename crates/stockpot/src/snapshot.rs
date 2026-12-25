@@ -9,7 +9,7 @@ use std::{
 };
 
 use devup::PlanState;
-use garlic::{commands::status_json, config::load_config, paths::Paths, state::load_state};
+use garlic::{commands::status_json, config::read_config, paths::Paths, state::load_state};
 use serde::Serialize;
 
 /// One look at everything.
@@ -123,7 +123,7 @@ pub fn collect(dir: &Path, offline: bool) -> Snapshot {
 /// Today's time and the week behind it.
 pub fn time() -> Time {
     let paths = Paths::resolve();
-    let config = load_config(&paths);
+    let config = read_config(&paths);
     let state = load_state(&paths, config.reset_hour);
     let status = status_json(&state, &config, garlic::cli::unix_now());
     let number =

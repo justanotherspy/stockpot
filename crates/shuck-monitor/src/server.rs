@@ -47,6 +47,12 @@ impl std::error::Error for AlreadyRunning {}
 /// failure dials again first, because another daemon can win the race at either
 /// step.
 pub fn listen(path: &Path) -> Result<Listener> {
+    // Held while a stale socket is replaced, so two daemons starting together
+    // cannot each delete the other's.
+    let turn = fs::File::create(path.with_extension("lock"));
+    if let Ok(turn) = &turn {
+        let _ = turn.lock();
+    }
     let first = match bind(path) {
         Ok(listener) => return Ok(listener),
         Err(err) => err,
@@ -105,10 +111,27 @@ impl Daemon {
                 self.shutdown();
                 return;
             }
-            Ok(req) => self.handle(&req),
+            Ok(req) => {
+                let response = self.handle(&req);
+                if !respond(&mut conn, &response) && req.op == Op::Events && !req.peek {
+                    self.take_back(&req.consumer, &response);
+                }
+                return;
+            }
             Err(err) => Response::failed(format!("malformed monitor message: {err}")),
         };
         respond(&mut conn, &response);
+    }
+
+    /// Puts events back that were handed to a reader who had gone, unless the
+    /// consumer has read on since.
+    fn take_back(&self, consumer: &str, response: &Response) {
+        let Some(first) = response.events.first() else { return };
+        let mut state = self.lock();
+        if state.journal.cursor(consumer) == response.cursor {
+            state.journal.seek(consumer, first.id.saturating_sub(1));
+            self.wake.notify_all();
+        }
     }
 
     /// Answers one request.
@@ -141,6 +164,7 @@ impl Daemon {
             let targets = state.targets.iter().map(|(key, st)| TargetStatus {
                 target: key.clone(),
                 verdict: st.verdict.clone(),
+                green: st.green,
                 head_sha: st.head_sha.clone(),
                 lifecycle: st.lifecycle.clone(),
                 last_polled: st.last_polled,
@@ -244,12 +268,11 @@ impl Daemon {
     }
 }
 
-fn respond(conn: &mut Conn, response: &Response) {
-    if let Ok(mut raw) = serde_json::to_vec(response) {
-        raw.push(b'\n');
-        let _ = conn.write_all(&raw);
-        let _ = conn.flush();
-    }
+/// Sends the answer, and says whether it could be written.
+fn respond(conn: &mut Conn, response: &Response) -> bool {
+    let Ok(mut raw) = serde_json::to_vec(response) else { return false };
+    raw.push(b'\n');
+    conn.write_all(&raw).and_then(|()| conn.flush()).is_ok()
 }
 
 fn uptime(started: Timestamp) -> u64 {

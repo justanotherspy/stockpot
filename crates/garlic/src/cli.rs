@@ -295,7 +295,15 @@ pub fn hook_from_str(event: &str, payload: &str, out: &mut dyn Write) -> i32 {
         }
         "prompt" => {
             let now_local = Local::now().naive_local();
-            hook_prompt(&paths, remote.as_ref(), &session_id, now, now_local, false, out)
+            hook_prompt(
+                &paths,
+                remote.as_ref(),
+                &session_id,
+                now,
+                now_local,
+                false,
+                out,
+            )
         }
         "stop" => hook_stop(&paths, remote.as_ref(), &session_id, now, false),
         "session-end" => hook_session_end(&paths, remote.as_ref(), &session_id, now, false),

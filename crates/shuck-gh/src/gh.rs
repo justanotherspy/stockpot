@@ -155,6 +155,11 @@ pub struct Jobs {
     pub cancelled: Vec<JobResult>,
     /// Jobs still queued or running.
     pub running: Vec<RunningJob>,
+    /// Runs that ended badly without a job to show for it: a workflow file
+    /// that does not parse, most often. They have no log.
+    pub broken: Vec<OtherCheck>,
+    /// How many jobs succeeded. Without one, "nothing failed" is not "passed".
+    pub passed: usize,
 }
 
 /// Talks to the GitHub REST and GraphQL APIs.
@@ -296,6 +301,8 @@ fn classify_jobs(run: &Value, jobs: &[Value], out: &mut Jobs) {
             out.failed.push(job_result(run, job));
         } else if is_cancelled_conclusion(&conclusion) {
             out.cancelled.push(job_result(run, job));
+        } else if conclusion == "success" {
+            out.passed = out.passed.saturating_add(1);
         }
     }
 }
@@ -487,7 +494,26 @@ impl Client {
         let mut out = Jobs::default();
         for run in &runs {
             let jobs = self.run_jobs(owner, repo, num(run, "/id"), 0)?;
+            let running = out.running.len();
             classify_jobs(run, &jobs, &mut out);
+            let (status, conclusion) = (text(run, "/status"), text(run, "/conclusion"));
+            if !matches!(status.as_str(), "" | "completed") && out.running.len() == running {
+                // GitHub lists a job that `needs` another only once that one is
+                // done, so for a moment a run in flight has none in flight.
+                out.running.push(RunningJob {
+                    name: text(run, "/name"),
+                    status,
+                    workflow_name: text(run, "/name"),
+                    run_id: num(run, "/id"),
+                    run_attempt: num(run, "/run_attempt"),
+                    run_started_at: time(run, "/run_started_at"),
+                });
+            } else if jobs.is_empty()
+                && matches!(conclusion.as_str(), "failure" | "startup_failure" | "timed_out")
+            {
+                let (name, url) = (text(run, "/name"), text(run, "/html_url"));
+                out.broken.push(OtherCheck { name, conclusion, url });
+            }
         }
         Ok(out)
     }

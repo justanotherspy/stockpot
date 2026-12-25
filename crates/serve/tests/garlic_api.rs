@@ -273,6 +273,33 @@ async fn intervals_merge_unions_across_clients() {
 }
 
 #[tokio::test]
+async fn an_interval_too_large_to_total_is_refused_and_nothing_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = serve::state::store::FileStore::open(dir.path()).unwrap();
+    let app = build_router(AppState {
+        store: Arc::new(Store::Files(files)),
+        tokens: Arc::new(Tokens::parse(TOKEN)),
+        clock: Arc::new(TestClock::new(5_000.0, local_at(2026, 3, 16, 12, 0))),
+    });
+    let push = |body: &'static str| {
+        let request = Request::post("/v1/intervals")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::from(body))
+            .unwrap();
+        app.clone().oneshot(request)
+    };
+    let hour = r#"{"intervals":[{"session_id":"a","kind":"agent","start":1000,"end":4600}]}"#;
+    assert_eq!(push(hour).await.unwrap().status(), StatusCode::OK);
+    let endless =
+        r#"{"intervals":[{"session_id":"b","kind":"agent","start":-1.7e308,"end":1.7e308}]}"#;
+    assert_eq!(push(endless).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let answer = push("{}").await.unwrap();
+    let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["state"]["accumulated_minutes"], 60.0);
+}
+
+#[tokio::test]
 async fn intervals_check_nudges_reports_threshold() {
     let h = harness();
     // A single 2-minute span crosses both the 1- and 2-minute thresholds at

@@ -314,6 +314,52 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
     assert_eq!(ran(&world, command).stderr, "");
 }
 
+/// An ssh that outlives the fetch would read what is typed at the next sudo
+/// prompt, so it must be out of the terminal's foreground group and must not
+/// be left behind. Ctrl-C reaches only devup then, which ends the fetch.
+#[test]
+fn a_fetch_is_stopped_with_everything_it_started() {
+    if !has("git") {
+        eprintln!("skipped: no git");
+        return;
+    }
+    let world = World::new("{}", &[]);
+    let clone = world.repo();
+    git(&world, &clone, &["init", "-q", "-b", "main"]);
+    commit(&world, &clone, "never");
+    git(&world, &clone, &["remote", "add", "origin", "git@example.com:ada/devup.git"]);
+    let ssh = world.home("bin").join("ssh");
+    let note = world.home("notes").join("ssh");
+    // It takes no notice of a polite request, like one the terminal stopped.
+    let text = "#!/bin/bash\ntrap '' TERM INT\necho $$ $(ps -o pgid= -p $$) >\"$NOTE.new\"\n\
+                mv \"$NOTE.new\" \"$NOTE\"\nwhile :; do sleep 0.1; done\n";
+    write_script(&ssh, text);
+    let mut command = world.port("home", &[]);
+    command.env("GIT_SSH_COMMAND", &ssh).env("NOTE", &note).process_group(0);
+    let start = Instant::now();
+    let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    while !note.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10), "ssh was never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let noted = fs::read_to_string(&note).unwrap();
+    let (pid, group) = noted.trim().split_once(' ').unwrap();
+    let devup = child.id().to_string();
+    assert_ne!(group.trim(), devup, "ssh can read the terminal");
+    assert!(Command::new("kill").args(["-INT", &devup]).status().unwrap().success());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "\ndevup: interrupted\n");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(start.elapsed() < Duration::from_secs(14), "waited for the time limit");
+    let alive = || Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap().stdout;
+    let gone = || matches!(alive().trim_ascii(), [] | [b'Z', ..]);
+    while !gone() {
+        assert!(start.elapsed() < Duration::from_secs(14), "ssh was left behind");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A command must be able to ask a question on the terminal.
 #[test]
 fn stdin_reaches_the_commands() {

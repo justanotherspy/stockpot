@@ -336,9 +336,20 @@ pub fn runs_garnish(command: &str, home: Option<&Path>) -> bool {
 /// shell would split (or there is none to expand), so that it runs no
 /// garnish at all.
 fn program_at(words: &[Word], command: &str, home: Option<&Path>) -> Option<usize> {
-    let at = garnish_at(words, command)?;
+    let at = garnish_at(words, command).or_else(|| stockpot_at(words, command))?;
     let program = words.get(at)?;
     (program.home.is_none() || program.expanded(home).is_some()).then_some(at)
+}
+
+/// The word after which the arguments are garnish's in `stockpot line ...`
+/// and `stockpot garnish ...`, which render through this library.
+fn stockpot_at(words: &[Word], command: &str) -> Option<usize> {
+    let raw = |w: &Word| command.get(w.start..w.end).unwrap_or_default();
+    let at = words.iter().position(|w| !is_assignment(raw(w)))?;
+    let program = Path::new(&words.get(at)?.text).file_name()?.to_str()?;
+    let next = at.saturating_add(1);
+    let word = words.get(next)?.text.as_str();
+    (program.starts_with("stockpot") && matches!(word, "line" | "garnish")).then_some(next)
 }
 
 /// Each `--config` (or `--config=`) value among a garnish command's
@@ -397,6 +408,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
     let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     absolute(a) == absolute(b)
         || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
+/// The command that runs garnish at `path`. Inside stockpot a bare path is
+/// another command, so garnish's name goes after it.
+fn command_word(path: &str) -> String {
+    let name = Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let inner = if name.starts_with("stockpot") { " garnish" } else { "" };
+    format!("{}{inner}", shell_quote(path))
 }
 
 /// The path this binary is known by, for `install --absolute`: the first
@@ -954,7 +973,7 @@ impl Steps {
                 .map_err(|e| Refusal::Io(format!("locating this binary: {e}")))?;
             let argv0 = std::env::args_os().next().map(PathBuf::from);
             let path = launcher(&exe, std::env::var_os("PATH").as_deref(), argv0.as_deref());
-            shell_quote(&utf8(path, "this binary's path")?)
+            command_word(&utf8(path, "this binary's path")?)
         } else {
             "garnish".to_owned()
         };
@@ -1202,6 +1221,18 @@ fn seeded(padding: Option<u64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stockpot_command_names_the_config_its_ticks_read() {
+        let config = |command: &str| command_config(command, Some(Path::new("/home/d")));
+        let file = |p: &str| Some(CommandConfig::File(PathBuf::from(p)));
+        assert_eq!(config("stockpot line --config ~/g.toml"), file("/home/d/g.toml"));
+        assert_eq!(config("/opt/stockpot garnish --config=/g.toml"), file("/g.toml"));
+        assert_eq!(config("GARNISH_CONFIG=/e.toml stockpot line"), file("/e.toml"));
+        assert_eq!(config("stockpot board --config /g.toml"), None);
+        assert_eq!(command_word("/opt/stockpot"), "/opt/stockpot garnish");
+        assert_eq!(command_word("/opt/garnish"), "/opt/garnish");
+    }
 
     fn plan(dir: &Path) -> Plan {
         Plan {

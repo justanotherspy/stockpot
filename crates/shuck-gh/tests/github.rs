@@ -186,6 +186,37 @@ fn jobs_sort_into_failed_cancelled_and_running() {
 }
 
 #[test]
+fn a_run_counts_even_without_a_job_to_show() {
+    let m = serve(|line, _, _| {
+        if line.contains("/actions/runs?head_sha=abc") {
+            json(
+                r#"{"workflow_runs":[
+                {"id":5,"name":"release","status":"in_progress","conclusion":null,"run_attempt":1},
+                {"id":6,"name":"broken","status":"completed","conclusion":"startup_failure","html_url":"u"},
+                {"id":7,"name":"fine","status":"completed","conclusion":"success"}]}"#,
+            )
+        } else if line.contains("/runs/6/") {
+            json(r#"{"jobs":[]}"#)
+        } else {
+            json(r#"{"jobs":[{"id":2,"name":"ok","status":"completed","conclusion":"success"}]}"#)
+        }
+    });
+    let jobs = Client::with_base("t", &m.base).list_jobs("o", "r", "abc").unwrap();
+    assert_eq!(jobs.passed, 2);
+    let running: Vec<_> = jobs.running.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(running, ["release"], "its next job is not listed yet");
+    let broken: Vec<_> = jobs.broken.iter().map(|b| (b.name.as_str(), b.url.as_str())).collect();
+    assert_eq!(broken, [("broken", "u")]);
+}
+
+#[test]
+fn a_job_log_sent_straight_back_is_the_log() {
+    let m = serve(|_, _, _| status(200, "2026-01-01T00:00:00Z hello\n"));
+    let log = Client::with_base("t", &m.base).job_log("o", "r", 7).unwrap();
+    assert_eq!(log, "2026-01-01T00:00:00Z hello\n");
+}
+
+#[test]
 fn other_checks_leave_actions_out_and_include_old_statuses() {
     let m = serve(|line, _, _| {
         if line.contains("/check-runs") {

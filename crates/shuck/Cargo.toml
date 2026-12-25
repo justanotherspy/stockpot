@@ -10,7 +10,6 @@ description = "The shuck command line: failing CI step logs, reviews, security a
 workspace = true
 
 [dependencies]
-clap.workspace = true
 color-eyre.workspace = true
 jiff.workspace = true
 regex.workspace = true

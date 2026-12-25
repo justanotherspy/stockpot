@@ -310,6 +310,27 @@ fn a_second_server_on_the_same_data_is_refused() {
 }
 
 #[test]
+fn a_garlic_body_without_a_token_is_not_waited_for() {
+    let data = tempfile::tempdir().unwrap();
+    let server = Server::start(data.path(), &[("GARLIC_AUTH_TOKENS", "right")], &[]);
+    let answer = |token: &str| {
+        let mut stream = TcpStream::connect(&server.addr).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // The body is announced and never sent.
+        write!(
+            stream,
+            "POST /v1/reset HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\n\
+             content-length: 2000000\r\n\r\n"
+        )
+        .unwrap();
+        let mut head = [0_u8; 12];
+        stream.read_exact(&mut head).map(|()| String::from_utf8_lossy(&head).into_owned())
+    };
+    assert_eq!(answer("wrong").unwrap(), "HTTP/1.1 401");
+    assert!(answer("right").is_err(), "a known client's body is waited for");
+}
+
+#[test]
 fn only_a_trusted_header_changes_the_address_counted() {
     let data = tempfile::tempdir().unwrap();
     let body = json!({"message": "hi"});

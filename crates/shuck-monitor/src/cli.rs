@@ -68,12 +68,12 @@ pub fn run(args: Vec<OsString>) -> i32 {
         "stream" => stream(&args),
         "poke" => poke(&args),
         "stop" => stop(&args),
-        "run" => run_daemon(&args),
-        "log" => log(),
-        "hook" => hook(&args),
+        "run" | "start" => run_daemon(&args),
+        "log" | "logs" => log(),
+        "hook" => return hook(&args),
         "help" => return help(),
         other => {
-            let _ = writeln!(stderr(), "shuck monitor: unknown command \"{other}\"\n");
+            let _ = writeln!(stderr(), "shuck monitor: unknown subcommand \"{other}\"\n");
             let _ = write!(stderr(), "{USAGE}");
             return 2;
         }
@@ -322,6 +322,7 @@ fn target_line(t: &TargetStatus, now: Timestamp) -> String {
     let verdict = match t.verdict.as_str() {
         "passed" => "CI green",
         "failed" => "CI FAILING",
+        _ if t.green => "CI green",
         _ => "CI running or not started",
     };
     let mut parts = vec![verdict.to_owned()];
@@ -384,12 +385,17 @@ fn log() -> Result<()> {
     Ok(())
 }
 
-fn hook(args: &[String]) -> Result<()> {
+fn hook(args: &[String]) -> i32 {
     let Some(event) = args.first() else {
-        bail!("which hook? (session-start, user-prompt-submit, post-tool-use, stop, session-end)");
+        let _ = writeln!(
+            stderr(),
+            "shuck monitor hook: which hook? (session-start, user-prompt-submit, post-tool-use, \
+             stop, session-end)"
+        );
+        return 2;
     };
     run_hook(event, stdin(), &mut stdout());
-    Ok(())
+    0
 }
 
 fn events(args: &[String]) -> Result<()> {

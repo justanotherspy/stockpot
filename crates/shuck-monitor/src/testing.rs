@@ -38,8 +38,11 @@ pub struct Canned {
     pub failed: Vec<JobResult>,
     pub cancelled: Vec<JobResult>,
     pub running: Vec<RunningJob>,
+    pub passed: usize,
+    pub broken: Vec<OtherCheck>,
     pub jobs_err: Option<String>,
     pub other: Vec<OtherCheck>,
+    pub other_err: Option<String>,
     pub job_log: String,
     pub job_log_err: Option<String>,
     pub fingerprint: String,
@@ -100,12 +103,14 @@ impl GitHub for Fake {
                 failed: c.failed.clone(),
                 cancelled: c.cancelled.clone(),
                 running: c.running.clone(),
+                passed: c.passed,
+                broken: c.broken.clone(),
             };
             (jobs, c.jobs_err.clone())
         })
     }
     fn other_checks(&self, _: &str, _: &str, _: &str) -> Result<Vec<OtherCheck>> {
-        self.ask("other_checks", |c| (c.other.clone(), None))
+        self.ask("other_checks", |c| (c.other.clone(), c.other_err.clone()))
     }
     fn job_log(&self, _: &str, _: &str, _: u64) -> Result<String> {
         self.ask("job_log", |c| (c.job_log.clone(), c.job_log_err.clone()))
