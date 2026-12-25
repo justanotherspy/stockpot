@@ -35,7 +35,14 @@ The point of one binary is what the tools can do together:
 ## Install
 
 ```sh
-cargo install --path crates/stockpot --locked
+brew install --cask justanotherspy/tap/stockpot
+```
+
+That is a prebuilt binary, for macOS and Linux on Intel and Arm. With a Rust
+nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot`
+builds the same thing. Then:
+
+```sh
 stockpot link      # garlic, garnish, shuck and devup become links to it
 stockpot setup     # wire the status line and hooks into Claude Code (--dry-run to look first)
 stockpot doctor    # what is wired, what is missing, what to do about it
@@ -46,6 +53,14 @@ stockpot doctor    # what is wired, what is missing, what to do about it
 settings file from before as `settings.json.stockpot.bak`, leaves a status line
 that is not one of these tools alone, and adds no hook that an enabled garlic or
 shuck plugin already brings.
+
+If garlic, garnish or shuck came from the same tap, uninstall those casks before
+`stockpot link` (without `--zap`, which deletes their state). Homebrew would
+otherwise trip over the replaced links at their next upgrade.
+
+`brew upgrade --cask stockpot` upgrades every tool at once, and the links and
+settings follow. Before `brew uninstall`, run `stockpot setup --remove` and
+`stockpot link --remove`.
 
 garlic, garnish and devup keep their state where they keep it today, so nothing
 has to be migrated and going back is a matter of removing the links. The shuck
@@ -88,10 +103,13 @@ Left out on purpose:
   installed `hey` for one number, the unseen count.
 - **The mods in claude-plugins** (garlic's panel among them) have to be TypeScript,
   because Claude Code loads them. They keep working through the links.
-- `shuck upgrade` and `shuck setup`, because stockpot has no releases yet.
+- `shuck upgrade` and `shuck setup`: Homebrew does the first and `stockpot setup`
+  the second.
 - The templates, the tap, the renovate preset and the site are not tools.
 
 ## Development
 
 `just check` is the gate: format, clippy (panic paths denied in every crate but
 garlic, which keeps its own lints), tests, doctests. `cargo build --release` makes the one binary.
+
+A release is a signed tag: [docs/releasing.md](docs/releasing.md).

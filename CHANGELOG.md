@@ -1,0 +1,20 @@
+# Changelog
+
+What changed for someone who uses stockpot. A version's section is its tag
+message and its release notes ([docs/releasing.md](docs/releasing.md)).
+
+## 0.1.0 (2026-12-25)
+
+First release: garlic, garnish, shuck, devup and dead-drop as one binary.
+
+- `brew install --cask justanotherspy/tap/stockpot`, for macOS and Linux on
+  Intel and Arm. The Linux builds are static and run on any distribution.
+- `stockpot` shows time, CI, action pins, toolchain, mail and drops at once.
+  `stockpot board` keeps that on screen, and `stockpot status --json` hands it
+  to a script.
+- `stockpot line`, `stockpot hook` and `stockpot mcp` put all of it into Claude
+  Code. `stockpot setup` wires the first two.
+- `stockpot link` makes the binary answer to `garlic`, `garnish`, `shuck` and
+  `devup`.
+- `stockpot serve` is dead-drop's ingest and garlic's shared state in one
+  server.
