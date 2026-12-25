@@ -4,25 +4,24 @@ cask "stockpot" do
   version "@@VERSION@@"
 
   on_macos do
-    on_intel do
-      sha256 "@@SHA_MAC_INTEL@@"
-      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-x86_64-apple-darwin.tar.gz"
-    end
     on_arm do
       sha256 "@@SHA_MAC_ARM@@"
       url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-aarch64-apple-darwin.tar.gz"
     end
+    on_intel do
+      sha256 "@@SHA_MAC_INTEL@@"
+      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-x86_64-apple-darwin.tar.gz"
+    end
   end
-
   # Static builds, so they run on any distribution.
   on_linux do
-    on_intel do
-      sha256 "@@SHA_LINUX_INTEL@@"
-      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-x86_64-unknown-linux-musl.tar.gz"
-    end
     on_arm do
       sha256 "@@SHA_LINUX_ARM@@"
       url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-aarch64-unknown-linux-musl.tar.gz"
+    end
+    on_intel do
+      sha256 "@@SHA_LINUX_INTEL@@"
+      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-x86_64-unknown-linux-musl.tar.gz"
     end
   end
 

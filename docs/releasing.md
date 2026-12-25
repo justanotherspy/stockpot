@@ -68,7 +68,9 @@ again.
 
 ## When a job fails
 
-- A setting, a runner or octo-sts: fix it and re-run the failed jobs. Never
+- A Mac job that was cancelled without a single step: GitHub found no machine for
+  it within 15 minutes. Re-run the failed jobs.
+- A setting or octo-sts: fix it and re-run the failed jobs. Never
   re-run all jobs once `publish pre-release` has passed, because that release is
   frozen. octo-sts keeps a trust policy for a few minutes after it changes.
 - The code: fix it on `main` and release the next version. A tag is never moved,

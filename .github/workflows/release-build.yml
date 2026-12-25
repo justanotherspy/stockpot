@@ -153,7 +153,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # The Intel Mac runs the cross-built archive, which nothing else does.
+        # It is also there when GitHub has no Apple silicon to spare.
+        os: [macos-latest, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
