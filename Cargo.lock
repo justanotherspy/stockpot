@@ -758,12 +758,11 @@ dependencies = [
 name = "devup"
 version = "0.1.0"
 dependencies = [
- "clap",
  "color-eyre",
- "jiff",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -2378,6 +2377,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "tower",
  "unicode-normalization",
  "ureq",
  "uuid",
@@ -2446,7 +2446,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "unicode-width",
 ]
 
 [[package]]

@@ -275,6 +275,27 @@ impl std::error::Error for Quiet {}
 /// becomes [`std::process::ExitCode::FAILURE`] instead, and `render` itself
 /// never fails.
 pub fn run() -> Result<std::process::ExitCode> {
+    run_from(std::env::args_os())
+}
+
+/// The command line [`run_from`] was given.
+static ARGS: std::sync::OnceLock<Vec<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// The command line being run: [`run_from`]'s, else the process's own.
+fn args() -> Vec<std::ffi::OsString> {
+    ARGS.get().cloned().unwrap_or_else(|| std::env::args_os().collect())
+}
+
+/// [`run`] over a given command line (the program name first), for a binary
+/// that carries garnish next to other tools. Only the first call's arguments
+/// count, since a process runs one command.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_from(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<std::process::ExitCode> {
+    ARGS.get_or_init(|| args.into_iter().collect());
     match run_command() {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
         Err(e) if e.downcast_ref::<Quiet>().is_some() => Ok(std::process::ExitCode::FAILURE),
@@ -330,7 +351,7 @@ fn names_a_subcommand() -> bool {
     let other = |arg: &std::ffi::OsStr| {
         command.get_subcommands().any(|s| s.get_name() != "render" && arg == s.get_name())
     };
-    std::env::args_os().skip(1).any(|arg| other(&arg))
+    args().into_iter().skip(1).any(|arg| other(&arg))
 }
 
 /// Debug builds only: set, a tick panics before it renders, so the
@@ -365,7 +386,7 @@ fn test_panic() {
 }
 
 fn run_command() -> Result<()> {
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse_from(args()) {
         Ok(cli) => cli,
         Err(e) => return parse_failure(&e),
     };

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# devup module: golangci-lint — official install script, pinned to latest tag.
+set -u
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+section_golangci_lint() {
+    # Excluded from the gobin module on purpose: upstream advises against
+    # `go install` for golangci-lint (unpinned, unreproducible builds) and
+    # documents this install script instead. Installs over the existing
+    # binary, wherever it currently lives.
+    command -v golangci-lint >/dev/null || return 90
+    local current latest bindir
+    current="$(golangci-lint version 2>/dev/null | sed -n 's/.*version \([0-9][^ ]*\).*/\1/p')"
+    latest="$(github_latest_tag golangci/golangci-lint)" || return 1
+    if [ "$(ver_norm "$current")" = "$(ver_norm "$latest")" ]; then
+        echo "golangci-lint already up to date ($current)"
+        return 0
+    fi
+    echo "updating golangci-lint: $current -> $latest"
+    bindir="$(dirname "$(command -v golangci-lint)")"
+    curl -fsSL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh |
+        sh -s -- -b "$bindir" "$latest" &&
+        golangci-lint version
+}
+
+section_golangci_lint

@@ -15,6 +15,7 @@ pub struct Pr {
     pub title: String,
     pub head_sha: String,
     pub head_branch: String,
+    #[serde(deserialize_with = "go_time")]
     pub updated_at: Option<Timestamp>,
     /// `open` or `closed`.
     pub state: String,
@@ -55,6 +56,7 @@ pub struct Review {
     pub state: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub body: String,
+    #[serde(deserialize_with = "go_time")]
     pub submitted_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ReviewThread>,
@@ -126,6 +128,28 @@ pub enum FailureClass {
     Infra,
 }
 
+impl AuthorType {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Bot => "bot",
+            Self::Ai => "ai",
+        }
+    }
+}
+
+impl StepKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Action => "action",
+            Self::Bash => "bash",
+            Self::Unknown => "",
+        }
+    }
+}
+
 impl FailureClass {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -183,7 +207,9 @@ pub struct JobResult {
     pub annotations: Vec<Annotation>,
     /// Logs were drilled for this (id, attempt).
     pub inspected: bool,
+    #[serde(deserialize_with = "go_time")]
     pub completed_at: Option<Timestamp>,
+    #[serde(deserialize_with = "go_time")]
     pub run_started_at: Option<Timestamp>,
 }
 
@@ -210,6 +236,7 @@ pub struct RunningJob {
     pub workflow_name: String,
     pub run_id: u64,
     pub run_attempt: u64,
+    #[serde(deserialize_with = "go_time")]
     pub run_started_at: Option<Timestamp>,
 }
 
@@ -230,6 +257,24 @@ pub struct RunInfo {
     pub workflow_name: String,
 }
 
+/// A file bundle a workflow run uploaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Artifact {
+    pub id: u64,
+    pub run_id: u64,
+    pub name: String,
+    pub size_bytes: u64,
+    pub expired: bool,
+    #[serde(deserialize_with = "go_time")]
+    pub created_at: Option<Timestamp>,
+    #[serde(deserialize_with = "go_time")]
+    pub expires_at: Option<Timestamp>,
+    /// Where it was extracted, only when a download was asked for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+}
+
 /// Everything one report command knows about a pull request or run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -240,10 +285,13 @@ pub struct Report {
     pub cancelled_jobs: Vec<JobResult>,
     pub running_jobs: Vec<RunningJob>,
     pub other_checks: Vec<OtherCheck>,
+    /// Listed only for run and job targets.
+    pub artifacts: Vec<Artifact>,
     pub reviews: Vec<Review>,
     pub reviews_fingerprint: String,
     #[serde(skip)]
     pub reviews_only: bool,
+    #[serde(deserialize_with = "go_time")]
     pub checked_at: Option<Timestamp>,
 }
 
@@ -273,4 +321,188 @@ pub fn is_cancelled_conclusion(conclusion: &str) -> bool {
 #[must_use]
 pub fn is_drillable_conclusion(conclusion: &str) -> bool {
     is_failure_conclusion(conclusion) || is_cancelled_conclusion(conclusion)
+}
+
+/// The normalized severity every security source is mapped onto, most severe
+/// first.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum SecuritySeverity {
+    Critical,
+    High,
+    Medium,
+    Low,
+    Warning,
+    Note,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl SecuritySeverity {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Warning => "warning",
+            Self::Note => "note",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Orders severities for sorting: higher is more severe, unknown is last.
+#[must_use]
+pub const fn severity_rank(severity: SecuritySeverity) -> u8 {
+    match severity {
+        SecuritySeverity::Critical => 6,
+        SecuritySeverity::High => 5,
+        SecuritySeverity::Medium => 4,
+        SecuritySeverity::Low => 3,
+        SecuritySeverity::Warning => 2,
+        SecuritySeverity::Note => 1,
+        SecuritySeverity::Unknown => 0,
+    }
+}
+
+/// How one security source answered: enabled and clean is not the same as not
+/// enabled or not allowed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceStatus {
+    Ok,
+    Disabled,
+    Forbidden,
+    #[default]
+    Error,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecuritySource {
+    pub status: SourceStatus,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CodeScanningAlert {
+    pub number: u64,
+    pub state: String,
+    pub severity: SecuritySeverity,
+    pub rule_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub start_line: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub end_line: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecretLocation {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub start_line: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub end_line: u64,
+}
+
+/// Deliberately has no field for the raw secret, so it cannot leak.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecretScanningAlert {
+    pub number: u64,
+    pub state: String,
+    pub secret_type: String,
+    #[serde(rename = "secret_type_display_name", skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub resolution: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<SecretLocation>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub html_url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DependabotAlert {
+    pub number: u64,
+    pub state: String,
+    pub severity: SecuritySeverity,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ecosystem: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub package: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub manifest_path: String,
+    #[serde(rename = "vulnerable_version_range", skip_serializing_if = "String::is_empty")]
+    pub vulnerable_versions: String,
+    #[serde(rename = "first_patched_version", skip_serializing_if = "String::is_empty")]
+    pub fixed_version: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ghsa_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub cve_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub html_url: String,
+}
+
+/// One repository's alerts and how each source answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityReport {
+    pub owner: String,
+    pub repo: String,
+    /// The state filter asked for (`open`, `all`, ...).
+    pub state: String,
+    pub code_scanning: SecuritySource,
+    pub secret_scanning: SecuritySource,
+    pub dependabot: SecuritySource,
+    pub code_scanning_alerts: Vec<CodeScanningAlert>,
+    pub secret_scanning_alerts: Vec<SecretScanningAlert>,
+    pub dependabot_alerts: Vec<DependabotAlert>,
+    #[serde(deserialize_with = "go_time")]
+    pub checked_at: Option<Timestamp>,
+}
+
+impl SecurityReport {
+    #[must_use]
+    pub const fn total_alerts(&self) -> usize {
+        self.code_scanning_alerts.len()
+            + self.secret_scanning_alerts.len()
+            + self.dependabot_alerts.len()
+    }
+}
+
+/// Reads a time, taking Go's zero time (what the Go shuck wrote to its cache for
+/// "unset") as none.
+fn go_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, D::Error> {
+    let at = Option::<Timestamp>::deserialize(d)?;
+    Ok(at.filter(|t| t.as_second() != -62_135_596_800))
+}
+
+/// `omitempty` for a number.
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+pub(crate) const fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

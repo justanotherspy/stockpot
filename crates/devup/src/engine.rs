@@ -1,0 +1,374 @@
+//! Runs modules one after the other and prints the summary.
+//!
+//! Each module is a process of its own, so no failure can stop the rest. The
+//! commands of one declarative module share one bash, so a `cd` or a variable
+//! set by one is there for the next.
+
+use std::{
+    collections::HashMap,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus},
+    time::{Instant, SystemTime},
+};
+
+use color_eyre::eyre::Result;
+use tempfile::TempDir;
+
+use crate::{
+    env::Env,
+    format::{self, BOLD, DIM, GREEN, RED, RESET, YELLOW, shell_quote},
+    interrupt::Interrupt,
+    manifest::{Manifest, Module, SCRIPTS, Script},
+    plan,
+};
+
+/// The exit code by which a module says its tool is not installed.
+const NOT_INSTALLED: i32 = 90;
+
+/// The functions behind a declarative module. The generated call follows it.
+///
+/// The commands get the terminal as stdin: apt's confirmation must read the
+/// keyboard. There is no trap for INT on purpose: with one, bash holds the
+/// signal back until the command in the foreground ends, also when it arrives
+/// just before that command starts and so never reaches it.
+const PRELUDE: &str = r#"set -u
+install_completions() { # install_completions <module> <generate command>
+    local gen="$2" dest
+    [ -n "$gen" ] || return 0
+    dest="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/$1"
+    [ -e "$dest" ] && return 0
+    mkdir -p "${dest%/*}"
+    if eval "$gen" > "$dest.tmp" 2>/dev/null && [ -s "$dest.tmp" ]; then
+        mv "$dest.tmp" "$dest"
+        echo "bash completions installed -> $dest"
+    else
+        rm -f "$dest.tmp"
+        echo "completions generation failed for $1 (non-fatal)" >&2
+    fi
+    return 0
+}
+"#;
+
+/// How a module ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    /// It succeeded.
+    Ok,
+    /// It was not run: its last success is recent. Holds the note to show.
+    Fresh(String),
+    /// Its tool is not installed.
+    Skipped,
+    /// It failed.
+    Failed,
+}
+
+/// What a module's process came to.
+enum Ended {
+    /// It succeeded, failed or skipped.
+    With(Outcome),
+    /// Ctrl-C: nothing else may start.
+    Interrupted,
+}
+
+/// A run in progress.
+pub struct Engine<'a> {
+    manifest: &'a Manifest,
+    env: &'a Env,
+    state_dir: PathBuf,
+    interrupt: &'a Interrupt,
+    /// Explicitly named modules always run, only bare runs honour cadence.
+    forced: bool,
+    /// The embedded scripts, written out when the first one is needed.
+    scripts: Option<TempDir>,
+}
+
+impl<'a> Engine<'a> {
+    /// Prepares a run.
+    pub fn new(
+        manifest: &'a Manifest,
+        env: &'a Env,
+        interrupt: &'a Interrupt,
+        forced: bool,
+    ) -> Result<Self> {
+        Ok(Self { manifest, env, state_dir: env.state_dir()?, interrupt, forced, scripts: None })
+    }
+
+    /// Runs `selected` in order and prints the summary. Returns the number of
+    /// failed modules, or `None` when Ctrl-C stopped the run.
+    pub fn run(&mut self, selected: &[&Module]) -> Option<usize> {
+        let mut results: HashMap<&str, (Outcome, u64)> = HashMap::new();
+        for module in selected {
+            if self.interrupt.seen() {
+                return None;
+            }
+            if !self.forced
+                && let Some((age, cadence)) = plan::fresh(module, &self.state_dir)
+            {
+                let note = format!("ran {} ago, cadence {cadence}", format::human_age(age));
+                results.insert(&module.name, (Outcome::Fresh(note), 0));
+                continue;
+            }
+            print(&format::header(&module.name));
+            let start = Instant::now();
+            let Ended::With(outcome) = self.run_module(module) else { return None };
+            if outcome == Outcome::Ok
+                && let Err(error) = self.stamp(&module.name)
+            {
+                eprintln!("devup: cannot record the run of {}: {error}", module.name);
+            }
+            results.insert(&module.name, (outcome, start.elapsed().as_secs()));
+        }
+        let (text, failed) = summary(selected, &results);
+        print(&text);
+        Some(failed)
+    }
+
+    /// Runs one module's process.
+    fn run_module(&mut self, module: &Module) -> Ended {
+        let status = match &module.script {
+            Some(script) => {
+                // The original never looked at `requires` here. Doing so keeps
+                // the run in step with what the plan says.
+                let missing = |tool: &String| !self.env.has_tool(tool);
+                if module.requires.iter().flatten().any(missing) {
+                    return Ended::With(Outcome::Skipped);
+                }
+                self.run_script(script)
+            }
+            None => Command::new("bash").arg("-c").arg(declarative(module)).arg("devup").status(),
+        };
+        match status {
+            Ok(status) if self.interrupt.stops_after(status) => Ended::Interrupted,
+            Ok(status) => Ended::With(outcome(status)),
+            Err(error) => {
+                eprintln!("devup: cannot run {}: {error}", module.name);
+                Ended::With(Outcome::Failed)
+            }
+        }
+    }
+
+    /// Runs a script module: a file on disk by itself, an embedded one through
+    /// bash, which also works where the temp directory may not hold programs.
+    fn run_script(&mut self, script: &str) -> io::Result<ExitStatus> {
+        /// `ENOEXEC`: an executable without a `#!` line, which a shell runs.
+        const NO_EXEC: i32 = 8;
+        match self.manifest.script(script) {
+            Script::Disk(path) => match Command::new(&path).status() {
+                Err(error) if error.raw_os_error() == Some(NO_EXEC) => {
+                    Command::new("bash").arg(&path).status()
+                }
+                result => result,
+            },
+            Script::Embedded(path, _) => {
+                let path = self.embedded_dir()?.join(path);
+                Command::new("bash").arg(path).status()
+            }
+            Script::Missing(path) => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no such script: {}", path.display()),
+            )),
+        }
+    }
+
+    /// The private directory that holds the embedded scripts, `lib.sh` with
+    /// them. It goes away with the engine.
+    fn embedded_dir(&mut self) -> io::Result<&Path> {
+        let dir = match self.scripts.take() {
+            Some(dir) => dir,
+            None => write_scripts()?,
+        };
+        Ok(self.scripts.insert(dir).path())
+    }
+
+    /// Records a success, which is what cadence counts from.
+    fn stamp(&self, name: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.state_dir)?;
+        let file = OpenOptions::new().create(true).append(true).open(self.state_dir.join(name))?;
+        file.set_modified(SystemTime::now())
+    }
+}
+
+/// Writes every embedded script to a new directory only this user can enter.
+fn write_scripts() -> io::Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("devup-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir()?;
+    fs::create_dir(dir.path().join("modules"))?;
+    for (path, text) in SCRIPTS {
+        fs::write(dir.path().join(path), text)?;
+    }
+    Ok(dir)
+}
+
+/// The bash program of a declarative module: 90 when a requirement is not
+/// there, otherwise the code of the first update command that fails.
+fn declarative(module: &Module) -> String {
+    let words =
+        |items: &[String]| items.iter().map(|item| shell_quote(item)).collect::<Vec<_>>().join(" ");
+    format!(
+        r#"{PRELUDE}declarative_module() {{ # declarative_module <module>
+    local req cmd
+    for req in {requires}; do
+        command -v "$req" >/dev/null || exit {NOT_INSTALLED}
+    done
+    for cmd in {update}; do
+        printf '+ %s\n' "$cmd"
+        eval "$cmd" || exit "$?"
+    done
+    install_completions "$1" {completions}
+}}
+declarative_module {name}
+"#,
+        requires = words(&module.required_tools()),
+        update = words(&module.update),
+        completions = shell_quote(module.completions.as_deref().unwrap_or_default()),
+        name = shell_quote(&module.name),
+    )
+}
+
+/// Reads a module's exit status.
+fn outcome(status: ExitStatus) -> Outcome {
+    match status.code() {
+        Some(0) => Outcome::Ok,
+        Some(NOT_INSTALLED) => Outcome::Skipped,
+        _ => Outcome::Failed,
+    }
+}
+
+/// The summary block and the number of failed modules.
+fn summary(selected: &[&Module], results: &HashMap<&str, (Outcome, u64)>) -> (String, usize) {
+    let width = selected.iter().map(|module| module.name.chars().count()).max().unwrap_or(0);
+    let (mut ok, mut fresh, mut skipped, mut failed, mut total) = (0, 0, 0, 0, 0);
+    let mut text = format::header("summary");
+    for module in selected {
+        let name = module.name.as_str();
+        let Some((outcome, seconds)) = results.get(name) else { continue };
+        let took = format::duration(*seconds);
+        total += seconds;
+        let (glyph, note) = match outcome {
+            Outcome::Ok => {
+                ok += 1;
+                (format!("{GREEN}✓{RESET}"), took)
+            }
+            Outcome::Fresh(note) => {
+                fresh += 1;
+                (format!("{DIM}·{RESET}"), format!("{DIM}fresh ({note}){RESET}"))
+            }
+            Outcome::Skipped => {
+                skipped += 1;
+                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped (not installed){RESET}"))
+            }
+            Outcome::Failed => {
+                failed += 1;
+                (
+                    format!("{RED}✗{RESET}"),
+                    format!("{RED}FAILED{RESET} after {took} \u{2014} see output above"),
+                )
+            }
+        };
+        text += &format!("  {glyph} {name:<width$} {note}\n");
+    }
+    text += &format!("\n  {} modules · {GREEN}{ok} ok{RESET}", selected.len());
+    if fresh > 0 {
+        text += &format!(" · {fresh} fresh");
+    }
+    if skipped > 0 {
+        text += &format!(" · {YELLOW}{skipped} skipped{RESET}");
+    }
+    if failed > 0 {
+        text += &format!(" · {RED}{failed} failed{RESET}");
+    }
+    text += &format!(" · {}\n", format::duration(total));
+    (text, failed)
+}
+
+/// Prints a plan the way the summary prints a run.
+pub fn plan_text(items: &[plan::PlanItem]) -> String {
+    use plan::PlanState;
+    let width = items.iter().map(|item| item.name.chars().count()).max().unwrap_or(0);
+    let (mut due, mut fresh, mut missing) = (0, 0, 0);
+    let mut text = format::header("plan");
+    for item in items {
+        let ago = item.age_seconds.map(|age| {
+            format!("ran {} ago", format::human_age(i64::try_from(age).unwrap_or(i64::MAX)))
+        });
+        let (glyph, note) = match item.state {
+            PlanState::Due => {
+                due += 1;
+                let last = ago.map_or_else(String::new, |ago| format!(" {DIM}({ago}){RESET}"));
+                (format!("{GREEN}>{RESET}"), format!("{BOLD}run{RESET}{last}"))
+            }
+            PlanState::Fresh => {
+                fresh += 1;
+                let cadence = item.cadence.as_deref().unwrap_or_default();
+                let ago = ago.unwrap_or_default();
+                (format!("{DIM}·{RESET}"), format!("{DIM}fresh ({ago}, cadence {cadence}){RESET}"))
+            }
+            PlanState::Missing => {
+                missing += 1;
+                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skip (not installed){RESET}"))
+            }
+        };
+        text += &format!("  {glyph} {:<width$} {note}\n", item.name);
+    }
+    text += &format!("\n  {} modules · {GREEN}{due} to run{RESET}", items.len());
+    if fresh > 0 {
+        text += &format!(" · {fresh} fresh");
+    }
+    if missing > 0 {
+        text += &format!(" · {YELLOW}{missing} to skip{RESET}");
+    }
+    text.push('\n');
+    text
+}
+
+/// Writes to stdout at once, so that a child's output comes after it. A closed
+/// stdout is not worth stopping an update for.
+pub fn print(text: &str) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_scripts_land_in_a_private_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = write_scripts().unwrap();
+        let mode = dir.path().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(dir.path().join("modules/lib.sh").is_file());
+        assert!(dir.path().join("modules/helm.sh").is_file());
+    }
+
+    /// A script finds `lib.sh` beside it the way the real ones look for it.
+    #[test]
+    fn embedded_scripts_can_source_the_library() {
+        let dir = write_scripts().unwrap();
+        let script = dir.path().join("modules/probe.sh");
+        let source =
+            ". \"$(dirname \"$(readlink -f \"$0\")\")/lib.sh\"\nver_norm v4.2.3+g43e8b7f\n";
+        fs::write(&script, source).unwrap();
+        let output = Command::new("bash").arg(script).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "4.2.3\n");
+    }
+
+    #[test]
+    fn a_name_given_twice_counts_twice() {
+        let module = Module { name: "a".into(), ..Module::default() };
+        let results = HashMap::from([("a", (Outcome::Ok, 65))]);
+        let (text, failed) = summary(&[&module, &module], &results);
+        assert_eq!(failed, 0);
+        assert!(text.ends_with(&format!("2 modules · {GREEN}2 ok{RESET} · 2m10s\n")), "{text}");
+    }
+}

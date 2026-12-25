@@ -115,6 +115,6 @@ Plus any number of `text.<name>` boxes of your own.
 ## Contributing
 
 garnish is written by Claude Code, session by session.
-[`CLAUDE.md`](CLAUDE.md) has the working rules, [`SPEC.md`](SPEC.md) the
-design, [`PLAN.md`](PLAN.md) the status and backlog. `make setup` installs
+[`CLAUDE.md`](https://github.com/justanotherspy/garnish/blob/main/CLAUDE.md) has the working rules, [`SPEC.md`](SPEC.md) the
+design, [`PLAN.md`](https://github.com/justanotherspy/garnish/blob/main/PLAN.md) the status and backlog. `make setup` installs
 the toolchain and `make check` runs what CI runs.

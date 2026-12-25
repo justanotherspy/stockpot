@@ -3,7 +3,6 @@ name = "shuck-monitor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 publish.workspace = true
 description = "shuck's background monitor: follows working trees and turns CI and review changes into events"
 

@@ -141,7 +141,17 @@ impl Confirm for StdinConfirm {
 
 /// Parse arguments and dispatch, returning the process exit code.
 pub fn run() -> i32 {
-    let cli = Cli::parse();
+    run_from(std::env::args_os())
+}
+
+/// [`run`] over a given command line (the program name first), for a binary
+/// that carries garlic next to other tools.
+pub fn run_from<I, T>(args: I) -> i32
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let cli = Cli::parse_from(args);
     let paths = Paths::resolve();
 
     let stdout = io::stdout();
@@ -270,6 +280,28 @@ fn run_hook(
         Ok(()) => 0,
         Err(_) => 1,
     }
+}
+
+/// Handle one hook event whose payload the caller already read from stdin, as
+/// a settings hook would. An unknown event does nothing.
+pub fn hook_from_str(event: &str, payload: &str, out: &mut dyn Write) -> i32 {
+    let paths = Paths::resolve();
+    let remote = Remote::from_env();
+    let session_id = parse_session_id(payload);
+    let now = unix_now();
+    let result = match event {
+        "session-start" => {
+            hook_session_start(&paths, remote.as_ref(), &session_id, now, false, out)
+        }
+        "prompt" => {
+            let now_local = Local::now().naive_local();
+            hook_prompt(&paths, remote.as_ref(), &session_id, now, now_local, false, out)
+        }
+        "stop" => hook_stop(&paths, remote.as_ref(), &session_id, now, false),
+        "session-end" => hook_session_end(&paths, remote.as_ref(), &session_id, now, false),
+        _ => Ok(()),
+    };
+    i32::from(result.is_err())
 }
 
 /// `garlic hook <event> --json`: handle the event exactly as the settings hook

@@ -3,7 +3,6 @@ name = "shuck"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 publish.workspace = true
 description = "The shuck command line: failing CI step logs, reviews, security alerts and action pins"
 

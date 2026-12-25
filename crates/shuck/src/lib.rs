@@ -1,1 +1,547 @@
-//! The shuck command line: failing CI step logs, reviews, security alerts and action pins.
+//! The shuck command line: what is wrong with the branch you are on.
+//!
+//! [`run`] is the command. [`report_for`], [`report_text`], [`pins_report`] and
+//! [`action_pin`] are the same answers for the dashboard and the MCP server.
+
+mod flags;
+mod inspect;
+mod security;
+mod token;
+mod usage;
+
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+use color_eyre::eyre::{Result, WrapErr as _, bail};
+use flags::{Kind, Parsed, Spec, Stop, go_duration};
+use inspect::Options;
+use serde::Serialize;
+use shuck_core::{
+    action, golang, jsonout,
+    model::{Report, SecurityReport},
+    pins, render,
+};
+use shuck_gh::{
+    cache,
+    gh::Client,
+    reviews::{REST_NOTE, resolution_unknown},
+    tags::{self, TagResolver},
+    target::{self, Target},
+};
+
+/// `upgrade`, `setup` and `version --check` need releases to look at.
+const NO_CHANNEL: &str = "stockpot has no release channel yet";
+
+/// The version of the envelope around `shuck all --json`.
+const COMBINED_SCHEMA: u32 = 1;
+
+const JSON: Spec =
+    ("json", Kind::Bool, "emit machine-readable JSON (stable schema) instead of text");
+const TOKEN: Spec = ("token", Kind::Text(""), "GitHub token (overrides GITHUB_TOKEN/GH_TOKEN)");
+
+/// The flags every report command takes.
+const INSPECT: [Spec; 13] = [
+    ("context", Kind::Int(10), "lines of context kept around each error match"),
+    ("short-threshold", Kind::Int(100), "logs with at most this many lines are shown whole"),
+    ("tail", Kind::Int(100), "lines tailed when a long log has no error match"),
+    ("pattern", Kind::Text(""), "override the error-matching regexp"),
+    ("full", Kind::Bool, "show full, untrimmed logs for failed steps"),
+    (
+        "max-command-lines",
+        Kind::Int(30),
+        "max lines of a failed step's command to show (0 = no limit)",
+    ),
+    ("review-comment-limit", Kind::Int(5), "max comments shown per active review thread"),
+    TOKEN,
+    ("refresh", Kind::Bool, "ignore and rebuild the cache"),
+    ("no-cache", Kind::Bool, "do not read or write the cache"),
+    ("offline", Kind::Bool, "render only from cache, without network access"),
+    JSON,
+    (
+        "exit-code",
+        Kind::Bool,
+        "exit 1 when failing CI checks are found (for CI gating; security alerts never flip it)",
+    ),
+];
+
+/// The extra flags of the default command.
+const DEFAULT: [Spec; 5] = [
+    (
+        "state",
+        Kind::Text("open"),
+        "security alert state to include: open|all|dismissed|fixed|resolved",
+    ),
+    ("version", Kind::Bool, "print the shuck version and exit"),
+    ("watch", Kind::Bool, "poll until every check reaches a terminal state, then print the report"),
+    ("interval", Kind::Time(Duration::from_secs(15)), "poll interval for --watch"),
+    (
+        "watch-timeout",
+        Kind::Time(Duration::ZERO),
+        "give up watching after this long (0 = no limit)",
+    ),
+];
+
+fn removed(cmd: &str) -> Option<&'static [&'static str]> {
+    Some(match cmd {
+        "mcp" => &[
+            "shuck: the MCP server was removed — every tool it exposed is a subcommand now",
+            "  (inspect_logs → `shuck logs`, monitor_events → `shuck monitor events`, check_pins → `shuck pins`, …)",
+            "Run `shuck --help` for the full list, and drop the shuck entry from your MCP config:",
+            "  claude mcp remove --scope user shuck",
+        ],
+        "compliance" | "c" => &[
+            "shuck: `shuck compliance` was removed — shuck no longer checks repo settings against a policy file.",
+            "For branch protection and settings drift, use GitHub's own rulesets, or `gh api` in a workflow.",
+        ],
+        "dependabot" | "d" => &[
+            "shuck: `shuck dependabot` was removed — shuck no longer audits .github/dependabot.yml coverage.",
+            "Dependabot *alerts* are still reported: `shuck security` covers them alongside code and secret scanning.",
+        ],
+        "image" | "i" => &[
+            "shuck: `shuck image` was removed — shuck no longer resolves GHCR image digests.",
+            "For Action pins, `shuck pins` audits a checkout and `shuck action <ref>` resolves one reference.",
+        ],
+        _ => return None,
+    })
+}
+
+/// Runs shuck and answers its exit code: 0 when a report was produced, even one
+/// showing failures; 2 for an operational error; 1 only under `--exit-code`.
+/// The first argument is the program's name.
+#[must_use]
+pub fn run(args: Vec<OsString>) -> i32 {
+    let words: Vec<String> =
+        args.iter().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let (cmd, rest) = words.split_first().map_or(("", words.as_slice()), |(c, r)| (c.as_str(), r));
+    if let Some(note) = removed(cmd) {
+        for line in note {
+            eprintln!("{line}");
+        }
+        return 2;
+    }
+    let done = match cmd {
+        "monitor" | "m" => {
+            // The monitor reads what follows its own name.
+            return shuck_monitor::cli::run(args.into_iter().skip(2).collect());
+        }
+        "upgrade" | "setup" => {
+            eprintln!("shuck: {NO_CHANNEL}: `shuck {cmd}` is not part of it.");
+            return 2;
+        }
+        "version" => run_version(rest),
+        "logs" | "l" => run_logs(rest),
+        "reviews" | "r" => run_reviews(rest),
+        "pins" | "pin" | "p" => run_pins(rest),
+        "action" | "a" => run_action(rest),
+        "security" | "s" => run_security(rest),
+        "all" => run_default(rest),
+        _ => run_default(&words),
+    };
+    done.unwrap_or_else(|e| {
+        eprintln!("shuck: {e:#}");
+        2
+    })
+}
+
+/// Parses flags; on help or a mistake prints the usage and answers the exit
+/// code. `help_ok` is what asking for help exits with.
+fn parse(
+    name: &str,
+    usage: &str,
+    specs: &[Spec],
+    args: &[String],
+    help_ok: i32,
+) -> Result<Parsed, i32> {
+    flags::parse(specs, args).map_err(|stop| {
+        let code = match stop {
+            Stop::Help => help_ok,
+            Stop::Bad(why) => {
+                eprintln!("{why}");
+                2
+            }
+        };
+        if usage.is_empty() {
+            eprintln!("Usage of {name}:");
+        }
+        eprint!("{usage}{}", flags::defaults(specs));
+        code
+    })
+}
+
+/// Unwraps [`parse`] inside a command: a help or usage exit ends it.
+macro_rules! parsed {
+    ($e:expr) => {
+        match $e {
+            Ok(p) => p,
+            Err(code) => return Ok(code),
+        }
+    };
+}
+
+fn options(p: &Parsed) -> Options {
+    Options {
+        context: p.int("context"),
+        short_threshold: p.int("short-threshold"),
+        tail: p.int("tail"),
+        pattern: p.text("pattern"),
+        full: p.on("full"),
+        max_command_lines: p.int("max-command-lines"),
+        review_comment_limit: p.int("review-comment-limit"),
+        ci_only: false,
+        reviews_only: false,
+        token: p.text("token"),
+        refresh: p.on("refresh"),
+        no_cache: p.on("no-cache"),
+        offline: p.on("offline"),
+    }
+}
+
+/// Writes to stdout. A reader that went away is not worth an error.
+fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match write(&mut out).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Prints an inspection and answers the exit code.
+fn emit(report: &Report, p: &Parsed) -> Result<i32> {
+    if p.on("json") {
+        note_unknown(report);
+        print(|w| jsonout::encode(w, report))?;
+    } else {
+        print(|w| w.write_all(report_text(report).as_bytes()))?;
+    }
+    Ok(exit_for(report, p.on("exit-code")))
+}
+
+/// Says on stderr, beside a JSON document, that threads may be resolved.
+fn note_unknown(report: &Report) {
+    if !report.reviews.is_empty() && resolution_unknown(&report.reviews_fingerprint) {
+        eprintln!("shuck: {REST_NOTE}");
+    }
+}
+
+fn exit_for(report: &Report, gate: bool) -> i32 {
+    i32::from(gate && report.has_failures())
+}
+
+fn run_version(args: &[String]) -> Result<i32> {
+    let specs = [("check", Kind::Bool, "check for a newer release")];
+    let usage = "shuck version: print the installed version.\n";
+    let p = parsed!(parse("shuck version", usage, &specs, args, 0));
+    println!("shuck {}", env!("CARGO_PKG_VERSION"));
+    if p.on("check") {
+        println!("{NO_CHANNEL}");
+    }
+    Ok(0)
+}
+
+fn run_logs(args: &[String]) -> Result<i32> {
+    let run: Spec = (
+        "run",
+        Kind::Text(""),
+        "inspect a single workflow run by run ID or run/job URL instead of a PR",
+    );
+    let specs: Vec<Spec> = INSPECT.into_iter().chain([run]).collect();
+    let p = parsed!(parse("shuck logs", usage::LOGS, &specs, args, 0));
+    let run = p.text("run");
+    let tgt = if run.is_empty() { target::resolve(&p.rest)? } else { run_target(&run, &p.rest)? };
+    let o = Options { ci_only: true, ..options(&p) };
+    emit(&inspect::inspect(&tgt, &o)?, &p)
+}
+
+/// The target `--run` names: a run or job URL, or a bare run id with the
+/// repository from the arguments or the checkout.
+fn run_target(run: &str, rest: &[String]) -> Result<Target> {
+    if run.contains(['/', ':']) {
+        let tgt = target::resolve(&[run.to_owned()])?;
+        if tgt.run_id == 0 {
+            bail!("--run {run:?} is not a GitHub Actions run or job URL");
+        }
+        return Ok(tgt);
+    }
+    let Some(run_id) = run.parse::<u64>().ok().filter(|n| *n > 0) else {
+        bail!("--run must be a run ID or a github.com/.../actions/runs/<id> URL, got {run:?}");
+    };
+    let (owner, repo) = target::resolve_repo(rest)?;
+    Ok(Target { owner, repo, run_id, ..Target::default() })
+}
+
+fn run_reviews(args: &[String]) -> Result<i32> {
+    let mut specs = INSPECT;
+    for s in &mut specs {
+        if s.0 == "exit-code" {
+            s.2 = "accepted for parity with the other report commands; reviews carry no verdict, so it never changes the exit code";
+        }
+    }
+    let p = parsed!(parse("shuck reviews", usage::REVIEWS, &specs, args, 0));
+    let tgt = target::resolve(&p.rest)?;
+    if tgt.run_id != 0 {
+        bail!("reviews require a PR target, not a run/job URL");
+    }
+    let o = Options { reviews_only: true, ..options(&p) };
+    emit(&inspect::inspect(&tgt, &o)?, &p)
+}
+
+fn run_pins(args: &[String]) -> Result<i32> {
+    let specs = [
+        JSON,
+        (
+            "exit-code",
+            Kind::Bool,
+            "exit 1 when an unpinned or stale reference is found (for CI gating)",
+        ),
+        ("refresh", Kind::Bool, "ignore and rebuild the cached tag lists"),
+        ("offline", Kind::Bool, "list the references without resolving their latest releases"),
+        TOKEN,
+    ];
+    let p = parsed!(parse("shuck pins", usage::PINS, &specs, args, 2));
+    let root = match p.rest.as_slice() {
+        [] => ".",
+        [one] => one.as_str(),
+        _ => bail!("too many arguments (expected: shuck pins [dir])"),
+    };
+    let report = audit_pins(Path::new(root), &p.text("token"), p.on("refresh"), p.on("offline"))?;
+    print(|w| if p.on("json") { pins::encode_json(w, &report) } else { pins::render(w, &report) })?;
+    Ok(i32::from(p.on("exit-code") && report.has_issues()))
+}
+
+/// Audits a checkout's workflow files. Without a token public actions still
+/// resolve, at the anonymous rate limit.
+fn audit_pins(root: &Path, token: &str, refresh: bool, offline: bool) -> Result<pins::Report> {
+    if let Err(e) = std::fs::metadata(root) {
+        let root = root.display();
+        if e.kind() == io::ErrorKind::NotFound {
+            bail!("read {root}: stat {root}: no such file or directory");
+        }
+        bail!("read {root}: {e}");
+    }
+    if offline {
+        return Ok(pins::repository(root, None)?);
+    }
+    let resolver = TagResolver::new(Client::new(&token::discover(token)), refresh);
+    Ok(pins::repository(root, Some(&resolver))?)
+}
+
+fn run_action(args: &[String]) -> Result<i32> {
+    let specs = [
+        ("json", Kind::Bool, "emit machine-readable JSON instead of the text detail"),
+        TOKEN,
+        ("refresh", Kind::Bool, "ignore the cache and re-fetch the action's tags"),
+    ];
+    let p = parsed!(parse("shuck action", usage::ACTION, &specs, args, 0));
+    let reference = match p.rest.as_slice() {
+        [one] => action::parse_ref(one)?,
+        [one, _] if one.contains('@') => {
+            bail!("specify the version once: either {one} or a separate argument, not both")
+        }
+        [one, version] => action::parse_ref(&format!("{one}@{version}"))?,
+        [] => bail!("missing action (expected: shuck action owner/action[@version])"),
+        _ => bail!("too many arguments (expected: shuck action owner/action[@version])"),
+    };
+    let found = resolve_action(reference, &p.text("token"), p.on("refresh"))?;
+    print(
+        |w| if p.on("json") { action::encode_json(w, &found) } else { action::render(w, &found) },
+    )?;
+    Ok(0)
+}
+
+/// Selects the latest tag of an action that matches what was asked for.
+fn resolve_action(reference: action::Ref, token: &str, refresh: bool) -> Result<action::Resolved> {
+    if let Ok(dir) = cache::action_dir(&reference.owner, &reference.repo) {
+        let _ = cache::purge(tags::TTL, dir);
+    }
+    let client = Client::new(&token::discover(token));
+    let found = tags::load_or_fetch_tags(&client, &reference.owner, &reference.repo, refresh)?;
+    if found.is_empty() {
+        bail!("{} has no tags to pin", reference.repo_slug());
+    }
+    let tag =
+        action::select(&found, &reference.constraint).wrap_err_with(|| reference.repo_slug())?;
+    Ok(action::Resolved { reference, tag: tag.name, sha: tag.sha })
+}
+
+fn run_security(args: &[String]) -> Result<i32> {
+    let specs = [
+        ("json", Kind::Bool, "emit machine-readable JSON instead of the text summary"),
+        TOKEN,
+        ("state", Kind::Text("open"), "alert state to show: open|all|dismissed|fixed|resolved"),
+        ("refresh", Kind::Bool, "ignore the cache and re-fetch alerts"),
+        ("exit-code", Kind::Bool, "exit 1 when open alerts are found (for CI gating)"),
+    ];
+    let p = parsed!(parse("shuck security", usage::SECURITY, &specs, args, 0));
+    let state = p.text("state").trim().to_lowercase();
+    if !security::valid_state(&state) {
+        bail!("invalid --state {state:?} (want: open|all|dismissed|fixed|resolved)");
+    }
+    let (owner, repo) = target::resolve_repo(&p.rest)?;
+    let token = token::discover(&p.text("token"));
+    let report = security::security(&owner, &repo, &state, &token, p.on("refresh"))?;
+    if token.is_empty() && !security::any_source_ok(&report) {
+        eprintln!(
+            "shuck: no GitHub token found (set GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`); security data and private repos usually require one."
+        );
+    }
+    print(|w| {
+        if p.on("json") {
+            shuck_core::security::encode_json(w, &report)
+        } else {
+            shuck_core::security::render(w, &report)
+        }
+    })?;
+    Ok(i32::from(p.on("exit-code") && security::has_open_alerts(&report)))
+}
+
+/// The default command: checks, reviews and, for a pull request, the
+/// repository's security alerts.
+fn run_default(args: &[String]) -> Result<i32> {
+    let specs: Vec<Spec> = INSPECT.into_iter().chain(DEFAULT).collect();
+    let p = parsed!(parse("shuck", usage::USAGE, &specs, args, 2));
+    if p.on("version") {
+        println!("shuck {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    let tgt = target::resolve(&p.rest)?;
+    let mut o = options(&p);
+    // Both halves use one credential, looked up once.
+    if !o.offline {
+        o.token = token::discover(&o.token);
+    }
+    let report = if p.on("watch") { watch(&tgt, &o, &p)? } else { inspect::inspect(&tgt, &o)? };
+    if tgt.run_id != 0 || o.offline {
+        return emit(&report, &p);
+    }
+    let alerts = security::security(&tgt.owner, &tgt.repo, &p.text("state"), &o.token, o.refresh);
+    emit_all(&report, &alerts, &p)
+}
+
+#[derive(Serialize)]
+struct Combined {
+    schema_version: u32,
+    inspection: jsonout::Document,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security: Option<shuck_core::security::Document>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    security_error: String,
+}
+
+/// Prints both halves. The alerts never change the exit code, and failing to
+/// read them costs one line.
+fn emit_all(report: &Report, alerts: &Result<SecurityReport>, p: &Parsed) -> Result<i32> {
+    if p.on("json") {
+        note_unknown(report);
+        let doc = Combined {
+            schema_version: COMBINED_SCHEMA,
+            inspection: jsonout::new_document(report),
+            security: alerts.as_ref().ok().map(shuck_core::security::new_document),
+            security_error: alerts.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default(),
+        };
+        print(|w| golang::encode_json(w, &doc))?;
+    } else {
+        print(|w| {
+            w.write_all(report_text(report).as_bytes())?;
+            writeln!(w)?;
+            match alerts {
+                Ok(found) => shuck_core::security::render(w, found),
+                Err(e) => writeln!(w, "security alerts: unavailable ({e:#})"),
+            }
+        })?;
+    }
+    Ok(exit_for(report, p.on("exit-code")))
+}
+
+/// Polls until nothing is running or the time is up, and answers the last
+/// report.
+fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
+    let (interval, limit) = (p.time("interval"), p.time("watch-timeout"));
+    if o.offline {
+        bail!(
+            "--watch cannot be combined with --offline: the cache does not change while you wait"
+        );
+    }
+    if interval.is_zero() {
+        bail!("--interval must be positive, got {}", go_duration(interval));
+    }
+    let start = Instant::now();
+    loop {
+        let report = inspect::inspect(tgt, o)?;
+        if report.is_terminal() {
+            return Ok(report);
+        }
+        let running = report.running_jobs.len();
+        let mut wait = interval;
+        if !limit.is_zero() {
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                eprintln!(
+                    "shuck: gave up watching after {} with {running} job(s) still running",
+                    go_duration(limit)
+                );
+                return Ok(report);
+            }
+            wait = wait.min(left);
+        }
+        eprintln!(
+            "shuck: {running} running, {} failed so far — re-checking in {}",
+            report.failed_jobs.len(),
+            go_duration(Duration::from_secs((wait + Duration::from_millis(500)).as_secs()))
+        );
+        std::thread::sleep(wait);
+    }
+}
+
+/// The checks of a pull request or run, with the failing steps' logs. `target`
+/// is what the command line takes (`42`, `owner/repo 42`, `owner/repo#42` or a
+/// GitHub URL); without one it is the open pull request of the branch checked
+/// out in `dir`.
+///
+/// # Errors
+/// When the target names nothing, there is no token, or GitHub cannot be read.
+pub fn report_for(dir: &Path, target: Option<&str>) -> Result<Report> {
+    let words: Vec<String> = match target.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Vec::new(),
+        Some(t) if t.contains("://") => vec![t.to_owned()],
+        Some(t) => t
+            .split(|c: char| c.is_whitespace() || c == '#')
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    };
+    let tgt = target::resolve_in(dir, &words)?;
+    inspect::inspect(&tgt, &Options { ci_only: true, ..Options::default() })
+}
+
+/// The text `shuck` prints for a report.
+#[must_use]
+pub fn report_text(report: &Report) -> String {
+    let mut out = render::report_text(report);
+    if !report.reviews.is_empty() && resolution_unknown(&report.reviews_fingerprint) {
+        out.push_str(REST_NOTE);
+        out.push('\n');
+    }
+    out
+}
+
+/// Audits the workflow action pins of the checkout at `dir`.
+///
+/// # Errors
+/// When `dir` cannot be read. An action that cannot be resolved is a note on
+/// its finding.
+pub fn pins_report(dir: &Path) -> Result<pins::Report> {
+    audit_pins(dir, "", false, false)
+}
+
+/// The line to paste after `uses:` for an action such as `actions/checkout` or
+/// `actions/checkout@v4`.
+///
+/// # Errors
+/// When the reference is malformed, or no tag matches.
+pub fn action_pin(spec: &str) -> Result<String> {
+    Ok(resolve_action(action::parse_ref(spec)?, "", false)?.pin_line())
+}

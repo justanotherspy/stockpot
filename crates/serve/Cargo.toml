@@ -3,7 +3,6 @@ name = "serve"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 publish.workspace = true
 description = "The self-hosted half: dead-drop ingest and garlic's shared state in one server"
 
@@ -25,3 +24,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }

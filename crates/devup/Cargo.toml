@@ -3,19 +3,26 @@ name = "devup"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository.workspace = true
 publish.workspace = true
 description = "Keeps a machine's dev toolchain up to date from a module manifest"
 
 [lints]
 workspace = true
 
+[lib]
+doctest = false
+
+# A thin binary so the integration tests can drive `devup::run` as a process.
+# Users get it as `stockpot devup`.
+[[bin]]
+name = "devup"
+path = "src/main.rs"
+doc = false
+test = false
+
 [dependencies]
-clap.workspace = true
 color-eyre.workspace = true
-jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+tokio.workspace = true

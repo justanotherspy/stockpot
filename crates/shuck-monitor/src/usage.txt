@@ -1,0 +1,42 @@
+shuck monitor — a background monitor that feeds you CI, reviews, and pin drift as they happen.
+
+The monitor is a local daemon. Point it at a working tree and it follows that
+tree: it reads the branch from HEAD, finds the open PR for it, and re-checks on
+a cadence that tightens while CI is running. Switch branches, switch worktrees,
+or open a PR for the branch you are on, and it retargets itself — you never
+tell it a PR number. Everything is local: no webhook, no server, the same
+GitHub token the rest of shuck uses.
+
+Usage:
+  shuck monitor                    what is being watched, and where it stands
+  shuck monitor watch [target]     follow something (default: this working tree)
+  shuck monitor unwatch [target]   stop following it
+  shuck monitor events             hand over what has happened since you last looked
+  shuck monitor stream             keep printing this tree's events, for a plugin monitor
+  shuck monitor poke [target]      re-check now, without waiting for the interval
+  shuck monitor stop               shut the monitor down
+  shuck monitor run                run the monitor in the foreground (what start execs)
+  shuck monitor log                print the monitor's own log
+
+A target is a directory to follow, or a pull request — owner/repo#42, a PR URL,
+"owner/repo 42", or a bare number for the local repository.
+
+In Claude Code the monitor needs none of this: the plugin's own monitor runs
+"shuck monitor stream", which registers the session's working tree and turns
+each new event into a notification as it happens. Use "watch" to add a PR the
+working tree cannot imply. That command and "shuck monitor hook <event>" are the
+integration's entry points and are not meant to be run by hand.
+
+Flags:
+  --json              status, watch, events, stream: JSON with schema_version
+  --no-start          status: do not start the monitor if it is not running
+  --all               events: the whole retained journal, not just what is new
+  --follow            events: keep printing events as they arrive, until interrupted
+  --consumer <id>     events: the identity whose cursor advances (default "cli")
+  --limit <n>         events: at most this many (0 = no limit)
+  --wait <duration>   events: block up to this long when nothing is pending
+  --detached          run: log to the monitor's log file and exit when idle
+  --stay              run: keep running even with nothing left to watch
+  --no-pins           run: do not audit workflow files for stale action pins
+  --watch-ttl <d>     run: drop watches nobody asks about after this long (0 = never)
+  --token <token>     run: GitHub token (overrides GITHUB_TOKEN/GH_TOKEN)

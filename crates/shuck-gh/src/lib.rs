@@ -1,1 +1,10 @@
-//! GitHub access for shuck: REST and GraphQL client, target resolution, on-disk cache.
+//! GitHub access for shuck: the REST and GraphQL client ([`gh`]), working out
+//! which pull request or run to look at ([`target`]), and the on-disk cache
+//! ([`cache`]).
+
+pub mod cache;
+pub mod gh;
+pub mod reviews;
+pub mod security;
+pub mod tags;
+pub mod target;
