@@ -1,0 +1,24 @@
+preview  80 cols, box 76  ·  2 lines  ·  subscription-full: a Pro/Max session wi
+> ╭─ ─────────────────────────────────────────────────────────── ⠋ 16:00:00 ─╮
+  ╰─ ❖ Opus │ ⊞ ████████▍░░░░░░░░░░▏ 42% ────────────────────────────────────╯
+rows  ~/garnish.toml (unsaved)
+row 1     branch  sync   │ clock
+row 2     model  context   │ cost
+
+
+
+      ┌─────────────────────────────────────────────────────────────────┐
+      │The file changed on disk since it was read.                      │
+      │y overwrites it with the draft; n reloads it (u undoes that).    │
+      │                                                                 │
+      │ overwrite     reload     keep editing      y / n / esc          │
+      └─────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+removed path
+enter edit  m module  a row  C column  b box  u undo  s save  q quit  ? help

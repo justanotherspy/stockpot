@@ -1,0 +1,21 @@
+[package]
+name = "shuck-gh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GitHub access for shuck: REST and GraphQL client, target resolution, on-disk cache"
+
+[lints]
+workspace = true
+
+[dependencies]
+color-eyre.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shuck-core.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

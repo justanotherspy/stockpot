@@ -1,0 +1,57 @@
+[package]
+name = "garnish"
+version = "0.3.1"
+edition = "2024"
+description = "A fast, cached, beautifully themed status line for Claude Code"
+license = "MIT"
+repository = "https://github.com/justanotherspy/garnish"
+publish = false
+default-run = "garnish"
+
+[dependencies]
+clap = { version = "4.6.6", features = ["derive"] }
+color-eyre = "0.6.5"
+jiff = "0.2.35"
+# The `setup` screen (SPEC § 14); its crossterm backend is the one terminal
+# library, re-exported as `ratatui::crossterm`. No other backend, no macros.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+rayon = "1.12.0"
+serde = { version = "1.0.229", features = ["derive"] }
+# preserve_order: `garnish install` must not reorder the user's settings.json keys.
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+# preserve_order: `setup` edits the file as a table and writes it back in the
+# order it was written (indexmap is already in the tree through serde_json).
+toml = { version = "1.1.5", features = ["preserve_order"] }
+unicode-width = "0.2.2"
+
+[dev-dependencies]
+criterion = "=0.8.2"
+tempfile = "=3.27.0"
+
+[[bench]]
+name = "tick"
+harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+# Strict lint set from namtao.com/rust ("Rust: Don't Panic").
+# pedantic + nursery teach good Rust; the rest deny every panic path.
+[lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+unchecked_time_subtraction = "deny"
+todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
+

@@ -1,0 +1,40 @@
+preview  140 cols, box 136  ·  2 lines  ·  subscription-full: a Pro/Max session with every field set
+> ╭─ ❒ ~/projects/garnish ────────────────────────────────────────────────────────────────────────────────────────────────── ⠋ 16:00:00 ─╮
+  ╰─ ❖ Opus │ ⊞ ████████▍░░░░░░░░░░▏ 42% ────────────────────────────────────────────────────────────────────────────────────────────────╯
+rows  ~/garnish.toml
+row 1     path  branch  sync   │ clock
+row 2     model  context   │ cost
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+enter edit  m module  a row  C column  b box  u undo  s save  q quit  ? help

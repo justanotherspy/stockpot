@@ -1,0 +1,20 @@
+[package]
+name = "shuck-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The pure half of shuck: log parsing, distillation, action pins, rendering"
+
+[lints]
+workspace = true
+
+[dependencies]
+jiff.workspace = true
+regex.workspace = true
+saphyr-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

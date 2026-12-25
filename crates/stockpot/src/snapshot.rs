@@ -1,0 +1,398 @@
+//! Everything the dashboard shows, gathered once: a plain value, so the text
+//! summary, the live board, `--json` and the MCP server all say the same.
+
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use devup::PlanState;
+use garlic::{commands::status_json, config::read_config, paths::Paths, state::load_state};
+use serde::Serialize;
+
+/// One look at everything.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Snapshot {
+    /// The checkout the CI and pin lines are about.
+    pub dir: PathBuf,
+    pub time: Time,
+    pub ci: Ci,
+    pub pins: Pins,
+    pub toolchain: Toolchain,
+    pub mail: Mail,
+    pub drops: Drops,
+}
+
+/// Today in Claude Code, from garlic's state.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Time {
+    pub minutes: f64,
+    /// The last break threshold: the day's budget.
+    pub target_minutes: Option<i64>,
+    pub next_nudge_minutes: Option<i64>,
+    pub only_you: f64,
+    pub both: f64,
+    pub only_agents: f64,
+    pub agents_running: u64,
+    pub nudges_paused: bool,
+    /// The last seven days, oldest first, today last.
+    pub week: Vec<Day>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Day {
+    pub date: String,
+    pub minutes: f64,
+}
+
+/// Where a pull request stands.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Ci {
+    /// `passing`, `failing`, `running`, or `unknown` with `note` saying why.
+    pub verdict: String,
+    pub target: Option<String>,
+    pub title: Option<String>,
+    pub url: Option<String>,
+    pub failed: Vec<FailedJob>,
+    pub running: usize,
+    pub note: Option<String>,
+    /// `github` when asked just now, `monitor` when it is the background
+    /// monitor's last look.
+    pub source: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FailedJob {
+    pub name: String,
+    pub steps: Vec<String>,
+    /// The most telling line of the first failing step.
+    pub error: Option<String>,
+}
+
+/// The checkout's workflow action pins, from its own files.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Pins {
+    pub total: usize,
+    pub unpinned: usize,
+}
+
+/// What `devup` would do.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Toolchain {
+    pub due: Vec<String>,
+    pub fresh: usize,
+    pub missing: usize,
+    pub note: Option<String>,
+}
+
+/// The HEY Imbox, by count only.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Mail {
+    pub unseen: Option<usize>,
+    pub note: Option<String>,
+}
+
+/// The dead-drop queue on this machine.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Drops {
+    pub queued: usize,
+    pub dead: usize,
+}
+
+/// Look at everything. The slow parts run side by side; `offline` leaves out
+/// the ones that need a network.
+pub fn collect(dir: &Path, offline: bool) -> Snapshot {
+    std::thread::scope(|s| {
+        let ci = s.spawn(|| if offline { ci_last_known(dir) } else { ci_now(dir) });
+        let mail = s.spawn(|| if offline { offline_mail() } else { mail() });
+        let toolchain = s.spawn(toolchain);
+        Snapshot {
+            dir: dir.to_path_buf(),
+            time: time(),
+            pins: pins(dir),
+            drops: drops(),
+            ci: ci.join().unwrap_or_default(),
+            mail: mail.join().unwrap_or_default(),
+            toolchain: toolchain.join().unwrap_or_default(),
+        }
+    })
+}
+
+/// Today's time and the week behind it.
+pub fn time() -> Time {
+    let paths = Paths::resolve();
+    let config = read_config(&paths);
+    let state = load_state(&paths, config.reset_hour);
+    let status = status_json(&state, &config, garlic::cli::unix_now());
+    let number =
+        |key: &str| status.get(key).and_then(serde_json::Value::as_f64).unwrap_or_default();
+    let minutes = number("accumulated_minutes");
+    let mut week: Vec<Day> = state
+        .history
+        .iter()
+        .filter(|h| h.date != state.date)
+        .map(|h| Day { date: h.date.clone(), minutes: h.minutes })
+        .collect();
+    week.sort_by(|a, b| a.date.cmp(&b.date));
+    let week = fill_week(&week, &state.date, minutes);
+    Time {
+        minutes,
+        target_minutes: config.nudge_thresholds_minutes.iter().copied().max(),
+        next_nudge_minutes: status.get("next_threshold").and_then(serde_json::Value::as_i64),
+        only_you: number("user_only_minutes"),
+        both: number("both_minutes"),
+        only_agents: number("agent_only_minutes"),
+        agents_running: status
+            .get("agents_running")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
+        nudges_paused: state.ignored,
+        week,
+    }
+}
+
+/// Seven days ending today, a day without a record being zero.
+fn fill_week(history: &[Day], today: &str, minutes: f64) -> Vec<Day> {
+    let Ok(today) = today.parse::<jiff::civil::Date>() else {
+        return vec![Day { date: today.to_owned(), minutes }];
+    };
+    (0..7_i64)
+        .rev()
+        .filter_map(|back| today.checked_sub(jiff::Span::new().days(back)).ok())
+        .map(|date| {
+            let label = date.to_string();
+            let minutes = if date == today {
+                minutes
+            } else {
+                history.iter().find(|d| d.date == label).map_or(0.0, |d| d.minutes)
+            };
+            Day { date: label, minutes }
+        })
+        .collect()
+}
+
+/// Ask GitHub where this checkout's pull request stands, falling back to
+/// what the monitor last saw.
+fn ci_now(dir: &Path) -> Ci {
+    match shuck::report_for(dir, None) {
+        Ok(report) => ci_of(&report),
+        Err(e) => {
+            let last = ci_last_known(dir);
+            if last.verdict == "unknown" {
+                Ci { note: Some(first_line(&format!("{e:#}"))), ..last }
+            } else {
+                last
+            }
+        }
+    }
+}
+
+fn ci_of(report: &shuck_core::model::Report) -> Ci {
+    let pr = &report.pr;
+    let failed: Vec<FailedJob> = report
+        .failed_jobs
+        .iter()
+        .map(|job| FailedJob {
+            name: job.name.clone(),
+            steps: job.failed_steps.iter().map(|s| s.name.clone()).collect(),
+            error: job.failed_steps.first().and_then(|s| telling_line(&s.excerpt)),
+        })
+        .chain(
+            report
+                .other_checks
+                .iter()
+                .map(|c| FailedJob { name: c.name.clone(), ..FailedJob::default() }),
+        )
+        .collect();
+    let verdict = if !failed.is_empty() {
+        "failing"
+    } else if report.running_jobs.is_empty() {
+        "passing"
+    } else {
+        "running"
+    };
+    Ci {
+        verdict: verdict.to_owned(),
+        target: Some(format!("{}/{}#{}", pr.owner, pr.repo, pr.number)),
+        title: Some(pr.title.clone()),
+        url: Some(format!("https://github.com/{}/{}/pull/{}", pr.owner, pr.repo, pr.number)),
+        failed,
+        running: report.running_jobs.len(),
+        note: (!report.cancelled_jobs.is_empty())
+            .then(|| format!("{} cancelled", report.cancelled_jobs.len())),
+        source: Some("github"),
+    }
+}
+
+/// The line of an excerpt that names the problem: the first with an error
+/// word in it, else the last one that is not blank.
+fn telling_line(excerpt: &str) -> Option<String> {
+    let mut lines = excerpt.lines().map(str::trim).filter(|l| !l.is_empty());
+    let loud = |l: &&str| {
+        let l = l.to_ascii_lowercase();
+        ["error", "fail", "panic", "fatal"].iter().any(|w| l.contains(w))
+    };
+    let found = lines.clone().find(loud).or_else(|| lines.next_back())?;
+    Some(found.trim_start_matches("##[error]").trim().chars().take(200).collect())
+}
+
+/// What the background monitor saw on its last look: no network.
+pub fn ci_last_known(dir: &Path) -> Ci {
+    let Some(s) = shuck_monitor::last_known(dir) else {
+        return Ci {
+            verdict: "unknown".to_owned(),
+            note: Some("not watched (stockpot shuck monitor watch)".to_owned()),
+            ..Ci::default()
+        };
+    };
+    Ci {
+        verdict: s.verdict,
+        url: Some(format!("https://github.com/{}/{}/pull/{}", s.owner, s.repo, s.number)),
+        target: Some(format!("{}/{}#{}", s.owner, s.repo, s.number)),
+        title: Some(s.title),
+        failed: s
+            .failed
+            .into_iter()
+            .map(|name| FailedJob { name, ..FailedJob::default() })
+            .collect(),
+        running: s.running,
+        note: None,
+        source: Some("monitor"),
+    }
+}
+
+fn pins(dir: &Path) -> Pins {
+    let Ok(report) = shuck_core::pins::repository(dir, None) else { return Pins::default() };
+    let remote = |f: &&shuck_core::pins::Finding| f.kind == shuck_core::pins::UseKind::Remote;
+    Pins { total: report.findings.iter().filter(remote).count(), unpinned: report.unpinned }
+}
+
+fn toolchain() -> Toolchain {
+    match devup::plan() {
+        Ok(items) => {
+            let count = |state| items.iter().filter(|i| i.state == state).count();
+            Toolchain {
+                due: items
+                    .iter()
+                    .filter(|i| i.state == PlanState::Due)
+                    .map(|i| i.name.clone())
+                    .collect(),
+                fresh: count(PlanState::Fresh),
+                missing: count(PlanState::Missing),
+                note: None,
+            }
+        }
+        Err(e) => Toolchain { note: Some(first_line(&format!("{e:#}"))), ..Toolchain::default() },
+    }
+}
+
+fn drops() -> Drops {
+    let (queued, dead) = serve::queue_counts(None);
+    Drops { queued, dead }
+}
+
+fn offline_mail() -> Mail {
+    Mail { unseen: None, note: Some("not checked (offline)".to_owned()) }
+}
+
+/// Unseen threads in the HEY Imbox, through the `hey` CLI: only the count is
+/// kept. hey-cli is Basecamp's and stays its own program.
+fn mail() -> Mail {
+    let note = |n: &str| Mail { unseen: None, note: Some(n.to_owned()) };
+    let mut command = Command::new("hey");
+    command.args(["box", "view", "imbox", "--json"]).env("HEY_NONINTERACTIVE", "1");
+    match output_within(&mut command, Duration::from_secs(8)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => note("hey is not installed"),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => note("hey took too long"),
+        Err(_) => note("hey did not run"),
+        Ok((3, _)) => note("not signed in (hey auth login)"),
+        Ok((0, out)) => match unseen(&out) {
+            Some(n) => Mail { unseen: Some(n), note: None },
+            None => note("hey answered something unexpected"),
+        },
+        Ok((n, _)) => note(&format!("hey exited {n}")),
+    }
+}
+
+/// Count the threads a `hey box view --json` answer marks as not seen.
+fn unseen(json: &str) -> Option<usize> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let data = value.get("data")?;
+    let threads = data.as_array().or_else(|| data.get("postings")?.as_array())?;
+    Some(threads.iter().filter(|t| t.get("seen") == Some(&serde_json::Value::Bool(false))).count())
+}
+
+/// Run a command for at most `limit`, returning its exit code and stdout.
+/// It is killed when the time is up.
+pub fn output_within(command: &mut Command, limit: Duration) -> std::io::Result<(i32, String)> {
+    let mut child =
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        if let Some(mut pipe) = pipe {
+            // What arrived before an error is still the answer to judge.
+            let _ = pipe.read_to_end(&mut out);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    });
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok((status.code().unwrap_or(-1), reader.join().unwrap_or_default()));
+        }
+        if start.elapsed() > limit {
+            child.kill()?;
+            child.wait()?;
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or_default().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_week_is_seven_days_ending_today() {
+        let history = vec![Day { date: "2026-12-23".into(), minutes: 90.0 }];
+        let week = fill_week(&history, "2026-12-25", 30.0);
+        assert_eq!(week.len(), 7);
+        assert_eq!(week[0].date, "2026-12-19");
+        assert!((week[4].minutes - 90.0).abs() < 1e-9);
+        assert!((week[5].minutes).abs() < 1e-9);
+        assert!((week[6].minutes - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_telling_line_is_the_error_not_the_noise() {
+        let excerpt = "running 3 tests\n##[error]assertion failed: a == b\nnote: run with x";
+        assert_eq!(telling_line(excerpt).as_deref(), Some("assertion failed: a == b"));
+        assert_eq!(telling_line("one\ntwo\n\n").as_deref(), Some("two"));
+        assert_eq!(telling_line("\n"), None);
+    }
+
+    #[test]
+    fn unseen_counts_only_what_is_marked_unseen() {
+        let flat = r#"{"ok":true,"data":[{"seen":false},{"seen":true},{"seen":false},{}]}"#;
+        assert_eq!(unseen(flat), Some(2));
+        let nested = r#"{"data":{"postings":[{"seen":false}]}}"#;
+        assert_eq!(unseen(nested), Some(1));
+        assert_eq!(unseen("nope"), None);
+    }
+
+    #[test]
+    fn a_command_that_hangs_is_killed() {
+        let start = Instant::now();
+        let err = output_within(Command::new("sleep").arg("5"), Duration::from_millis(100));
+        assert_eq!(err.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+}

@@ -1,0 +1,282 @@
+//! stockpot: garlic, garnish, shuck, devup and dead-drop in one binary.
+//!
+//! `main` only decides which tool a command line is for. Called through a
+//! link named after one of the tools it is that tool, so plugins, hooks and
+//! settings written for the originals keep working; called as `stockpot`,
+//! the first word picks the tool or one of the shared commands.
+
+mod board;
+mod doctor;
+mod hook;
+mod line;
+mod link;
+mod mcp;
+mod setup;
+mod snapshot;
+mod summary;
+
+use std::{ffi::OsString, io::Write as _, path::PathBuf, process::ExitCode};
+
+use clap::{Parser, Subcommand};
+
+/// The tools this binary answers to by name.
+pub(crate) const TOOLS: [&str; 4] = ["garlic", "garnish", "shuck", "devup"];
+
+const ABOUT: &str = "garlic, garnish, shuck, devup and dead-drop in one pot";
+
+const TOOL_HELP: &str = "\
+Tools (each takes its own --help):
+  garlic    time spent in Claude Code today, and break nudges
+  garnish   the status line, its themes, presets and setup screen
+  shuck     failing CI step logs, reviews, action pins, the background monitor
+  devup     keep this machine's dev toolchain up to date
+  serve     the self-hosted half: dead-drop ingest and garlic's shared state
+  drop      send a dead drop, or look at the queue
+
+Run through a link named garlic, garnish, shuck or devup (stockpot link), it is that tool.";
+
+/// The shared commands. The tools' own words never reach clap.
+#[derive(Debug, Parser)]
+#[command(name = "stockpot", version, about = ABOUT, after_help = TOOL_HELP)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Shared>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Shared {
+    /// Everything at a glance: time, CI, pins, toolchain, mail, drops (the default)
+    Status {
+        /// Print one JSON object
+        #[arg(long)]
+        json: bool,
+        /// Only what is already known on this machine: no network
+        #[arg(long)]
+        offline: bool,
+        /// The checkout to look at (default: this directory)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+    },
+    /// The same, live in the terminal
+    Board {
+        /// Only what is already known on this machine: no network
+        #[arg(long)]
+        offline: bool,
+        /// The checkout to look at (default: this directory)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Draw one frame of this size (COLUMNSxROWS) to stdout and exit
+        #[arg(long, value_name = "SIZE")]
+        frame: Option<String>,
+    },
+    /// Claude Code's status line: garnish's rows, then time and CI
+    Line {
+        /// garnish's config file
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
+    /// One Claude Code hook for every tool (payload on stdin)
+    Hook {
+        /// session-start, prompt, stop, session-end or post-tool-use
+        event: String,
+    },
+    /// Serve the read-only tools to Claude over MCP (stdio)
+    Mcp,
+    /// Link garlic, garnish, shuck and devup to this binary
+    Link {
+        /// Where the links go (default: the directory this binary is in)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// Remove the links this command made
+        #[arg(long)]
+        remove: bool,
+        /// Replace a file that is not a link to this binary (kept as NAME.bak)
+        #[arg(long)]
+        force: bool,
+    },
+    /// Wire the status line and hooks into Claude Code's settings.json
+    Setup {
+        /// Settings file (default: ~/.claude/settings.json)
+        #[arg(long, value_name = "FILE")]
+        settings: Option<PathBuf>,
+        /// Take the wiring out again
+        #[arg(long)]
+        remove: bool,
+        /// Print the result without writing it
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Check the wiring, tokens and tools, and say what to fix
+    Doctor,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    match route(&args) {
+        Route::Tool(tool, args) => run_tool(&tool, args),
+        Route::Shared => match Cli::try_parse_from(&args) {
+            Ok(cli) => shared(cli),
+            Err(e) => refused(&e, args.get(1).and_then(|w| w.to_str())),
+        },
+    }
+}
+
+/// A command line clap refuses. The status line and the hooks still exit 0:
+/// a failing status line is cleared, and a failing hook interrupts a session.
+fn refused(e: &clap::Error, word: Option<&str>) -> ExitCode {
+    let first = e.to_string().lines().next().unwrap_or_default().to_owned();
+    let first = first.trim_start_matches("error: ");
+    match word {
+        Some("line") if e.use_stderr() => {
+            let _ = writeln!(std::io::stdout(), "⚠ stockpot: {first}");
+            ExitCode::SUCCESS
+        }
+        Some("hook") if e.use_stderr() => {
+            let _ = writeln!(std::io::stderr(), "stockpot hook: {first}");
+            ExitCode::SUCCESS
+        }
+        _ => e.exit(),
+    }
+}
+
+/// Where a command line goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    /// A tool, with its own command line (its name first).
+    Tool(String, Vec<OsString>),
+    /// One of the shared commands.
+    Shared,
+}
+
+/// Pick the tool from the name this binary was called by, then from the
+/// first word.
+fn route(args: &[OsString]) -> Route {
+    let called = args
+        .first()
+        .map(PathBuf::from)
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_default();
+    if TOOLS.contains(&called.as_str()) {
+        return Route::Tool(called, args.to_vec());
+    }
+    let Some(word) = args.get(1).and_then(|w| w.to_str()) else { return Route::Shared };
+    let rest = || args.iter().skip(1).cloned().collect::<Vec<_>>();
+    match word {
+        "garlic" | "garnish" | "shuck" | "devup" | "serve" | "drop" => {
+            Route::Tool(word.to_owned(), rest())
+        }
+        // garnish respawns its own binary as `<exe> [--config FILE] refresh ...`
+        // to refresh a cached module, and that binary is this one. No shared
+        // command takes a flag before its name.
+        "refresh" | "--config" => Route::Tool("garnish".to_owned(), args.to_vec()),
+        _ => Route::Shared,
+    }
+}
+
+fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
+    match tool {
+        "garlic" => code(garlic::cli::run_from(args)),
+        "shuck" => code(shuck::run(args)),
+        "devup" => code(devup::run(args)),
+        "serve" => code(serve::run(args)),
+        "drop" => code(serve::drop_cli(args)),
+        _ => garnish::cli::run_from(args).unwrap_or_else(|e| {
+            eprintln!("{e:?}");
+            ExitCode::FAILURE
+        }),
+    }
+}
+
+fn shared(cli: Cli) -> ExitCode {
+    let command = cli.command.unwrap_or(Shared::Status { json: false, offline: false, dir: None });
+    let done = match command {
+        Shared::Status { json, offline, dir } => summary::run(json, offline, dir),
+        Shared::Board { offline, dir, frame } => board::run(offline, dir, frame.as_deref()),
+        Shared::Line { config } => {
+            line::run(config.as_deref());
+            Ok(())
+        }
+        Shared::Hook { event } => {
+            hook::run(&event);
+            Ok(())
+        }
+        Shared::Mcp => mcp::run(),
+        Shared::Link { dir, remove, force } => link::run(dir, remove, force),
+        Shared::Setup { settings, remove, dry_run } => setup::run(settings, remove, dry_run),
+        Shared::Doctor => return doctor::run(),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        // A reader that stopped reading (`stockpot | head`) is not a failure.
+        Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("stockpot: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn broken_pipe(e: &color_eyre::Report) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn code(n: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(n).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    fn words(line: &str) -> Vec<OsString> {
+        line.split(' ').map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_link_named_after_a_tool_is_that_tool() {
+        assert_eq!(
+            route(&words("/usr/local/bin/shuck logs 42")),
+            Route::Tool("shuck".into(), words("/usr/local/bin/shuck logs 42"))
+        );
+        assert_eq!(
+            route(&words("garlic.exe status")),
+            Route::Tool("garlic".into(), words("garlic.exe status"))
+        );
+    }
+
+    #[test]
+    fn the_first_word_picks_the_tool() {
+        assert_eq!(
+            route(&words("stockpot shuck logs 42")),
+            Route::Tool("shuck".into(), words("shuck logs 42"))
+        );
+        assert_eq!(route(&words("stockpot board")), Route::Shared);
+        assert_eq!(route(&words("stockpot")), Route::Shared);
+    }
+
+    #[test]
+    fn a_garnish_worker_spawned_from_this_binary_reaches_garnish() {
+        assert_eq!(
+            route(&words("/opt/stockpot refresh --module diff")),
+            Route::Tool("garnish".into(), words("/opt/stockpot refresh --module diff"))
+        );
+        assert_eq!(
+            route(&words("/opt/stockpot --config /c.toml refresh --module branch")),
+            Route::Tool(
+                "garnish".into(),
+                words("/opt/stockpot --config /c.toml refresh --module branch")
+            )
+        );
+    }
+}

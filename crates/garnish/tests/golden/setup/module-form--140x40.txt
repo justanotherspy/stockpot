@@ -1,0 +1,40 @@
+preview  140 cols, box 136  ·  2 lines  ·  subscription-full: a Pro/Max session with every field set
+> ╭─ ❒ ~/projects/garnish ────────────────────────────────────────────────────────────────────────────────────────────────── ⠋ 16:00:00 ─╮
+  ╰─ ❖ Opus │ ⊞ ████████▍░░░░░░░░░░▏ 42% ────────────────────────────────────────────────────────────────────────────────────────────────╯
+rows  ~/garnish.toml
+row 1     path  branch  sync   │ clock
+row 2     model  context   │ cost
+                               ┌ [modules.path] ────────────────────────────────────────────────────────────┐
+                               │  enabled         true                        (true)                        │
+                               │  preset          default                     (default)                     │
+                               │  hide            []                          ([])                          │
+                               │  label                                       ("")                          │
+                               │  prefix                                      ("")                          │
+                               │  suffix                                      ("")                          │
+                               │  hide_when_empty true                        (true)                        │
+                               │  max_width       0                           (0)                           │
+                               │  show_icon       true                        (true)                        │
+                               │  depth           2                           (2)                           │
+                               │  style           full                        ("full")                      │
+                               │  show_subpath    true                        (true)                        │
+                               │  show_added      false                       (false)                       │
+                               │  icons.folder    ❒                           (❒)                           │
+                               │  icons.added     +                           (+)                           │
+                               │  colors.icon     accent                      (accent)                      │
+                               │  colors.base     text                        (text)                        │
+                               │  colors.subpath  muted                       (muted)                       │
+                               │  colors.added    muted                       (muted)                       │
+                               │                                                                            │
+                               │                                                                            │
+                               │Render this module at all.                                                  │
+                               │                                                                            │
+                               │                                                                            │
+                               │↑↓ field  enter edit  ←→ step  d unset  esc back                            │
+                               └────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+enter edit  m module  a row  C column  b box  u undo  s save  q quit  ? help

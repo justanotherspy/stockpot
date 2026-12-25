@@ -1,0 +1,7 @@
+[
+  {
+    "name": "stockpot-monitor",
+    "command": "stockpot shuck monitor stream",
+    "description": "CI failures, review comments and stale action pins on this branch's PR"
+  }
+]

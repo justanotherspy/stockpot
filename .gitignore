@@ -1,0 +1,50 @@
+# Build output (cargo build, cargo doc, cargo llvm-cov)
+target/
+
+# rustfmt backups
+**/*.rs.bk
+
+# MSVC debug information next to a binary built outside target/
+*.pdb
+
+# cargo mutants
+**/mutants.out*/
+
+# Coverage and profiling output (just coverage --lcov, instrumented runs)
+lcov.info
+*.profraw
+*.profdata
+
+# Environment files hold secrets; the example stays shared
+.env
+.env.*
+!.env.example
+
+# Claude Code: per-user settings and notes, and agent worktrees
+.claude/settings.local.json
+CLAUDE.local.md
+.claude/worktrees/
+
+# Operating systems
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+desktop.ini
+
+# Editors. Two VS Code files are shared (.vscode/extensions.json and
+# .vscode/settings.json); everything else there is personal.
+.idea/
+*.iml
+*.swp
+*~
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# devenv (devenv.nix): local state, generated hook config and per-user
+# overrides
+.devenv*
+devenv.local.nix
+.pre-commit-config.yaml
+.direnv

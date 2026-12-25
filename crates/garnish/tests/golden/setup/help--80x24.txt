@@ -1,0 +1,24 @@
+┌ Builder ─────────────────────────────────────────────────────────────────────┐
+│↑↓          select a row, column or inner row                                 │
+│←→ tab      select a module                                                   │
+│enter       edit the selection                                                │
+│m           add a module after the selection                                  │
+│x del       remove the module or line                                         │
+│a / i / c   add a row after / before, clone the line                          │
+│J / K       move the line or module down / up                                 │
+│r           move the module to the other side                                 │
+│[ / ]       move the module a column left / right (past the edge: a new one)  │
+│C           add a column after the selection                                  │
+│S           stack the column (or add an inner row)                            │
+│t           title the row                                                     │
+│b / B / e   box the line / box it with the row above / edit its [box]         │
+│space       make the row a spacer                                             │
+│u / U       undo / redo the last edit (also ctrl-z / ctrl-r)                  │
+│1 2 3       top-level keys / frame / colours                                  │
+│p           start from a preset                                               │
+│f / F       next / previous sample payload                                    │
+│w           preview at another terminal width                                 │
+│s           save                                                              │
+│I           install into Claude Code                                          │
+│q / esc     quit (esc inside a form or picker closes it)                      │
+└──────────────────────────────────────────────────────────────────────────────┘

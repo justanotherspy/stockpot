@@ -1,0 +1,9 @@
+/target
+/bench/results/
+/docs/_tmp/
+*.log
+.DS_Store
+# Per-machine Claude Code settings never belong in the repo (CLAUDE.md § Hosts).
+/.claude/settings.local.json
+# Claude Code worktrees live inside the checkout.
+/.claude/worktrees/

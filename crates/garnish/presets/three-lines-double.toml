@@ -1,0 +1,30 @@
+# name: three-lines-double
+# summary: repo / model / timers in a double frame
+# columns: 130
+# needs: nerd-font
+
+preset = "default"
+icons  = "nerd"
+theme  = "catppuccin-mocha"
+color  = "auto"
+align  = true
+durations = "fixed"
+
+[frame]
+style = "double"
+
+[[row]]
+modules = ["path", "branch", "sync", "pr"]
+right   = ["session_name"]
+
+[[row]]
+modules = ["model", "effort", "context"]
+right   = ["limit5h", "limit7d"]
+
+[[row]]
+modules = ["session", "api", "cache"]
+right   = ["lines", "clock"]
+
+[modules.context]
+preset = "full"           # bar plus token counts and the compaction marker
+width  = 30

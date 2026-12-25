@@ -1,0 +1,8 @@
+{
+  "name": "stockpot",
+  "version": "0.1.0",
+  "description": "One binary for the whole session: time spent and break nudges (garlic), CI failures and review comments as they happen (shuck), and read-only tools Claude can call for your time, CI, action pins and toolchain. Replaces the garlic and shuck plugins; needs the stockpot binary on PATH.",
+  "author": { "name": "justanotherspy" },
+  "license": "MIT",
+  "keywords": ["ci", "time-tracking", "statusline", "mcp", "cli"]
+}

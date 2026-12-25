@@ -1,0 +1,2 @@
+*.golden.txt text eol=lf
+*.golden.json text eol=lf

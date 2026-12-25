@@ -1,0 +1,110 @@
+{
+  "apt": {
+    "description": "OS packages — also updates every apt-installed tool. -qq only on update, never on upgrade (at -qq apt assumes yes and would skip the confirm)",
+    "cadence": "1d",
+    "update": ["sudo apt update -qq", "sudo apt upgrade"]
+  },
+  "flatpak": {
+    "description": "Flatpak apps",
+    "cadence": "1d",
+    "update": ["flatpak update"]
+  },
+  "rust": {
+    "description": "Rust toolchains via rustup",
+    "requires": "rustup",
+    "update": ["rustup update"]
+  },
+  "cargobins": {
+    "description": "Every cargo-installed crate (rbw, cargo-tarpaulin, ...)",
+    "script": "modules/cargobins.sh"
+  },
+  "go": {
+    "description": "Go toolchain in /usr/local/go (manual install)",
+    "script": "modules/go.sh"
+  },
+  "gobin": {
+    "description": "Every go-installed binary in GOPATH/bin (gopls, yq, kind, ...)",
+    "script": "modules/gobin.sh"
+  },
+  "golangci-lint": {
+    "description": "golangci-lint via its official install script",
+    "script": "modules/golangci-lint.sh"
+  },
+  "node": {
+    "description": "nvm itself + Node LTS + ~/.local/bin symlink refresh",
+    "script": "modules/node.sh"
+  },
+  "uv": {
+    "description": "uv itself and every uv-managed tool",
+    "update": ["uv self update", "uv tool upgrade --all"],
+    "completions": { "generate": "uv generate-shell-completion bash" }
+  },
+  "bun": {
+    "description": "Bun runtime",
+    "update": ["bun upgrade"]
+  },
+  "kubectl": {
+    "description": "kubectl stable binary from dl.k8s.io",
+    "script": "modules/kubectl.sh"
+  },
+  "helm": {
+    "description": "Helm release tarball from get.helm.sh",
+    "script": "modules/helm.sh"
+  },
+  "kustomize": {
+    "description": "kustomize release tarball from GitHub",
+    "script": "modules/kustomize.sh"
+  },
+  "lazygit": {
+    "description": "lazygit release tarball from GitHub",
+    "script": "modules/lazygit.sh"
+  },
+  "hadolint": {
+    "description": "hadolint release binary from GitHub",
+    "script": "modules/hadolint.sh"
+  },
+  "shellcheck": {
+    "description": "shellcheck upstream release binary (apt's is pinned old)",
+    "script": "modules/shellcheck.sh"
+  },
+  "starship": {
+    "description": "starship prompt via its official installer",
+    "script": "modules/starship.sh"
+  },
+  "nvim": {
+    "description": "Neovim release tarball in /opt/nvim",
+    "script": "modules/nvim.sh"
+  },
+  "ollama": {
+    "description": "Ollama via its official installer",
+    "script": "modules/ollama.sh"
+  },
+  "awscli": {
+    "description": "AWS CLI v2 via its official installer",
+    "script": "modules/awscli.sh"
+  },
+  "blesh": {
+    "description": "ble.sh line editor from its git clone",
+    "script": "modules/blesh.sh"
+  },
+  "shuck": {
+    "description": "shuck PR/CI triage CLI",
+    "update": ["shuck upgrade"]
+  },
+  "sprite": {
+    "description": "Sprites CLI",
+    "update": ["sprite upgrade"]
+  },
+  "hey": {
+    "description": "HEY email CLI; re-runs its setup (agent skill, completions, agent integrations) after an upgrade",
+    "script": "modules/hey.sh"
+  },
+  "skills": {
+    "description": "Claude skills symlinked from repo checkouts",
+    "script": "modules/skills.sh"
+  },
+  "claude": {
+    "description": "Claude Code CLI",
+    "script": "modules/claude.sh"
+  }
+}
