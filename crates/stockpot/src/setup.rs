@@ -390,7 +390,7 @@ fn replace(path: &Path, text: &str, untouched: bool) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let backup = path.with_extension("json.stockpot.bak");
-    if path.exists() && (untouched || !backup.exists()) {
+    if untouched && path.exists() {
         std::fs::copy(path, &backup).wrap_err("keeping a backup")?;
     }
     let temp = path.with_extension(format!("json.stockpot.{}", std::process::id()));
@@ -544,6 +544,16 @@ mod tests {
         let bak = path.canonicalize().unwrap().with_extension("json.stockpot.bak");
         assert_eq!(std::fs::read_to_string(bak).unwrap(), r#"{"model":"x"}"#);
         assert_eq!(read(&path).unwrap(), json!({"model": "x"}));
+    }
+
+    #[test]
+    fn no_file_before_stockpot_means_no_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        run(Some(path.clone()), false, false).unwrap();
+        run(Some(path.clone()), true, false).unwrap();
+        let bak = path.canonicalize().unwrap().with_extension("json.stockpot.bak");
+        assert!(!bak.exists(), "{}", std::fs::read_to_string(bak).unwrap());
     }
 
     #[test]

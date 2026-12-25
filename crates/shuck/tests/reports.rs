@@ -149,7 +149,7 @@ fn reports_come_from_github_then_from_the_cache() {
         "the REST fallback says so: {stdout}"
     );
     assert!(stderr.contains("repository o/none not found"), "{stderr}");
-    assert!(stderr.contains("no release channel yet"), "{stderr}");
+    assert!(stderr.contains("part of stockpot"), "{stderr}");
     assert!(
         stderr.contains("shuck monitor: ") && stderr.contains("\"no-such-command\""),
         "{stderr}"

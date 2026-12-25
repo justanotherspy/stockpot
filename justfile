@@ -41,3 +41,20 @@ install:
 [positional-arguments]
 run *args:
     cargo run --quiet -- "$@"
+
+# Is X.Y.Z ready to release? Checks the versions, the changelog and main.
+release-check version:
+    scripts/release-check.sh {{ quote(version) }}
+
+# A signed tag vX.Y.Z on this commit, with the changelog section as message.
+[confirm("Create a signed release tag on this commit?")]
+tag version: (release-check version)
+    scripts/changelog-section.sh {{ quote(version) }} | git tag -s {{ quote("v" + trim_start_match(version, "v")) }} --cleanup=verbatim -F -
+    @echo "Tagged. This releases it: git push origin v{{ trim_start_match(version, "v") }}"
+
+# Lint the scripts and workflows (needs shellcheck, actionlint and zizmor).
+lint-release:
+    shellcheck scripts/*.sh
+    # actionlint 1.7.12 does not know GitHub's cache-mode key yet.
+    actionlint -ignore 'unexpected key "cache-mode"'
+    zizmor --offline .github/workflows
