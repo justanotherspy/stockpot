@@ -1,0 +1,2 @@
+//! stockpot.
+fn main() {}

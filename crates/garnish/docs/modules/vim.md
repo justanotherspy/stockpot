@@ -1,0 +1,68 @@
+# `vim`
+
+Vim mode badge.
+
+`vim.mode` when vim mode is enabled (`NORMAL`, `INSERT`, `VISUAL`, `VISUAL LINE`). Set `hideVimModeIndicator = true` in the `statusLine` settings so the mode is not shown twice.
+
+**Sources:** `vim.mode`
+
+**Refresh:** every tick, nothing cached
+
+## Presets
+
+| preset | render |
+|---|---|
+| `minimal` | `I` |
+| `default` | `INSERT` |
+| `full` | `INSERT` |
+
+## Icon sets (default preset)
+
+| icons | render |
+|---|---|
+| `nerd` | `INSERT` |
+| `unicode` | `INSERT` |
+| `emoji` | `INSERT` |
+| `ascii` | `INSERT` |
+
+## Options
+
+`[modules.vim]`
+
+| key | type | minimal | default | full | description |
+|---|---|---|---|---|---|
+| `enabled` | bool | `true` | `true` | `true` | Render this module. |
+| `preset` | `minimal` \| `default` \| `full` | — | — | — | Which preset the options below default to. |
+| `refresh` | `0` | `0` | `0` | `0` | This module renders from the payload every tick; any value but 0 is reported. |
+| `hide` | list of `empty` | `[]` | `[]` | `[]` | States that hide the module: `empty` is what `hide_when_empty` hides, and the two combine. |
+| `label` | string ≤ 4096 chars | `""` | `""` | `""` | Dim text before the value. |
+| `prefix` | string ≤ 4096 chars | `""` | `""` | `""` | Text before the module. |
+| `suffix` | string ≤ 4096 chars | `""` | `""` | `""` | Text after the module. |
+| `hide_when_empty` | bool | `true` | `true` | `true` | Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set). |
+| `max_width` | integer ≤ 1024 | `0` | `0` | `0` | Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited. |
+| `style` | `badge` \| `short` | `"short"` | `"badge"` | `"badge"` | Full word or one letter. |
+| `show_icon` | bool | `false` | `false` | `true` | Show the vim icon. |
+
+## Icons
+
+`[modules.vim.icons]`
+
+| key | nerd | unicode | emoji | ascii | description |
+|---|---|---|---|---|---|
+| `vim` | `U+E62B` | — | — | — | Vim icon. |
+
+Also try (`vim`: `U+E7C5` `U+F120` `V`).
+
+Any icon key also accepts `<key>_frames = ["…", "…"]`: glyphs of one width cycled one per tick (frame = `floor(now) mod n`); with `animate = false` frame 0 shows. See [Animation](../guide.md#animation).
+
+
+## Colors
+
+`[modules.vim.colors]` — a theme role or a literal color (`red`, `208`, `#ff8800`).
+
+| key | default | description |
+|---|---|---|
+| `icon` | `accent2` | Icon. |
+| `normal` | `accent` | NORMAL mode. |
+| `insert` | `ok` | INSERT mode. |
+| `visual` | `warn` | VISUAL modes. |

@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/stockpot"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/justanotherspy/stockpot"
+publish = false
+
+[workspace.dependencies]
+garlic = { path = "crates/garlic", package = "garlic-ward" }
+garnish = { path = "crates/garnish" }
+shuck-core = { path = "crates/shuck-core" }
+shuck-gh = { path = "crates/shuck-gh" }
+shuck-monitor = { path = "crates/shuck-monitor" }
+shuck = { path = "crates/shuck" }
+devup = { path = "crates/devup" }
+serve = { path = "crates/serve" }
+axum = "0.8"
+clap = { version = "4.6", features = ["derive", "env"] }
+color-eyre = "0.6.5"
+jiff = { version = "0.2", features = ["serde"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+regex = "1"
+saphyr-parser = "0.0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "fs", "sync"] }
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+ureq = { version = "3", features = ["json", "platform-verifier"] }
+uuid = { version = "1", features = ["v4"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+# Every panic path is denied outside tests (clippy.toml relaxes tests).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+panic = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"

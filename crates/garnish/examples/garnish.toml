@@ -1,0 +1,1265 @@
+# garnish configuration — see docs/config.md for every key.
+# Top-level preset (default | minimal | full | compact): picks each module's preset; the rows and frame below were written from it and no longer follow it.
+preset = "default"
+# Icon set: nerd | unicode | emoji | ascii
+icons = "nerd"
+# Theme: garnish | catppuccin-mocha | nord | dracula | tokyonight | mono
+theme = "garnish"
+# Color output: auto | always | never | 256 | truecolor
+color = "auto"
+# Truncate the left group when a line overflows the width.
+truncate = true
+# Stale cached values: dim | hide | plain
+stale_style = "dim"
+# TTL periods a cached value may be overdue before it is styled stale (>= 1).
+stale_after = 5
+# Extra cells subtracted from the width, on top of the 4 Claude Code's box
+# always takes; set 2 x statusLine.padding when that setting is non-zero.
+padding = 0
+# Pad each module column to the widest module in it across lines, so the
+# separators line up vertically.
+align = false
+# Where a padded right-group module's text sits: end (hugs the cap) | start (follows the separator)
+right_justify = "end"
+# Drop a row whose modules all rendered nothing (a `modules = []` spacer is kept).
+hide_empty_rows = true
+# A left group wider than its budget: truncate (cut with …) | ticker (scroll it)
+overflow = "truncate"
+# Ticker: cells scrolled per tick (0.5 = every second tick) and the text between end and start
+ticker_step = 1
+ticker_gap = "   "
+# Master switch for every animation (spinner, scrolling text, rule pattern, separator and icon frames); false freezes them at frame 0 and cuts a ticker line with …
+# Unset, animations follow Claude Code's prefersReducedMotion setting; GARNISH_ANIMATE=0 freezes a session either way
+# animate = true
+# Elapsed times and countdowns: compact (8m20s, 9m, 2h) | fixed (8m20s, 9m00s, 2h00m); unset, it is fixed under overflow = "ticker" and compact otherwise, and each timer module can pin its own
+# durations = "compact"
+
+# Number formats (docs/config.md § [format]): each module that prints a kind has the same key with `inherit`.
+[format]
+# Token counts: compact (128k, 1.0M) | precise (128,400) | whole (128400)
+tokens = "compact"
+# Percentages: whole (42%) | precise (42.3%)
+percent = "whole"
+# Money: precise ($1.23, cost.decimals places) | whole ($1)
+cost = "precise"
+# Parenthesised details (api's share, lines' net, a `both` reset): plain | dim (the muted role)
+parens = "plain"
+
+# Role color overrides; every module color defaults to one of these roles.
+[colors]
+# accent = "#7dd3a0"
+# accent2 = "#89b4fa"
+# muted = "#6c7086"
+# text = "#cdd6f4"
+# ok = "#a6e3a1"
+# warn = "#f9e2af"
+# hot = "#fab387"
+# danger = "#f38ba8"
+# frame = "#585b70"
+# band1 = "#a6e3a1"
+# band2 = "#f9e2af"
+# band3 = "#fab387"
+# band4 = "#f38ba8"
+
+# Frame style: none | rounded | square | double | heavy | powerline | custom
+[frame]
+style = "rounded"
+# Extend the rule to the full width and close with the right cap.
+fill = true
+# Default separator between modules on a line (style-dependent when unset).
+# separator = " │ "
+# Every separator's colour: muted | inherit (the colour of the module before it) | a role or literal
+separator_color = "muted"
+# For style = "custom": pad fill_char first middle last single right_first right_middle right_last right_single top_left top_right bottom_left bottom_right side
+# Animation (see docs/config.md): a one-cell-glyph pattern travelling along the rule,
+# and separator frames cycled one per tick (all the same width). Empty = static.
+fill_pattern = ""
+fill_step = 1
+fill_direction = "right"
+separator_frames = []
+separator_step = 1
+
+# Rows: `modules` are left-aligned, `right` are right-aligned. Any module may go anywhere.
+# A row can hold columns side by side instead; see docs/config.md § [[row.col]]:
+# [[row]]
+# gap = 2
+# [[row.col]]
+# width = "1fr"        # "<n>fr" | "auto" | a cell count
+# modules = ["path", "branch"]
+[[row]]
+modules = ["path", "branch", "sync", "worktree", "pr"]
+right = ["session_name", "agent"]
+[[row]]
+modules = ["model", "effort", "context", "style"]
+right = ["vim"]
+[[row]]
+modules = ["limit5h", "limit7d", "spend", "cost"]
+right = ["lines"]
+[[row]]
+modules = ["session", "api", "cache"]
+right = ["clock"]
+
+# A box frames a run of adjacent rows, or a whole column:
+# [box.repo]
+# title = "Repository"
+# title_justify = "left"  # left | center | right
+# style = "double"        # inherits [frame] style when absent
+# fill = false            # draw the rule inside the box too
+# color = "accent"        # role or literal; frame colour when absent
+
+# path — Working directory, based on the repository root.
+[modules.path]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the folder icon. [minimal=false default=true full=true]
+# show_icon = true
+# depth (integer) — Path components of the base to keep (0 = all). [minimal=1 default=2 full=0]
+# depth = 2
+# style (`full` | `fish`) — How the base prints: `full` as is; `fish` abbreviates every directory but the last to its first character (`~/p/garnish`; a dot-directory to `.c`), as the fish shell prompts. `depth` applies first; the subpath is untouched. [minimal="full" default="full" full="full"]
+# style = "full"
+# show_subpath (bool) — Show the path below the base. [minimal=false default=true full=true]
+# show_subpath = true
+# show_added (bool) — Show the count of added directories. [minimal=false default=false full=true]
+# show_added = false
+[modules.path.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# folder — Folder icon.
+folder = ""
+# added — Added-directories glyph.
+added = ""
+[modules.path.colors]
+# icon — Icon.
+icon = "accent"
+# base — Base directory.
+base = "text"
+# subpath — Path below the base.
+subpath = "muted"
+# added — Added directories.
+added = "muted"
+
+# branch — Checked-out branch (or detached HEAD).
+[modules.branch]
+# preset: minimal | default | full; refresh: seconds a cached value lives before a worker refreshes it (at least 1)
+enabled = true
+# preset = "default"
+refresh = 5
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the branch icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_sha (bool) — Append the short commit SHA. [minimal=false default=false full=true]
+# show_sha = false
+# dirty (bool) — Show a marker when tracked files have staged or unstaged changes (untracked files do not count; a file touched without changing counts until git next refreshes its index, since garnish never reads file contents). [minimal=false default=false full=true]
+# dirty = false
+# max_length (integer) — Cut the name itself to this many characters with `…` (`..` in the ascii set; 0 = no limit); the common `max_width` caps the whole module in cells instead. [minimal=40 default=40 full=40]
+# max_length = 40
+# link (bool) — Link the name to the branch on the forge (`https://<host>/<owner>/<name>/tree/<branch>`, `/-/tree/` on GitLab), built from `workspace.repo` in the payload; nothing is linked without it or on a detached HEAD. GitLab is recognised by a host named after it or an open merge request, so a self-hosted GitLab on an unrelated host name links to `/tree/` until one is open. [minimal=false default=false full=false]
+# link = false
+[modules.branch.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# branch — Branch icon.
+branch = ""
+# detached — Detached HEAD icon.
+detached = ""
+# dirty — Dirty marker.
+dirty = ""
+[modules.branch.colors]
+# icon — Icon.
+icon = "accent"
+# name — Branch name.
+name = "text"
+# sha — Short SHA.
+sha = "muted"
+# dirty — Dirty marker.
+dirty = "warn"
+
+# sync — Commits ahead/behind the upstream branch.
+[modules.sync]
+# preset: minimal | default | full; refresh: seconds a cached value lives before a worker refreshes it (at least 1)
+enabled = true
+# preset = "default"
+refresh = 5
+# hide (list of empty | zero) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_zero (bool) — Show `0` counts instead of hiding them. [minimal=false default=false full=false]
+# show_zero = false
+# show_upstream (bool) — Show the upstream name. [minimal=false default=false full=true]
+# show_upstream = false
+# fetch_age (bool) — Hint when the last fetch is older than `fetch_stale_minutes`. [minimal=false default=true full=true]
+# fetch_age = true
+# fetch_stale_minutes (integer) — Age after which the fetch hint appears. [minimal=30 default=30 full=30]
+# fetch_stale_minutes = 30
+# fetch_interval (integer) — Run `git fetch` in the background every N seconds (0 = never). [minimal=0 default=0 full=0]
+# fetch_interval = 0
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+[modules.sync.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# ahead — Ahead glyph.
+ahead = "⇡"
+# behind — Behind glyph.
+behind = "⇣"
+# stale — Stale-fetch glyph.
+stale = ""
+# no_upstream — No-upstream glyph.
+no_upstream = ""
+[modules.sync.colors]
+# ahead — Ahead count.
+ahead = "ok"
+# behind — Behind count.
+behind = "warn"
+# upstream — Upstream name.
+upstream = "muted"
+# stale — Fetch-age hint.
+stale = "muted"
+
+# worktree — Git worktree name.
+[modules.worktree]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_original (bool) — Show `original → branch`. [minimal=false default=false full=true]
+# show_original = false
+[modules.worktree.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# worktree — Worktree icon.
+worktree = ""
+# arrow — Original → branch arrow.
+arrow = ""
+[modules.worktree.colors]
+# icon — Icon.
+icon = "accent2"
+# name — Worktree name.
+name = "text"
+# original — Original branch.
+original = "muted"
+
+# pr — Open pull/merge request with review state, linked.
+[modules.pr]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the PR icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_state (bool) — Show the review-state glyph. [minimal=false default=true full=true]
+# show_state = true
+# show_state_word (bool) — Show the review state as a word. [minimal=false default=false full=true]
+# show_state_word = false
+# link (bool) — Make the number a clickable link. [minimal=true default=true full=true]
+# link = true
+[modules.pr.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# pr — Pull request icon.
+pr = ""
+# mr — Merge request icon.
+mr = ""
+# approved — Approved.
+approved = "✓"
+# pending — Pending review.
+pending = ""
+# changes_requested — Changes requested.
+changes_requested = "✗"
+# draft — Draft.
+draft = ""
+[modules.pr.colors]
+# icon — Icon.
+icon = "accent"
+# number — PR number.
+number = "text"
+# approved — Approved.
+approved = "ok"
+# pending — Pending.
+pending = "warn"
+# changes_requested — Changes requested.
+changes_requested = "danger"
+# draft — Draft.
+draft = "muted"
+
+# model — Model name, with fast-mode and thinking indicators.
+[modules.model]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the model icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_id (bool) — Append the raw model id. [minimal=false default=false full=true]
+# show_id = false
+# show_fast (bool) — Show a bolt when fast mode is on. [minimal=true default=true full=true]
+# show_fast = true
+# show_thinking (bool) — Show a glyph when extended thinking is enabled. [minimal=false default=false full=true]
+# show_thinking = false
+[modules.model.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# model — Model icon.
+model = ""
+# fast — Fast mode.
+fast = ""
+# thinking — Extended thinking.
+thinking = ""
+[modules.model.colors]
+# icon — Icon.
+icon = "accent"
+# name — Model name.
+name = "text"
+# id — Model id.
+id = "muted"
+# fast — Fast-mode bolt.
+fast = "warn"
+# thinking — Thinking glyph.
+thinking = "accent2"
+
+# effort — Reasoning effort level as a five-step scale and/or word.
+[modules.effort]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# style (`scale` | `word` | `both`) — How to show the level. [minimal="word" default="scale" full="both"]
+# style = "scale"
+# show_icon (bool) — Show the effort icon. [minimal=false default=true full=true]
+# show_icon = true
+[modules.effort.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# effort — Effort icon.
+effort = ""
+# scale — Five glyphs, one per level, lowest first.
+scale = "▁▃▅▇█"
+[modules.effort.colors]
+# icon — Icon.
+icon = "accent2"
+# active — Lit scale steps.
+active = "accent2"
+# inactive — Unlit scale steps.
+inactive = "muted"
+# word — Level word.
+word = "text"
+
+# context — Context window usage bar with color bands and the auto-compaction marker.
+[modules.context]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# width (integer ≤ 1024) — Bar width in cells; 0 hides the bar. [minimal=0 default=20 full=30]
+# width = 20
+# bar (`blocks` | `line`) — Bar glyphs: `blocks` (the icon set's `█`/`░`, fractional cells) or `line` (`━`/`─`, `=`/`-` in the ascii set; whole cells, so no hairline gaps where the font draws `█` narrow). Explicit `icons.fill`/`icons.empty` win. [minimal="blocks" default="blocks" full="blocks"]
+# bar = "blocks"
+# show_icon (bool) — Show the context icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_percent (bool) — Show the percentage after the bar. [minimal=true default=true full=true]
+# show_percent = true
+# thresholds (list of numbers) — Ascending percentages where the band color changes. [minimal=[50, 75, 90] default=[50, 75, 90] full=[50, 75, 90]]
+# thresholds = [50, 75, 90]
+# band_colors (list of colors) — One color per band (roles or literal colors). [minimal=["band1", "band2", "band3", "band4"] default=["band1", "band2", "band3", "band4"] full=["band1", "band2", "band3", "band4"]]
+# band_colors = ["band1", "band2", "band3", "band4"]
+# scale (`window` | `usable`) — What 100 % means: `window` the whole context window; `usable` the auto-compaction threshold, so the bar and the percentage say how close compaction is (the marker and its percentage are then implied and not drawn; the window tag still names the real window). `usable` falls back to `window` when compaction is disabled or the threshold is under a tenth of the window. [minimal="window" default="window" full="window"]
+# scale = "window"
+# compaction_marker (bool) — Mark the auto-compaction threshold on the bar. [minimal=true default=true full=true]
+# compaction_marker = true
+# compact_buffer_tokens (integer) — Tokens Claude Code reserves below the window for the compaction summary. [minimal=13000 default=13000 full=13000]
+# compact_buffer_tokens = 13000
+# show_compaction_percent (bool) — Also print the compaction threshold as a percentage. [minimal=false default=false full=true]
+# show_compaction_percent = false
+# show_window (bool) — Show the window size tag (`1M`, `200k`). [minimal=false default=false full=true]
+# show_window = false
+# exceeds_200k (bool) — Show an indicator when the last response exceeded 200k tokens. [minimal=false default=false full=true]
+# exceeds_200k = false
+# warn_at (number) — Extra warning badge at or above this percentage; 0 disables. [minimal=0 default=0 full=0]
+# warn_at = 0
+# tokens (`inherit` | `compact` | `precise` | `whole`) — How this module's token counts print: `inherit` follows `[format] tokens`; `compact` (128k, 1.0M), `precise` (128,400) or `whole` (128400) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# tokens = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+[modules.context.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# context — Context icon.
+context = ""
+# fill — Filled bar cell.
+fill = "█"
+# empty — Empty bar cell.
+empty = "░"
+# marker — Compaction marker.
+marker = "▏"
+# compact — Compaction label glyph.
+compact = "⤓"
+# exceeds — Exceeds-200k indicator.
+exceeds = "‼"
+# warn — Warning badge.
+warn = ""
+[modules.context.colors]
+# icon — Icon.
+icon = "accent"
+# percent — Percentage text (the band colour is the bar's).
+percent = "text"
+# empty — Empty part of the bar.
+empty = "muted"
+# marker — Compaction marker.
+marker = "warn"
+# exceeds — Exceeds-200k indicator.
+exceeds = "danger"
+# window — Window size tag.
+window = "muted"
+# warn — Warning badge.
+warn = "danger"
+
+# style — Output style name.
+[modules.style]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# hide_default (bool) — Hide when the style is `default`. [minimal=true default=true full=false]
+# hide_default = true
+# show_icon (bool) — Show the style icon. [minimal=false default=true full=true]
+# show_icon = true
+[modules.style.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# style — Style icon.
+style = ""
+[modules.style.colors]
+# icon — Icon.
+icon = "accent2"
+# name — Style name.
+name = "text"
+
+# limit5h — Five-hour rate limit usage and time until reset.
+[modules.limit5h]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the window icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_reset (bool) — Show when the window resets, in the form `reset` picks. [minimal=false default=true full=true]
+# show_reset = true
+# reset (`countdown` | `absolute` | `both` | `elapsed`) — How the reset shows: `countdown` (`⏱2h13m`), `absolute` the local wall-clock time (`⏱14:30`, no weekday or date, since this window resets within the day, so the width stays steady), `both` (`2h13m (14:30)`), or `elapsed` the time into the window over its length (`⏱2h46m/5h`); `show_reset = false` hides every form. [minimal="countdown" default="countdown" full="countdown"]
+# reset = "countdown"
+# bar_width (integer ≤ 1024) — Mini bar width in cells; 0 hides it. [minimal=0 default=0 full=8]
+# bar_width = 0
+# bar (`blocks` | `line`) — Bar glyphs: `blocks` (the icon set's `█`/`░`, fractional cells) or `line` (`━`/`─`, `=`/`-` in the ascii set; whole cells, so no hairline gaps where the font draws `█` narrow). Explicit `icons.fill`/`icons.empty` win. [minimal="blocks" default="blocks" full="blocks"]
+# bar = "blocks"
+# thresholds (list of numbers) — Ascending percentages where the band color changes. [minimal=[50, 75, 90] default=[50, 75, 90] full=[50, 75, 90]]
+# thresholds = [50, 75, 90]
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+# band_colors (list of colors) — One color per band (roles or literal colors). [minimal=["band1", "band2", "band3", "band4"] default=["band1", "band2", "band3", "band4"] full=["band1", "band2", "band3", "band4"]]
+# band_colors = ["band1", "band2", "band3", "band4"]
+# pace (bool) — Print the difference between the share used and the share of the window elapsed: `⇡14%` ahead of pace in `colors.ahead`, `⇣32%` behind in `colors.behind`, a zero difference bare. [minimal=false default=false full=false]
+# pace = false
+# pace_colors (bool) — Colour the percentage by the pace band instead of `thresholds`: used ÷ elapsed at most 1 is nominal, at most 1.5 caution, above that critical; ignored under 20 % used, always critical above 80 %. [minimal=false default=false full=false]
+# pace_colors = false
+# eta (bool) — Print the time until the window reaches 100 % at the current rate (`⇥ 1h37m`), only when that lands before the reset. [minimal=false default=false full=false]
+# eta = false
+# elapsed_marker (bool) — Draw the `marker` glyph on the mini bar at the share of the window elapsed, so usage and time read together; needs `bar_width`. [minimal=false default=false full=false]
+# elapsed_marker = false
+[modules.limit5h.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# window — Window icon.
+window = ""
+# reset — The reset's glyph, in every `reset` form.
+reset = ""
+# fill — Filled bar cell.
+fill = "█"
+# empty — Empty bar cell.
+empty = "░"
+# ahead — Ahead-of-pace glyph.
+ahead = "⇡"
+# behind — Behind-pace glyph.
+behind = "⇣"
+# eta — Eta glyph.
+eta = ""
+# marker — Elapsed marker on the bar.
+marker = "▏"
+[modules.limit5h.colors]
+# icon — Icon.
+icon = "accent2"
+# reset — The reset, in every `reset` form.
+reset = "muted"
+# empty — Empty part of the bar.
+empty = "muted"
+# ahead — Pace delta, ahead.
+ahead = "hot"
+# behind — Pace delta, behind.
+behind = "ok"
+# eta — Eta.
+eta = "hot"
+# marker — Elapsed marker.
+marker = "muted"
+# pace_nominal — Percentage, nominal pace.
+pace_nominal = "ok"
+# pace_caution — Percentage, caution.
+pace_caution = "warn"
+# pace_critical — Percentage, critical.
+pace_critical = "danger"
+
+# limit7d — Seven-day rate limit usage and time until reset.
+[modules.limit7d]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the window icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_reset (bool) — Show when the window resets, in the form `reset` picks. [minimal=false default=true full=true]
+# show_reset = true
+# reset (`countdown` | `absolute` | `both` | `elapsed`) — How the reset shows: `countdown` (`⏱3d4h`), `absolute` the local wall-clock time with its weekday, since the reset is days away (`⏱Tue 14:30`), `both` (`3d4h (Tue 14:30)`), or `elapsed` the time into the window over its length (`⏱3d20h/7d`); `show_reset = false` hides every form. [minimal="countdown" default="countdown" full="countdown"]
+# reset = "countdown"
+# bar_width (integer ≤ 1024) — Mini bar width in cells; 0 hides it. [minimal=0 default=0 full=8]
+# bar_width = 0
+# bar (`blocks` | `line`) — Bar glyphs: `blocks` (the icon set's `█`/`░`, fractional cells) or `line` (`━`/`─`, `=`/`-` in the ascii set; whole cells, so no hairline gaps where the font draws `█` narrow). Explicit `icons.fill`/`icons.empty` win. [minimal="blocks" default="blocks" full="blocks"]
+# bar = "blocks"
+# thresholds (list of numbers) — Ascending percentages where the band color changes. [minimal=[50, 75, 90] default=[50, 75, 90] full=[50, 75, 90]]
+# thresholds = [50, 75, 90]
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+# band_colors (list of colors) — One color per band (roles or literal colors). [minimal=["band1", "band2", "band3", "band4"] default=["band1", "band2", "band3", "band4"] full=["band1", "band2", "band3", "band4"]]
+# band_colors = ["band1", "band2", "band3", "band4"]
+# pace (bool) — Print the difference between the share used and the share of the window elapsed: `⇡14%` ahead of pace in `colors.ahead`, `⇣32%` behind in `colors.behind`, a zero difference bare. [minimal=false default=false full=false]
+# pace = false
+# pace_colors (bool) — Colour the percentage by the pace band instead of `thresholds`: used ÷ elapsed at most 1 is nominal, at most 1.5 caution, above that critical; ignored under 20 % used, always critical above 80 %. [minimal=false default=false full=false]
+# pace_colors = false
+# eta (bool) — Print the time until the window reaches 100 % at the current rate (`⇥ 1h37m`), only when that lands before the reset. [minimal=false default=false full=false]
+# eta = false
+# elapsed_marker (bool) — Draw the `marker` glyph on the mini bar at the share of the window elapsed, so usage and time read together; needs `bar_width`. [minimal=false default=false full=false]
+# elapsed_marker = false
+[modules.limit7d.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# window — Window icon.
+window = ""
+# reset — The reset's glyph, in every `reset` form.
+reset = ""
+# fill — Filled bar cell.
+fill = "█"
+# empty — Empty bar cell.
+empty = "░"
+# ahead — Ahead-of-pace glyph.
+ahead = "⇡"
+# behind — Behind-pace glyph.
+behind = "⇣"
+# eta — Eta glyph.
+eta = ""
+# marker — Elapsed marker on the bar.
+marker = "▏"
+[modules.limit7d.colors]
+# icon — Icon.
+icon = "accent2"
+# reset — The reset, in every `reset` form.
+reset = "muted"
+# empty — Empty part of the bar.
+empty = "muted"
+# ahead — Pace delta, ahead.
+ahead = "hot"
+# behind — Pace delta, behind.
+behind = "ok"
+# eta — Eta.
+eta = "hot"
+# marker — Elapsed marker.
+marker = "muted"
+# pace_nominal — Percentage, nominal pace.
+pace_nominal = "ok"
+# pace_caution — Percentage, caution.
+pace_caution = "warn"
+# pace_critical — Percentage, critical.
+pace_critical = "danger"
+
+# spend — Spend-limit usage behind a Claude apps gateway.
+[modules.spend]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the window icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_reset (bool) — Show when the window resets, in the form `reset` picks. [minimal=false default=true full=true]
+# show_reset = true
+# reset (`countdown` | `absolute` | `both`) — How the reset shows: `countdown` (`⏱27d8h`), `absolute` the local date the window resets on, since it is weeks away and a clock time alone would read as tonight (`⏱Mar 1`), or `both` (`27d8h (Mar 1)`); `show_reset = false` hides every form. [minimal="countdown" default="countdown" full="countdown"]
+# reset = "countdown"
+# bar_width (integer ≤ 1024) — Mini bar width in cells; 0 hides it. [minimal=0 default=0 full=8]
+# bar_width = 0
+# bar (`blocks` | `line`) — Bar glyphs: `blocks` (the icon set's `█`/`░`, fractional cells) or `line` (`━`/`─`, `=`/`-` in the ascii set; whole cells, so no hairline gaps where the font draws `█` narrow). Explicit `icons.fill`/`icons.empty` win. [minimal="blocks" default="blocks" full="blocks"]
+# bar = "blocks"
+# thresholds (list of numbers) — Ascending percentages where the band color changes. [minimal=[50, 75, 90] default=[50, 75, 90] full=[50, 75, 90]]
+# thresholds = [50, 75, 90]
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+# band_colors (list of colors) — One color per band (roles or literal colors). [minimal=["band1", "band2", "band3", "band4"] default=["band1", "band2", "band3", "band4"] full=["band1", "band2", "band3", "band4"]]
+# band_colors = ["band1", "band2", "band3", "band4"]
+[modules.spend.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# window — Window icon.
+window = ""
+# reset — The reset's glyph, in every `reset` form.
+reset = ""
+# fill — Filled bar cell.
+fill = "█"
+# empty — Empty bar cell.
+empty = "░"
+[modules.spend.colors]
+# icon — Icon.
+icon = "accent2"
+# reset — The reset, in every `reset` form.
+reset = "muted"
+# empty — Empty part of the bar.
+empty = "muted"
+
+# cost — Estimated session cost in USD.
+[modules.cost]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | zero) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the cost icon. [minimal=false default=true full=true]
+# show_icon = true
+# decimals (integer ≤ 8) — Decimal places. [minimal=2 default=2 full=2]
+# decimals = 2
+# only_without_rate_limits (bool) — Hide when the payload carries `rate_limits` (a subscription's windows, or a gateway's spend limit alone). [minimal=true default=true full=true]
+# only_without_rate_limits = true
+# show_lines (bool) — Append lines added/removed. [minimal=false default=false full=true]
+# show_lines = false
+# cost (`inherit` | `precise` | `whole`) — How this module's amounts print: `inherit` follows `[format] cost`; `precise` ($1.23, `decimals` places) or `whole` ($1) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# cost = "inherit"
+[modules.cost.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# cost — Cost icon.
+cost = ""
+# added — Lines-added glyph.
+added = "+"
+# removed — Lines-removed glyph.
+removed = "−"
+[modules.cost.colors]
+# icon — Icon.
+icon = "ok"
+# amount — Amount.
+amount = "text"
+# added — Lines added.
+added = "ok"
+# removed — Lines removed.
+removed = "danger"
+
+# session — Session duration.
+[modules.session]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_start (bool) — Append the start time (HH:MM). [minimal=false default=false full=true]
+# show_start = false
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+[modules.session.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# session — Session icon.
+session = ""
+[modules.session.colors]
+# icon — Icon.
+icon = "accent2"
+# value — Duration.
+value = "text"
+# start — Start time.
+start = "muted"
+
+# api — Time spent waiting for API responses.
+[modules.api]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_share (bool) — Append the share of the session. [minimal=false default=false full=true]
+# show_share = false
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+[modules.api.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# api — API icon.
+api = ""
+[modules.api.colors]
+# icon — Icon.
+icon = "accent2"
+# value — Duration.
+value = "text"
+# share — Share of session.
+share = "muted"
+
+# cache — Prompt cache hit ratio, TTL and warmth.
+[modules.cache]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | below:N | above:N) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_ttl (bool) — Show the TTL badge. [minimal=false default=true full=true]
+# show_ttl = true
+# show_countdown (bool) — Show the warm countdown / cold state. [minimal=false default=true full=true]
+# show_countdown = true
+# show_misses (bool) — Show the miss count. [minimal=false default=false full=true]
+# show_misses = false
+# show_writes (bool) — Show tokens written to the cache. [minimal=false default=false full=true]
+# show_writes = false
+# durations (`inherit` | `compact` | `fixed`) — How this module's timers and countdowns print: `inherit` follows the top-level `durations`; `compact` or `fixed` pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# durations = "inherit"
+# tokens (`inherit` | `compact` | `precise` | `whole`) — How this module's token counts print: `inherit` follows `[format] tokens`; `compact` (128k, 1.0M), `precise` (128,400) or `whole` (128400) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# tokens = "inherit"
+# percent (`inherit` | `whole` | `precise`) — How this module's percentages print: `inherit` follows `[format] percent`; `whole` (42%) or `precise` (42.3%) pins this module. [minimal="inherit" default="inherit" full="inherit"]
+# percent = "inherit"
+[modules.cache.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# cache — Cache icon.
+cache = ""
+# warm — Warm glyph.
+warm = ""
+# cold — Cold glyph.
+cold = ""
+[modules.cache.colors]
+# icon — Icon.
+icon = "accent"
+# percent — Hit ratio.
+percent = "text"
+# ttl — TTL badge.
+ttl = "muted"
+# warm — Warm countdown.
+warm = "ok"
+# cold — Cold state.
+cold = "danger"
+# detail — Misses and writes.
+detail = "muted"
+
+# clock — Local wall-clock time with a spinner.
+[modules.clock]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# format (`24h` | `12h`) — Hour format. [minimal="24h" default="24h" full="24h"]
+# format = "24h"
+# seconds (bool) — Show seconds. [minimal=false default=true full=true]
+# seconds = true
+# spinner (bool) — Show the spinner. [minimal=false default=true full=true]
+# spinner = true
+# date (bool) — Show the date. [minimal=false default=false full=true]
+# date = false
+# utc_offset (bool) — Show the UTC offset. [minimal=false default=false full=true]
+# utc_offset = false
+# tz (string) — Time zone, read as `TZ` is: an IANA name (`Europe/Berlin`), a POSIX rule (`JST-9`) or a TZif path; empty means the system zone. One this machine cannot resolve is reported and the system zone stands in. [minimal="" default="" full=""]
+# tz = ""
+[modules.clock.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# spinner — Spinner frames, one character each, cycled one per tick; `spinner_frames = [...]` is the general form (SPEC § 4.2) and takes strings of any one width.
+spinner = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+[modules.clock.colors]
+# spinner — Spinner.
+spinner = "accent"
+# time — Time.
+time = "text"
+# date — Date and offset.
+date = "muted"
+
+# session_name — Session name.
+[modules.session_name]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_id (bool) — Append the first 8 characters of the session id. [minimal=false default=false full=true]
+# show_id = false
+# max_length (integer) — Cut a longer name to this many characters with `…` (`..` in the ascii set; 0 = no limit). [minimal=32 default=32 full=32]
+# max_length = 32
+[modules.session_name.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# name — Name icon.
+name = ""
+[modules.session_name.colors]
+# icon — Icon.
+icon = "accent2"
+# name — Name.
+name = "text"
+# id — Session id.
+id = "muted"
+
+# vim — Vim mode badge.
+[modules.vim]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# style (`badge` | `short`) — Full word or one letter. [minimal="short" default="badge" full="badge"]
+# style = "badge"
+# show_icon (bool) — Show the vim icon. [minimal=false default=false full=true]
+# show_icon = false
+[modules.vim.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# vim — Vim icon.
+vim = ""
+[modules.vim.colors]
+# icon — Icon.
+icon = "accent2"
+# normal — NORMAL mode.
+normal = "accent"
+# insert — INSERT mode.
+insert = "ok"
+# visual — VISUAL modes.
+visual = "warn"
+
+# agent — Agent name.
+[modules.agent]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_thinking (bool) — Show the thinking glyph. [minimal=false default=false full=true]
+# show_thinking = false
+[modules.agent.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# agent — Agent icon.
+agent = ""
+# thinking — Thinking glyph.
+thinking = ""
+[modules.agent.colors]
+# icon — Icon.
+icon = "accent2"
+# name — Agent name.
+name = "text"
+# thinking — Thinking glyph.
+thinking = "accent2"
+
+# lines — Lines added and removed this session.
+[modules.lines]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty | zero) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# show_net (bool) — Append the net change. [minimal=false default=false full=true]
+# show_net = false
+# hide_zero (bool) — Hide when nothing changed. [minimal=true default=true full=true]
+# hide_zero = true
+[modules.lines.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# lines — Diff icon.
+lines = ""
+# added — Lines-added glyph.
+added = "+"
+# removed — Lines-removed glyph.
+removed = "−"
+[modules.lines.colors]
+# icon — Icon.
+icon = "accent2"
+# added — Lines added.
+added = "ok"
+# removed — Lines removed.
+removed = "danger"
+# net — Net delta.
+net = "muted"
+
+# version — The Claude Code version.
+[modules.version]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=false full=true]
+# show_icon = false
+[modules.version.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# version — Version icon.
+version = ""
+[modules.version.colors]
+# icon — Icon.
+icon = "accent2"
+# version — The version.
+version = "muted"
+
+# sandbox — A badge while Bash sandboxing is on.
+[modules.sandbox]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=true default=true full=true]
+# show_icon = true
+# style (`glyph` | `word`) — `glyph` shows the icon alone; `word` adds the module's name after it. [minimal="glyph" default="glyph" full="word"]
+# style = "glyph"
+[modules.sandbox.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# sandbox — Sandbox glyph.
+sandbox = ""
+[modules.sandbox.colors]
+# icon — Icon.
+icon = "accent2"
+# word — The word, under `style = "word"`.
+word = "text"
+
+# voice — A badge while voice dictation is on.
+[modules.voice]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=true default=true full=true]
+# show_icon = true
+# style (`glyph` | `word`) — `glyph` shows the icon alone; `word` adds the module's name after it. [minimal="glyph" default="glyph" full="word"]
+# style = "glyph"
+[modules.voice.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# voice — Voice glyph.
+voice = ""
+[modules.voice.colors]
+# icon — Icon.
+icon = "accent2"
+# word — The word, under `style = "word"`.
+word = "text"
+
+# account — The claude.ai account the session is signed in with.
+[modules.account]
+# preset: minimal | default | full; refresh: seconds a cached value lives before a worker refreshes it (at least 1)
+enabled = true
+# preset = "default"
+refresh = 600
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# show_icon (bool) — Show the icon. [minimal=false default=true full=true]
+# show_icon = true
+# style (`email` | `user`) — `email` shows the whole address; `user` the part before `@`. [minimal="user" default="email" full="email"]
+# style = "email"
+[modules.account.icons]
+# Any key also accepts <key>_frames = [...]: equal-width glyphs cycled one per tick.
+# account — Account icon.
+account = ""
+[modules.account.colors]
+# icon — Icon.
+icon = "accent2"
+# name — The address or user.
+name = "text"
+
+# text.<name> — Static text in a box of fixed width; define any number as `[modules.text.<name>]`.
+# Place it on a line as "text.<name>"; any number may exist.
+# [modules.text.motd]
+# text = ""  # The text. ANSI/OSC sequences and control characters are stripped.
+# width = 0  # Box width in cells; 0 = the text's own width.
+# pad = 0  # Blank cells added on each side of the box.
+# justify = "left"  # Where text narrower than the box sits.
+# overflow = "scroll"  # Text wider than the box: `clip` cuts with an ellipsis, `scroll` slides a window and restarts after the end, `scroll-wrap` flows continuously with `gap` between end and start.
+# step = 1  # Cells scrolled per tick (0.001–1000; 0.5 = every second tick).
+# gap = "   "  # `scroll-wrap` only: text between the end and the start.
+# url = ""  # Wrap the box in a clickable OSC 8 link to this `http(s)://` URL (printable ASCII only; anything else is reported and dropped).
+# [modules.text.motd.colors]
+# text = "accent"
+

@@ -1,0 +1,31 @@
+[package]
+name = "stockpot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "garlic, garnish, shuck, devup and dead-drop in one pot"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+color-eyre.workspace = true
+garlic.workspace = true
+garnish.workspace = true
+shuck.workspace = true
+shuck-core.workspace = true
+shuck-gh.workspace = true
+shuck-monitor.workspace = true
+devup.workspace = true
+serve.workspace = true
+jiff.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

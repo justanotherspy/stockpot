@@ -1,0 +1,24 @@
+p┌ [modules.path] ────────────────────────────────────────────────────────────┐i
+>│  enabled         true                        (true)                        │
+ │  preset          default                     (default)                     │
+r│  hide            []                          ([])                          │
+r│  label                                       ("")                          │
+r│  prefix                                      ("")                          │
+ │  suffix                                      ("")                          │
+ │  hide_when_empty true                        (true)                        │
+ │  max_width       0                           (0)                           │
+ │  show_icon       true                        (true)                        │
+ │  depth           2                           (2)                           │
+ │  style           full                        ("full")                      │
+ │  show_subpath    true                        (true)                        │
+ │  show_added      false                       (false)                       │
+ │  icons.folder    ❒                           (❒)                           │
+ │  icons.added     +                           (+)                           │
+ │  colors.icon     accent                      (accent)                      │
+ │  colors.base     text                        (text)                        │
+ │  colors.subpath  muted                       (muted)                       │
+ │Render this module at all.                                                  │
+ │                                                                            │
+ │                                                                            │
+ │↑↓ field  enter edit  ←→ step  d unset  esc back                            │
+e└────────────────────────────────────────────────────────────────────────────┘
