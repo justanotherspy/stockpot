@@ -7,11 +7,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
-    thread,
-    time::Duration,
 };
+
+use signal_hook::{consts::SIGINT, flag};
 
 /// The exit code of an interrupted run.
 pub const EXIT: i32 = 130;
@@ -23,26 +22,13 @@ pub struct Interrupt(Arc<AtomicBool>);
 impl Interrupt {
     /// Catches SIGINT from here on. When no handler can be installed the
     /// signal keeps its default action, which also stops the run.
+    ///
+    /// The handler itself sets the flag. The whole group is signalled at once,
+    /// so by the time a child has reacted and been waited for, the flag is up.
+    /// A second thread told by the handler could still be on its way there.
     pub fn watch() -> Self {
         let interrupt = Self::default();
-        let flag = Arc::clone(&interrupt.0);
-        let (ready, installed) = mpsc::channel();
-        thread::spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
-            else {
-                return;
-            };
-            runtime.block_on(async {
-                let Ok(mut signals) = listen() else { return };
-                // The receiver only waits for the handler to be in place.
-                let _ = ready.send(());
-                while signals.recv().await.is_some() {
-                    flag.store(true, Ordering::SeqCst);
-                }
-            });
-        });
-        // An error means the thread gave up, there is nothing to wait for.
-        let _ = installed.recv();
+        let _ = flag::register(SIGINT, Arc::clone(&interrupt.0));
         interrupt
     }
 
@@ -53,28 +39,8 @@ impl Interrupt {
 
     /// Whether the run must stop after a child ended with `status`.
     pub fn stops_after(&self, status: ExitStatus) -> bool {
-        if killed_by_interrupt(status) || status.code() == Some(EXIT) {
-            return true;
-        }
-        if !status.success() {
-            // The child may have died of the same signal a moment before the
-            // watching thread got to record it.
-            thread::sleep(Duration::from_millis(20));
-        }
-        self.seen()
+        killed_by_interrupt(status) || status.code() == Some(EXIT) || self.seen()
     }
-}
-
-/// The stream of SIGINTs.
-#[cfg(unix)]
-fn listen() -> std::io::Result<tokio::signal::unix::Signal> {
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-}
-
-/// The stream of Ctrl-C events.
-#[cfg(windows)]
-fn listen() -> std::io::Result<tokio::signal::windows::CtrlC> {
-    tokio::signal::windows::ctrl_c()
 }
 
 /// Whether the child died of SIGINT.
@@ -88,4 +54,17 @@ fn killed_by_interrupt(status: ExitStatus) -> bool {
 #[cfg(not(unix))]
 fn killed_by_interrupt(_status: ExitStatus) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flag_is_up_as_soon_as_the_signal_has_been_handled() {
+        let interrupt = Interrupt::watch();
+        assert!(!interrupt.seen());
+        signal_hook::low_level::raise(SIGINT).unwrap();
+        assert!(interrupt.seen());
+    }
 }

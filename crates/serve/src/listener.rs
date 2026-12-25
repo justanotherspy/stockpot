@@ -40,13 +40,12 @@ impl Patient {
 }
 
 impl Listener for Patient {
-    type Io = Deadline;
+    type Io = Deadline<TcpStream>;
     type Addr = SocketAddr;
 
-    async fn accept(&mut self) -> (Deadline, SocketAddr) {
+    async fn accept(&mut self) -> (Deadline<TcpStream>, SocketAddr) {
         let (stream, peer) = Listener::accept(&mut self.listener).await;
-        let ends = Box::pin(sleep(self.patience));
-        (Deadline { stream, ends, patience: self.patience }, peer)
+        (Deadline::new(stream, self.patience), peer)
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -57,13 +56,17 @@ impl Listener for Patient {
 /// A connection that fails once its deadline passes. Only sending something
 /// moves the deadline: bytes from the client do not, or one a minute would do.
 #[derive(Debug)]
-pub struct Deadline {
-    stream: TcpStream,
+pub struct Deadline<S> {
+    stream: S,
     ends: Pin<Box<Sleep>>,
     patience: Duration,
 }
 
-impl Deadline {
+impl<S> Deadline<S> {
+    fn new(stream: S, patience: Duration) -> Self {
+        Self { stream, ends: Box::pin(sleep(patience)), patience }
+    }
+
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
         if self.ends.as_mut().poll(cx).is_ready() {
             return Err(io::ErrorKind::TimedOut.into());
@@ -80,7 +83,7 @@ impl Deadline {
     }
 }
 
-impl AsyncRead for Deadline {
+impl<S: AsyncRead + Unpin> AsyncRead for Deadline<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -91,7 +94,7 @@ impl AsyncRead for Deadline {
     }
 }
 
-impl AsyncWrite for Deadline {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Deadline<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -134,33 +137,63 @@ mod tests {
     use std::io::{Read, Write};
 
     use axum::{Router, routing::get, serve::ListenerExt};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
     use super::*;
 
     const PATIENCE: Duration = Duration::from_millis(600);
 
-    /// One slow client and one that keeps asking, against `addr`.
-    fn clients(addr: SocketAddr) {
-        // One header byte at a time.
+    /// The server's end of a connection, and the client's.
+    fn connection() -> (Deadline<DuplexStream>, DuplexStream) {
+        let (server, client) = duplex(64);
+        (Deadline::new(server, PATIENCE), client)
+    }
+
+    // The clock of these two stands still but for the sleeps, so a slow machine
+    // changes nothing.
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_from_the_client_do_not_move_the_deadline() {
+        let (mut server, mut client) = connection();
+        let start = Instant::now();
+        tokio::spawn(async move {
+            while client.write_all(b"a").await.is_ok() {
+                sleep(PATIENCE / 6).await;
+            }
+        });
+        let ended = loop {
+            if let Err(error) = server.read_u8().await {
+                break error;
+            }
+        };
+        assert_eq!(ended.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(start.elapsed(), PATIENCE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_answer_starts_the_deadline_again() {
+        let (mut server, mut client) = connection();
+        for _ in 0..4 {
+            client.write_all(b"?").await.unwrap();
+            assert_eq!(server.read_u8().await.unwrap(), b'?');
+            server.write_all(b"!").await.unwrap();
+            assert_eq!(client.read_u8().await.unwrap(), b'!');
+            sleep(PATIENCE * 2 / 3).await;
+        }
+        let last = Instant::now();
+        assert_eq!(server.read_u8().await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(last.elapsed(), PATIENCE / 3);
+    }
+
+    /// Whether the server closes the connection of a client that never
+    /// finishes its request. The generous limit only bounds a failure.
+    fn is_let_go(addr: SocketAddr) -> bool {
         let mut slow = std::net::TcpStream::connect(addr).unwrap();
         slow.write_all(b"GET / HTTP/1.1\r\nx: ").unwrap();
-        // An answer every 400 ms: past the deadline twice over, and served.
-        let mut busy = std::net::TcpStream::connect(addr).unwrap();
-        for _ in 0..4 {
-            busy.write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n").unwrap();
-            let mut answer = [0_u8; 1024];
-            let read = busy.read(&mut answer).unwrap();
-            assert!(answer[..read].starts_with(b"HTTP/1.1 200"));
-            for _ in 0..4 {
-                let _ = slow.write_all(b"a");
-                std::thread::sleep(PATIENCE / 6);
-            }
-        }
-        slow.set_read_timeout(Some(PATIENCE * 3)).unwrap();
+        slow.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
         let still_open =
             |e: &io::Error| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut);
-        let ended = slow.read_to_end(&mut Vec::new());
-        assert!(!ended.as_ref().is_err_and(still_open), "the slow connection is still open");
+        !slow.read_to_end(&mut Vec::new()).is_err_and(|error| still_open(&error))
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -172,7 +205,7 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(patient, app.into_make_service_with_connect_info::<SocketAddr>()).await
         });
-        tokio::task::spawn_blocking(move || clients(addr)).await.unwrap();
+        assert!(tokio::task::spawn_blocking(move || is_let_go(addr)).await.unwrap());
         server.abort();
     }
 }
