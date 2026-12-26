@@ -5,6 +5,9 @@
 #   devup                    self-update, then run every module
 #   devup go node            run only the named modules
 #   devup --list             show available modules
+#   devup --plan [names]     show what a run would do, without running it
+#   devup --doctor           read-only host check: tools devup doesn't cover,
+#                            broken commands, firmware, services, disk
 #   devup --no-self-update   skip the repo pull (for testing local changes)
 #
 # devup first fast-forwards its own repo from origin/main and re-executes
@@ -37,11 +40,15 @@ command -v jq >/dev/null || { echo "devup: jq is required (sudo apt install jq)"
 # so a module that exists upstream but not locally yet still resolves.
 
 NO_SELF_UPDATE=0
+PLAN=0
+DOCTOR=0
 WANTED=()
 for arg in "$@"; do
     case "$arg" in
         --no-self-update) NO_SELF_UPDATE=1 ;;
         --list|-l) jq -r 'keys_unsorted[]' "$MANIFEST"; exit 0 ;;
+        --plan) PLAN=1 ;;
+        --doctor) DOCTOR=1 ;;
         --help|-h)
             awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$SCRIPT"
             exit 0 ;;
@@ -49,6 +56,12 @@ for arg in "$@"; do
         *) WANTED+=("$arg") ;;
     esac
 done
+
+if [ "$DOCTOR" = 1 ]; then
+    [ "$PLAN" = 0 ] && [ "${#WANTED[@]}" -eq 0 ] ||
+        { echo "devup: --doctor takes no modules or --plan" >&2; exit 2; }
+    exec "$REPO_DIR/doctor.sh"
+fi
 
 # ---- self-update -------------------------------------------------------------
 # Pull only when safe: on main with a clean tree. Anything else — a feature
@@ -79,7 +92,7 @@ self_update() {
     echo "devup: self-updated $before -> $after, re-executing"
     exec env DEVUP_SELF_UPDATED=1 "$SCRIPT" "$@"
 }
-self_update "$@"
+[ "$PLAN" = 1 ] || self_update "$@"   # a plan changes nothing, the repo included
 
 # ---- module selection --------------------------------------------------------
 
@@ -142,16 +155,16 @@ manifest_get() { # manifest_get <module> <jq-expr>
     jq -r --arg m "$1" ".[\$m]$2" "$MANIFEST"
 }
 
-# Install bash completions once, if the module declares a generate command and
-# the completion file doesn't exist yet. Never fatal.
+# Write bash completions if the module declares a generate command, and
+# rewrite them when an upgrade changed them. Never fatal.
 install_completions() { # install_completions <module>
     local gen dest
     gen="$(manifest_get "$1" '.completions.generate // empty')"
     [ -n "$gen" ] || return 0
     dest="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/$1"
-    [ -e "$dest" ] && return 0
     mkdir -p "${dest%/*}"
     if eval "$gen" > "$dest.tmp" 2>/dev/null && [ -s "$dest.tmp" ]; then
+        if cmp -s "$dest.tmp" "$dest"; then rm -f "$dest.tmp"; return 0; fi
         mv "$dest.tmp" "$dest"
         echo "bash completions installed -> $dest"
     else
@@ -179,22 +192,25 @@ declarative_module() { # declarative_module <module>
     install_completions "$1"
 }
 
+# Cadence: a module may declare e.g. "cadence": "1d"; a bare run skips it
+# (silently — it surfaces in the summary as "fresh") while its last success is
+# younger than that window. A stamp from the future (the clock was wrong when
+# it was written) doesn't count, or the module would stay fresh until then.
+is_fresh() { # is_fresh <module>; sets NOTES when it is
+    local cad win stamp="$STATE_DIR/$1" age
+    [ "$FORCED" = 0 ] || return 1
+    cad="$(manifest_get "$1" '.cadence // empty')"
+    [ -n "$cad" ] && [ -f "$stamp" ] && win="$(cadence_seconds "$cad")" || return 1
+    age=$(($(date +%s) - $(stat -c %Y "$stamp")))
+    [ "$age" -ge 0 ] && [ "$age" -lt "$win" ] || return 1
+    NOTES[$1]="ran $(human_age "$age") ago, cadence $cad"
+}
+
 run_module() { # run_module <name>
-    local script rc start cad win stamp age
-    # Cadence: a module may declare e.g. "cadence": "1d"; a bare run skips
-    # it (silently — it surfaces in the summary as "fresh") while its last
-    # success is younger than that window.
-    if [ "$FORCED" = 0 ]; then
-        cad="$(manifest_get "$1" '.cadence // empty')"
-        stamp="$STATE_DIR/$1"
-        if [ -n "$cad" ] && [ -f "$stamp" ] && win="$(cadence_seconds "$cad")"; then
-            age=$(($(date +%s) - $(stat -c %Y "$stamp")))
-            if [ "$age" -lt "$win" ]; then
-                RESULTS[$1]="fresh"
-                NOTES[$1]="ran $(human_age "$age") ago, cadence $cad"
-                return
-            fi
-        fi
+    local script rc start
+    if is_fresh "$1"; then
+        RESULTS[$1]="fresh"
+        return
     fi
     header "$1"
     start=$(date +%s)
@@ -202,9 +218,9 @@ run_module() { # run_module <name>
     # Subshell on purpose: a module that dies outright takes the subshell with
     # it and nothing else. Traps reset in a subshell, so INT still kills it.
     if [ -n "$script" ]; then
-        ( "$REPO_DIR/$script" ); rc=$?
+        ( "$REPO_DIR/$script" ) 9>&-; rc=$?
     else
-        ( declarative_module "$1" ); rc=$?
+        ( declarative_module "$1" ) 9>&-; rc=$?
     fi
     DURATIONS[$1]=$(($(date +%s) - start))
     if [ "$rc" -eq 0 ]; then
@@ -216,6 +232,48 @@ run_module() { # run_module <name>
         RESULTS[$1]="fail"
     fi
 }
+
+# ---- plan --------------------------------------------------------------------
+
+# The command a module needs: its `requires`, a script's plain
+# `command -v X >/dev/null || return 90` guard, or the module's own name.
+# Prints nothing when only the script itself can tell.
+needed_tools() { # needed_tools <module>
+    local script
+    script="$(manifest_get "$1" '.script // empty')"
+    if [ -n "$script" ]; then
+        sed -n 's/^ *command -v \([A-Za-z0-9._+-]*\) >\/dev\/null || return 90.*/\1/p' \
+            "$REPO_DIR/$script" | head -1
+    else
+        # shellcheck disable=SC2016  # $m is a jq variable
+        manifest_get "$1" '.requires // $m | if type=="array" then .[] else . end'
+    fi
+}
+
+if [ "$PLAN" = 1 ]; then
+    for m in "${selected[@]}"; do
+        state="would run"
+        if is_fresh "$m"; then
+            state="fresh (${NOTES[$m]})"
+        else
+            while IFS= read -r tool; do
+                [ -z "$tool" ] || command -v "$tool" >/dev/null || state="not installed"
+            done < <(needed_tools "$m")
+        fi
+        printf '%-15s %-14s %s\n' "$m" "$state" "$(manifest_get "$m" '.description // ""')"
+    done
+    exit 0
+fi
+
+# ---- run ---------------------------------------------------------------------
+
+# One run at a time: two would race on the same trees in /usr/local and /opt.
+# Modules get fd 9 closed, so nothing they leave running can hold the lock.
+if ! { mkdir -p "$STATE_DIR" && exec 9>"$STATE_DIR/.lock"; }; then
+    echo "devup: cannot write to $STATE_DIR" >&2
+    exit 1
+fi
+flock -n 9 || { echo "devup: another devup is already running" >&2; exit 1; }
 
 for m in "${selected[@]}"; do
     run_module "$m"

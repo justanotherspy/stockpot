@@ -29,9 +29,9 @@ section_hey() {
     # `hey setup` is a wizard with a TUI: HEY_NONINTERACTIVE=1 disables every
     # prompt (no OAuth browser hand-off, no questions). A missing login then
     # shows up as an issue hint below rather than a prompt — logging in is
-    # Daniel's to do by hand (`hey auth login`). Omarchy is another desktop.
+    # done by hand (`hey auth login`). Omarchy is another desktop.
     # HEY_SETUP_AGENT is deliberately left to the environment so the
-    # coding-agent selection matches whatever Daniel's own setup run chose.
+    # coding-agent selection matches whatever the last setup run by hand chose.
     out="$(HEY_NONINTERACTIVE=1 hey setup --skip-omarchy --json)" ||
         { hey_summary "$out"; return 1; }
     hey_summary "$out"

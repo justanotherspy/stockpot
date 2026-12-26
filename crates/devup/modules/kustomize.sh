@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# devup module: kustomize — release tarball from GitHub.
+# devup module: kustomize — release tarball from GitHub, checksum-verified.
 set -u
 # shellcheck disable=SC1091
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 section_kustomize() {
-    # kustomize tags releases as kustomize/vX.Y.Z, so the slash must be
-    # URL-encoded in the download path.
+    # kustomize tags releases as kustomize/vX.Y.Z.
     command -v kustomize >/dev/null || return 90
     local current tag version tmp rc=0
     current="$(kustomize version 2>/dev/null)"      # v5.8.1
@@ -18,10 +17,10 @@ section_kustomize() {
     fi
     echo "updating kustomize: $current -> $version"
     tmp="$(mktemp -d)" || return 1
-    curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${version}/kustomize_${version}_linux_amd64.tar.gz" -o "$tmp/kustomize.tar.gz" &&
+    github_fetch kubernetes-sigs/kustomize "$tag" "kustomize_${version}_linux_amd64.tar.gz" "$tmp/kustomize.tar.gz" &&
         tar -C "$tmp" -xzf "$tmp/kustomize.tar.gz" kustomize &&
         sudo install -m 0755 "$tmp/kustomize" /usr/local/bin/kustomize &&
-        kustomize version || rc=$?
+        expect_version kustomize "$(kustomize version 2>/dev/null)" "$version" || rc=$?
     rm -rf "$tmp"
     return "$rc"
 }
