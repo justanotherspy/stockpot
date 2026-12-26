@@ -42,7 +42,7 @@ The point of one binary is what the tools can do together:
 brew install --cask justanotherspy/tap/stockpot
 ```
 
-That is a prebuilt binary, for macOS and Linux on Intel and Arm. With a Rust
+That is a prebuilt binary, for Linux on Intel and Arm. With a Rust
 nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot`
 builds the same thing. Then:
 
@@ -115,7 +115,7 @@ Left out on purpose:
 
 ## Development
 
-`just check` is the gate: format, clippy (panic paths denied in every crate but
+There is no CI. `just check`, run locally before every push, is the gate: format, clippy (panic paths denied in every crate but
 garlic, which keeps its own lints), tests, doctests. `cargo build --release` makes the one binary.
 
 A release is a signed tag: [docs/releasing.md](docs/releasing.md).

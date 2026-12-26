@@ -13,9 +13,9 @@ for your approval.
 
    - The `release` environment: you as required reviewer, admins cannot bypass
      it, only `v*` tags deploy. The workflow refuses to start without it.
-   - A ruleset for `main`: changes come through a pull request with green CI,
-     because a release builds whatever is on `main` and runs no tests of its own.
-     An admin can still merge a red one, but not push past it.
+   - A ruleset for `main`: changes come through a pull request with signed
+     commits. There is no CI, and a release builds whatever is on `main` without
+     testing it, so run `just check` before you merge.
    - Two tag rulesets: only admins create `v*` tags, and those never move. The
      signature is checked by the workflow, which refuses a tag GitHub cannot
      verify.
@@ -32,7 +32,7 @@ for your approval.
 
 ## Each release
 
-1. In a pull request: bump `version` in `Cargo.toml`, run
+1. Run `just check`. In a pull request: bump `version` in `Cargo.toml`, run
    `cargo update --workspace` to bring `Cargo.lock` along, and give the changelog
    section its heading, `## X.Y.Z (YYYY-MM-DD)`. Collect changes under
    `## Unreleased` until then.
@@ -51,25 +51,23 @@ for your approval.
 ## What a release holds
 
 `stockpot-<target>.tar.gz` and `.sha256` for `x86_64` and `aarch64`, on
-`unknown-linux-musl` and `apple-darwin`; one SBOM
+`unknown-linux-musl`; one SBOM
 (`stockpot-X.Y.Z.cdx.json`); and the build provenance. To check a download:
 
 ```sh
-gh attestation verify stockpot-aarch64-apple-darwin.tar.gz --repo justanotherspy/stockpot
+gh attestation verify stockpot-x86_64-unknown-linux-musl.tar.gz --repo justanotherspy/stockpot
 ```
 
 ## Trying it without releasing
 
-A pull request that touches the pipeline or `Cargo.lock` runs
+`gh workflow run release-build.yml` (or `--ref <branch>`) runs
 [`release-build.yml`](../.github/workflows/release-build.yml): the same builds,
-then `scripts/try-cask.sh`, which installs the cask from those files on macOS and
+then `scripts/try-cask.sh`, which installs the cask from those files on
 Linux, links the tools, upgrades to a made-up next version and takes it all out
 again.
 
 ## When a job fails
 
-- A Mac job that was cancelled without a single step: GitHub found no machine for
-  it within 15 minutes. Re-run the failed jobs.
 - A setting or octo-sts: fix it and re-run the failed jobs. Never
   re-run all jobs once `publish pre-release` has passed, because that release is
   frozen. octo-sts keeps a trust policy for a few minutes after it changes.

@@ -3,16 +3,6 @@
 cask "stockpot" do
   version "@@VERSION@@"
 
-  on_macos do
-    on_arm do
-      sha256 "@@SHA_MAC_ARM@@"
-      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-aarch64-apple-darwin.tar.gz"
-    end
-    on_intel do
-      sha256 "@@SHA_MAC_INTEL@@"
-      url "https://github.com/justanotherspy/stockpot/releases/download/v#{version}/stockpot-x86_64-apple-darwin.tar.gz"
-    end
-  end
   # Static builds, so they run on any distribution.
   on_linux do
     on_arm do
@@ -35,17 +25,6 @@ cask "stockpot" do
   end
 
   binary "stockpot"
-
-  # The binaries are not notarized, so Gatekeeper would block them with the
-  # quarantine flag on. It is absent after --no-quarantine, hence
-  # must_succeed. `{{staged_path}}` is Homebrew's token, not Ruby's.
-  postflight_steps do
-    on_macos do
-      run "/usr/bin/xattr",
-          args:         ["-dr", "com.apple.quarantine", "{{staged_path}}/stockpot"],
-          must_succeed: false
-    end
-  end
 
   zap trash: [
     "~/.cache/stockpot",

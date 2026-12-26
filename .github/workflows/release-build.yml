@@ -1,29 +1,17 @@
 name: Release build
 
-# What a release ships: an archive per target with its checksum, and the
-# SBOM. release.yml calls this for a tag. On a pull request that touches the
-# pipeline or the dependencies it runs by itself, and then installs the
-# result with Homebrew, so a release that cannot work fails there and not
-# after the tag. Nothing here publishes anything.
+# What a release ships: a Linux archive per target with its checksum, and the
+# SBOM. release.yml calls this for a tag. Run by hand it also installs the
+# result with Homebrew, to try the pipeline without a tag. Nothing here
+# publishes anything.
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - Cargo.lock
-      - Cargo.toml
-      - crates/stockpot/Cargo.toml
-      - crates/stockpot/src/link.rs
-      - rust-toolchain.toml
-      - scripts/**
-      - .github/homebrew/**
-      - .github/workflows/release.yml
-      - .github/workflows/release-build.yml
 
 permissions: {}
 
 concurrency:
-  group: release-build-${{ github.event.pull_request.number || github.run_id }}
+  group: release-build-${{ github.run_id }}
   cancel-in-progress: true
 
 # A binary that ships is built from its commit alone: no job may restore a
@@ -46,12 +34,6 @@ jobs:
             os: ubuntu-24.04
           - target: aarch64-unknown-linux-musl
             os: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            os: macos-latest
-          # Cross-built on Apple silicon, where it cannot run.
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            cross: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -69,7 +51,6 @@ jobs:
           rustc --version --verbose
       # aws-lc, the TLS library's C half, needs a C compiler for musl.
       - name: C compiler for musl
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends musl-tools
@@ -80,17 +61,12 @@ jobs:
       # cargo-auditable puts the dependency list in the binary, where
       # `cargo audit bin` reads it.
       - run: cargo auditable build --release --locked --package stockpot --target "$TARGET"
-      # CI tests the debug build only, so the one that ships answers here.
+      # `just check` tests the debug build only, so the one that ships answers here.
       - name: Try the binary
-        env:
-          CROSS: ${{ matrix.cross || false }}
         run: |
           set -euo pipefail
           bin="target/$TARGET/release/stockpot"
           file "$bin"
-          if [ "$CROSS" = true ]; then
-            exit 0
-          fi
           version="$(scripts/version.sh)"
           out="$("$bin" --version)"
           if [ "$out" != "stockpot $version" ]; then
@@ -147,16 +123,10 @@ jobs:
   # Installs, upgrades and removes the cask made from these archives. A tag
   # has its own check against the published ones.
   homebrew:
-    name: try the cask (${{ matrix.os }})
+    name: try the cask
     needs: build
     if: github.event_name != 'push'
-    strategy:
-      fail-fast: false
-      matrix:
-        # The Intel Mac runs the cross-built archive, which nothing else does.
-        # It is also there when GitHub has no Apple silicon to spare.
-        os: [macos-latest, macos-15-intel, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read # check out the code

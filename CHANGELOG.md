@@ -7,6 +7,7 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 - `devup` is now `restock`. The old name still works, as `stockpot devup` and as
   a link. Run `stockpot link` again to get the new one.
+- Prebuilt binaries and the Homebrew cask are for Linux only.
 - `restock` only runs on Pop!_OS, the one system its modules are written for.
 - `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates
@@ -22,8 +23,8 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 First release: garlic, garnish, shuck, devup and dead-drop as one binary.
 
-- `brew install --cask justanotherspy/tap/stockpot`, for macOS and Linux on
-  Intel and Arm. The Linux builds are static and run on any distribution.
+- `brew install --cask justanotherspy/tap/stockpot`, for Linux on Intel
+  and Arm. The Linux builds are static and run on any distribution.
 - `stockpot` shows time, CI, action pins, toolchain, mail and drops at once.
   `stockpot board` keeps that on screen, and `stockpot status --json` hands it
   to a script.

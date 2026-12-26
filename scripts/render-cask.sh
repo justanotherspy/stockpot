@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print the Homebrew cask for one version: fetch the four archives and their
+# Print the Homebrew cask for one version: fetch the two archives and their
 # .sha256 files, check each archive, and fill in the digests in
 # .github/homebrew/stockpot.rb.tmpl.
 #
@@ -46,15 +46,11 @@ sha() {
 }
 
 # One assignment per line, so that `set -e` stops at a failed one.
-mac_intel="$(sha x86_64-apple-darwin)"
-mac_arm="$(sha aarch64-apple-darwin)"
 linux_intel="$(sha x86_64-unknown-linux-musl)"
 linux_arm="$(sha aarch64-unknown-linux-musl)"
 
 cask="$(sed \
   -e "s|@@VERSION@@|$version|" \
-  -e "s|@@SHA_MAC_INTEL@@|$mac_intel|" \
-  -e "s|@@SHA_MAC_ARM@@|$mac_arm|" \
   -e "s|@@SHA_LINUX_INTEL@@|$linux_intel|" \
   -e "s|@@SHA_LINUX_ARM@@|$linux_arm|" \
   .github/homebrew/stockpot.rb.tmpl)"
