@@ -36,6 +36,46 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   the Grok CLI.
 - `restock` refuses to run twice at once, refreshes completions after an upgrade,
   and is not fooled by a last run dated in the future.
+- `garlic` no longer loses time when sessions write at the same moment, or when a
+  crash or a full disk interrupts a write. A state or settings file it cannot
+  parse is kept as `<name>.damaged-<n>`, and one wrong value in `config.toml` no
+  longer resets the others.
+- `garlic` counts a turn that runs across `reset_hour` in both days, each its part,
+  and keeps the day when the clock or `reset_hour` moves it back by one.
+  `garlic reset` during a turn counts the rest of that turn.
+- `garlic setup --hooks` refuses a `settings.json` it cannot parse, where it replaced
+  the file before. It follows a link, keeps the old file as
+  `settings.json.garlic.bak`, and only removes its own block from `CLAUDE.md`.
+- `garlic` sends its token over `https://` only, and to localhost. **A `GARLIC_URL`
+  with plain `http://` to another machine stops syncing**, and `garlic sync` says
+  so. It follows no redirects.
+- `garlic status` with a shared backend counts the turns running on this machine.
+  `garlic ignore` and `garlic reset` fail when they could not be saved.
+- `GARLIC_DIR` and `CLAUDE_HOME` have to be absolute paths, or they are ignored. A
+  new `~/.garlic` is private to you.
+- `stockpot serve` takes 5 drops an hour from one address, 20 before, and only
+  accepted drops use up the hourly limit for everybody. It has at most 512
+  connections open, and answers 400 to a broken body and 408 to a slow one.
+- `stockpot serve` keeps time from before its day began out of garlic's shared total.
+- `stockpot status` and `shuck` say that CI passes only when a check passed and none
+  was cancelled, waits for an approval or is still going. A failure that a newer
+  run replaced no longer counts. `shuck reviews` fails when the reviews cannot be
+  read, and `--offline` no longer mixes one commit's checks with another's.
+- The shuck monitor asks Claude to act only on reviews by people who may push to the
+  repository. It notices checks that finish between two looks, says when it could
+  not read them, and names each outside check that fails once.
+- Text from GitHub and from programs `stockpot` runs can no longer move the cursor or
+  change the terminal.
+- `restock` checks the AWS CLI and restic against their makers' signing keys.
+- `stockpot stove` says what the last backup leaves out before it installs firmware.
+- The screen ends what it started when it is closed, says why it has nothing to show,
+  and starts each form empty.
+- `stockpot setup` leaves your own part of a hook that also runs garlic or shuck.
+- `stockpot garnish install` keeps a `stockpot line` status line. garnish's optional
+  fetch runs no program that the repository's own settings name, and gets five
+  minutes for a slow link. Half an emoji no longer blanks the status line.
+- `stockpot drop` only says "dropped" when the server took the message.
+  `drop queue` and `drop retry` fail for a `--data-dir` that is not there.
 
 ## 0.1.0 (2026-12-25)
 

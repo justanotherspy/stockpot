@@ -12,6 +12,7 @@ section_go() {
     # Go lives in /usr/local/go (manual install, not apt-managed), so update it
     # the officially documented way: fetch the latest version string, and if it
     # differs, replace /usr/local/go with the new tarball's tree.
+    restore_tree /usr/local/go || return 1
     command -v go >/dev/null || return 90
     local current latest release sha tarball tmp rc=0
     current="$(go_version)"

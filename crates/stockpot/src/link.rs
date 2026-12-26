@@ -97,6 +97,7 @@ fn link(dir: &Path, exe: &Path, to: &Path, force: bool) -> Result<Vec<String>> {
     let mut lines = Vec::new();
     for tool in TOOLS {
         let path = dir.join(tool);
+        let mut moved = None;
         match look(&path, exe) {
             Found::Ours if path.canonicalize().is_ok_and(|p| p == exe) => {
                 lines.push(format!("{} already links here", path.display()));
@@ -109,10 +110,17 @@ fn link(dir: &Path, exe: &Path, to: &Path, force: bool) -> Result<Vec<String>> {
                 std::fs::rename(&path, &bak)
                     .wrap_err_with(|| format!("moving {}", path.display()))?;
                 lines.push(format!("{} kept as {}", path.display(), bak.display()));
+                moved = Some(bak);
             }
             Found::Nothing => {}
         }
-        symlink(to, &path).wrap_err_with(|| format!("linking {}", path.display()))?;
+        if let Err(error) = symlink(to, &path) {
+            // Better the original than nothing by that name.
+            if let Some(bak) = moved {
+                let _ = std::fs::rename(bak, &path);
+            }
+            return Err(error).wrap_err_with(|| format!("linking {}", path.display()));
+        }
         lines.push(format!("{} -> {}", path.display(), to.display()));
     }
     Ok(lines)

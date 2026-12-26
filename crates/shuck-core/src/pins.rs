@@ -6,9 +6,11 @@
 //! not parse is one skipped finding, so it cannot hide the rest.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
-    fs, io,
+    fs,
+    io::{self, Read as _},
     path::Path,
 };
 
@@ -331,10 +333,14 @@ fn add_file(out: &mut BTreeMap<String, Vec<u8>>, root: &Path, rel: String) -> Re
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(Error::new(format!("stat {rel}: {e}"))),
     };
-    if info.is_dir() || info.len() > MAX_WORKFLOW_FILE_SIZE {
+    // A link can lead to a pipe or a device, which never ends.
+    if !info.is_file() || info.len() > MAX_WORKFLOW_FILE_SIZE {
         return Ok(());
     }
-    let data = fs::read(&full).map_err(|e| Error::new(format!("read {rel}: {e}")))?;
+    let mut data = Vec::new();
+    fs::File::open(&full)
+        .and_then(|file| file.take(MAX_WORKFLOW_FILE_SIZE).read_to_end(&mut data))
+        .map_err(|e| Error::new(format!("read {rel}: {e}")))?;
     out.insert(rel, data);
     Ok(())
 }
@@ -554,11 +560,15 @@ fn audit_pinned(f: &mut Finding, base: &action::Ref, cache: &mut ResolveCache<'_
     f.latest.clone_from(&resolved.tag);
     f.sha.clone_from(&resolved.sha);
 
-    let newer = semver::parse(&resolved.tag).is_some_and(|v| semver::compare(&v, &pinned).is_gt());
-    if newer {
+    let order = semver::parse(&resolved.tag).map(|v| semver::compare(&v, &pinned));
+    if order.is_some_and(Ordering::is_gt) {
         f.status = Status::Stale;
         f.pin_line = resolved.pin_line();
         f.note = format!("{} → {}", pinned.raw, resolved.tag);
+    } else if order.is_some_and(Ordering::is_lt) {
+        // A prerelease of what is not out yet.
+        f.status = Status::Pinned;
+        f.note = format!("ahead of the latest release {}", resolved.tag);
     } else if !resolved.sha.is_empty() && !resolved.sha.eq_ignore_ascii_case(&f.usage.reference) {
         // The release was moved after it shipped.
         f.status = Status::Stale;

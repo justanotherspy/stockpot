@@ -21,7 +21,7 @@ section_golangci_lint() {
     fi
     echo "updating golangci-lint: $current -> $latest"
     bindir="$(dirname "$(command -v golangci-lint)")"
-    run_installer https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+    run_installer "https://raw.githubusercontent.com/golangci/golangci-lint/${latest}/install.sh" \
         -b "$bindir" "$latest" &&
         expect_version golangci-lint "$(golangci_version)" "$latest"
 }

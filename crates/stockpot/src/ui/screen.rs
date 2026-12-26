@@ -474,7 +474,8 @@ fn draw_laptop(f: &mut Frame<'_>, area: Rect, app: &App) {
     let width = usize::from(area.width.saturating_sub(4));
     let mut lines = Vec::new();
     let mut line = Line::default();
-    for item in &app.plan {
+    let plan = app.plan.as_ref().and_then(|plan| plan.as_deref().ok()).unwrap_or_default();
+    for item in plan {
         let (mark, colour) = match item.state {
             PlanState::Due => ("○ ", theme::wait()),
             PlanState::Fresh => ("✓ ", theme::good()),
@@ -494,9 +495,14 @@ fn draw_laptop(f: &mut Frame<'_>, area: Rect, app: &App) {
     if line.width() > 0 {
         lines.push(line);
     }
-    let count = |state| app.plan.iter().filter(|item| item.state == state).count();
-    let title = if app.plan.is_empty() {
-        lines.push(Line::from(muted("restock only works on Pop!_OS")));
+    let count = |state| plan.iter().filter(|item| item.state == state).count();
+    let title = if plan.is_empty() {
+        let why = match &app.plan {
+            None => "looking",
+            Some(Ok(_)) => "the manifest has no modules",
+            Some(Err(why)) => why,
+        };
+        lines.extend(broken(why, width).into_iter().map(|line| Line::from(muted(line))));
         titled("updates")
     } else {
         Line::from(vec![

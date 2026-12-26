@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    git::{read_branch, resolve_tree, work_tree_root},
+    git::{read_position, resolve_tree, work_tree_root},
     poll::PrState,
     store::{Paths, read_json, short_hash},
 };
@@ -34,12 +34,17 @@ pub struct Standing {
     pub verdict: String,
     /// The checks that are red on this commit, by name.
     pub failed: Vec<String>,
-    /// How many jobs are in flight.
+    /// How many checks are in flight.
     pub running: usize,
     /// Review events no reader of the feed has been handed yet.
     pub unread_reviews: usize,
-    /// When the monitor last looked. Old means the monitor is not running.
+    /// When the monitor last read the checks. Old means that it is not running,
+    /// or that GitHub does not answer.
     pub checked_at: Option<Timestamp>,
+    /// The checkout is at another commit than the checks belong to. Worked out
+    /// when it is read.
+    #[serde(skip)]
+    pub moved_on: bool,
 }
 
 impl Standing {
@@ -48,7 +53,7 @@ impl Standing {
     pub fn of(st: &PrState) -> Self {
         let verdict = if !st.failing.is_empty() || st.verdict == "failed" {
             "failing"
-        } else if st.running > 0 {
+        } else if st.running > 0 || st.pending > 0 {
             "running"
         } else if st.green {
             "passing"
@@ -63,9 +68,10 @@ impl Standing {
             head_sha: st.head_sha.clone(),
             verdict: verdict.to_owned(),
             failed: st.failing.clone(),
-            running: st.running,
+            running: st.running.saturating_add(st.pending),
             unread_reviews: st.unread_reviews.len(),
-            checked_at: st.last_polled,
+            checked_at: st.checked,
+            moved_on: false,
         }
     }
 }
@@ -103,7 +109,9 @@ pub fn last_known(dir: &Path) -> Option<Standing> {
 #[must_use]
 pub fn last_known_in(state_dir: &Path, dir: &Path) -> Option<Standing> {
     let tree = tree_of(dir)?;
-    let record: Record = read_json(&file_for(&Paths::new(state_dir), &tree)).ok()?;
-    let current = record.tree == tree && read_branch(dir).ok()? == record.branch;
-    current.then_some(record.standing)
+    let mut record: Record = read_json(&file_for(&Paths::new(state_dir), &tree)).ok()?;
+    let (branch, head) = read_position(dir).ok()?;
+    let seen = &record.standing.head_sha;
+    record.standing.moved_on = !head.is_empty() && !seen.is_empty() && head != *seen;
+    (record.tree == tree && branch == record.branch).then_some(record.standing)
 }

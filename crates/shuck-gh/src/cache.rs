@@ -278,29 +278,34 @@ pub fn save_security_report<R: Serialize>(
     write_private(&path, &serde_json::to_vec_pretty(&rec)?, "security cache")
 }
 
+/// How long a pull request's logs stay at least.
+const KEEP_LOGS: Duration = Duration::from_secs(24 * 3600);
+
 /// Removes entries not refreshed within `ttl`, except the directory `keep`
 /// (the current target; an empty path keeps nothing). A pull request entry is
-/// as old as the newest of its report and its cached logs.
+/// as old as the newest of its report and its cached logs, and is kept for a
+/// day whatever `ttl` says: the monitor's events name its logs.
 ///
 /// # Errors
 /// When there is no cache directory to work in.
 pub fn purge(ttl: Duration, keep: impl AsRef<Path>) -> Result<()> {
     let base = base()?;
     let keep = keep.as_ref();
-    let Some(cutoff) = SystemTime::now().checked_sub(ttl) else { return Ok(()) };
-    let sweep = |dir: &Path, newest: Option<SystemTime>| {
-        if dir != keep && newest.is_some_and(|n| n <= cutoff) {
+    let now = SystemTime::now();
+    let sweep = |dir: &Path, newest: Option<SystemTime>, ttl: Duration| {
+        let old = |n| now.checked_sub(ttl).is_some_and(|cutoff| n <= cutoff);
+        if dir != keep && newest.is_some_and(old) {
             let _ = fs::remove_dir_all(dir);
         }
     };
     for repo in subdirs(&base.join("cache")).iter().flat_map(|o| subdirs(o)) {
         for pr in subdirs(&repo) {
-            sweep(&pr, newest_entry_mod(&pr));
+            sweep(&pr, newest_entry_mod(&pr), ttl.max(KEEP_LOGS));
         }
     }
     for (root, record) in [("actions", ACTIONS_FILE), ("security", SECURITY_FILE)] {
         for repo in subdirs(&base.join(root)).iter().flat_map(|o| subdirs(o)) {
-            sweep(&repo, modified(&repo.join(record)));
+            sweep(&repo, modified(&repo.join(record)), ttl);
         }
     }
     Ok(())

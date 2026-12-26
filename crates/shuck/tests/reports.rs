@@ -23,6 +23,16 @@ fn route(path: &str, base: &str) -> (u16, String, String) {
         "/repos/o/r/pulls/7" => ok(
             r#"{"title":"Fix it","state":"open","head":{"sha":"abcdef1234567","ref":"fix"},"updated_at":"2026-01-01T00:00:00Z","review_comments":0}"#,
         ),
+        "/repos/o/r/pulls/9" | "/repos/o/r/pulls/10" | "/repos/o/r/pulls/11" => ok(
+            r#"{"title":"New","state":"open","head":{"sha":"9999999999999","ref":"new"},"updated_at":"2026-01-01T00:00:00Z","review_comments":0}"#,
+        ),
+        "/repos/o/r/pulls/10/reviews"
+        | "/repos/o/r/pulls/10/comments"
+        | "/repos/o/r/pulls/9/reviews"
+        | "/repos/o/r/pulls/9/comments" => ok("[]"),
+        "/repos/o/r/actions/runs" if path.contains("head_sha=999") => ok(r#"{"workflow_runs":[]}"#),
+        "/repos/o/r/commits/9999999999999/check-runs" => ok(r#"{"check_runs":[]}"#),
+        "/repos/o/r/commits/9999999999999/status" => ok(r#"{"statuses":[]}"#),
         "/repos/o/r/actions/runs" => ok(r#"{"workflow_runs":[{"id":5}]}"#),
         "/repos/o/r/actions/runs/5/jobs" => ok(
             r#"{"jobs":[{"id":11,"name":"test","workflow_name":"CI","status":"completed","conclusion":"failure","run_attempt":1,"steps":[{"number":2,"name":"Run make test","status":"completed","conclusion":"failure"}]}]}"#,
@@ -89,6 +99,17 @@ fn child(root: &Path) {
     assert_eq!(shuck(&["logs", "o/r", "7", "--exit-code"]), 1);
     assert_eq!(shuck(&["logs", "\u{2014}exit-code", "o/r", "7"]), 1, "a smart dash is a flag");
     assert_eq!(shuck(&["l", "o/r", "8"]), 2);
+
+    // Nothing has run on 9: that is not a pass.
+    let none = shuck::report_for(root, Some("o/r#9")).unwrap();
+    assert_eq!(none.verdict(), "unknown");
+    assert!(!shuck::report_text(&none).contains("passing"));
+    // One half of an entry does not stand in for the other.
+    assert_eq!(shuck(&["reviews", "o/r", "10"]), 0);
+    assert_eq!(shuck(&["logs", "--offline", "o/r", "10", "--exit-code"]), 2);
+    assert_eq!(shuck(&["reviews", "--offline", "o/r", "9"]), 2);
+    // Reviews that cannot be read are not "no reviews".
+    assert_eq!(shuck(&["reviews", "o/r", "11"]), 2);
     assert_eq!(shuck(&["reviews", "o/r", "7", "--exit-code"]), 0);
     assert_eq!(shuck(&["logs", "--offline", "o/r", "7", "--exit-code"]), 1);
     assert_eq!(shuck(&["logs", "--no-such-flag"]), 2);

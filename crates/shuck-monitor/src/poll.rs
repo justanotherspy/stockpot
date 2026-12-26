@@ -16,7 +16,7 @@ use shuck_core::{
 
 use crate::{
     event::{Event, Kind},
-    github::{GitHub, Jobs, ReviewComment},
+    github::{GitHub, Jobs, Others, ReviewComment},
     sets::{trim_ids, trim_job_keys},
     store::{
         ACTIVE_INTERVAL, DORMANT_INTERVAL, IDLE_INTERVAL, LOW_RATE_THRESHOLD, MAX_BACKOFF, after,
@@ -38,6 +38,14 @@ pub const FAST_FAIL_WINDOW: SignedDuration = SignedDuration::from_secs(60);
 /// The escape hatch on "wait for the run to finish": past this, a run's known
 /// failures go out and the event says what is still pending.
 pub const RUN_STALL_AFTER: SignedDuration = SignedDuration::from_secs(30 * 60);
+
+/// How long after a push its checks are looked for often. The push hook asks
+/// before GitHub has made the runs.
+const FRESH_FOR: SignedDuration = SignedDuration::from_secs(5 * 60);
+
+/// How long after a push finished checks are taken for all of them, when none
+/// was seen running: one workflow can be done before the next is listed.
+const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(60);
 
 /// How far back a review watermark reaches as a query bound. GitHub stamps to
 /// the whole second, so a second review in the same second would otherwise be
@@ -69,6 +77,11 @@ pub struct PrState {
     pub verdict: String,
     /// `<job id>/<attempt>` keys already reported as failed.
     pub reported_jobs: Vec<String>,
+    /// The checks without a job already reported as failed, by name.
+    pub reported_checks: Vec<String>,
+    /// When a push was first seen, while watching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<Timestamp>,
     /// The last reported lifecycle.
     pub lifecycle: String,
     /// The cheap review probe's last value.
@@ -87,6 +100,8 @@ pub struct PrState {
     pub failing: Vec<String>,
     /// How many jobs the last round saw in flight.
     pub running: usize,
+    /// How many checks of other apps it saw that had not finished.
+    pub pending: usize,
     /// The last round saw at least one job succeed and nothing red, cancelled
     /// or in flight. A fact for the standing file, never an event.
     pub green: bool,
@@ -100,6 +115,10 @@ pub struct PrState {
     pub next_poll: Option<Timestamp>,
     /// Consecutive failed rounds, which drive the backoff.
     pub failures: u32,
+    /// When the checks were last read. A round that could not read them leaves
+    /// it alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Timestamp>,
     /// When the last round ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_polled: Option<Timestamp>,
@@ -145,21 +164,26 @@ impl Poller {
         };
         st.title.clone_from(&pr.title);
         let mut events = lifecycle_event(&mut st, &pr, now);
+        st.last_error.clear();
         events.extend(self.ci_events(&mut st, &pr, now));
         events.extend(self.review_events(&mut st, &pr, now));
         st.failures = 0;
-        st.last_error.clear();
         st.last_polled = Some(now);
-        st.next_poll = Some(after(now, self.interval(&st, &pr)));
+        st.next_poll = Some(after(now, self.interval(&st, &pr, now)));
         (st, events)
     }
 
     /// The next poll delay: close while a run is in flight, a glance for an open
     /// PR at rest, barely at all once merged. Low quota stretches everything.
-    fn interval(&self, st: &PrState, pr: &Pr) -> SignedDuration {
+    fn interval(&self, st: &PrState, pr: &Pr, now: Timestamp) -> SignedDuration {
         let d = match pr.lifecycle() {
             "merged" | "closed" => DORMANT_INTERVAL,
             _ if st.running > 0 => ACTIVE_INTERVAL,
+            _ if st.verdict.is_empty()
+                && st.pushed.is_some_and(|at| since(now, at) < FRESH_FOR) =>
+            {
+                ACTIVE_INTERVAL
+            }
             _ => IDLE_INTERVAL,
         };
         let low = self.client.rate_remaining().is_ok_and(|(left, _)| left < LOW_RATE_THRESHOLD);
@@ -174,18 +198,25 @@ impl Poller {
         }
         if pr.head_sha != st.head_sha {
             // A push invalidates every CI conclusion held.
+            st.pushed = (!st.head_sha.is_empty()).then_some(now);
             st.head_sha.clone_from(&pr.head_sha);
             st.announced = false;
             st.verdict.clear();
             st.running = 0;
+            st.pending = 0;
             st.green = false;
+            st.checked = None;
             st.failing.clear();
             st.reported_jobs.clear();
+            st.reported_checks.clear();
         }
         let jobs = match self.client.list_jobs(&st.owner, &st.repo, &pr.head_sha) {
             Ok(jobs) => jobs,
             Err(err) => {
                 self.log.line(&format!("list jobs for {}: {err:#}", st.target));
+                // Not known to be green any more, and not checked just now.
+                st.green = false;
+                st.last_error = format!("could not read the checks: {err:#}");
                 return Vec::new();
             }
         };
@@ -197,16 +228,20 @@ impl Poller {
             st.verdict.clear();
             st.announced = true;
         }
-        // Only non-Actions checks that already went red show up here. Losing
-        // them costs the verdict some precision, not the round its point.
+        // Losing these costs the verdict some precision, not the round its point.
         let other = self.client.other_checks(&st.owner, &st.repo, &pr.head_sha);
         let complete = other.is_ok();
         let mut other = other.unwrap_or_else(|err| {
             self.log.line(&format!("other checks for {}: {err:#}", st.target));
-            Vec::new()
+            st.last_error = format!("could not read the checks of other apps: {err:#}");
+            Others::default()
         });
-        other.extend(jobs.broken.iter().cloned());
-        let red = jobs.failed.iter().map(|j| &j.name).chain(other.iter().map(|c| &c.name));
+        other.failed.extend(jobs.broken.iter().cloned());
+        if complete {
+            st.checked = Some(now);
+            st.pending = other.pending.len();
+        }
+        let red = jobs.failed.iter().map(|j| &j.name).chain(other.failed.iter().map(|c| &c.name));
         let mut red: BTreeSet<String> = red.cloned().collect();
         if !complete {
             // What could not be read is as red as it last was.
@@ -214,15 +249,17 @@ impl Poller {
         }
         st.failing = red.into_iter().collect();
         st.green = complete
-            && jobs.passed > 0
+            && jobs.passed.saturating_add(other.passed) > 0
             && st.running == 0
+            && st.pending == 0
             && st.failing.is_empty()
-            && jobs.cancelled.is_empty();
+            && jobs.cancelled.is_empty()
+            && jobs.unverified.is_empty();
 
         // A verdict stands only while what it was based on does: an outside
         // check can go red after the last job, and a re-run can turn green
         // between two rounds.
-        let gone_red = st.verdict == "passed" && !other.is_empty();
+        let gone_red = st.verdict == "passed" && !other.failed.is_empty();
         let gone_green =
             st.verdict == "failed" && complete && st.running == 0 && st.failing.is_empty();
         if gone_red || gone_green {
@@ -234,7 +271,7 @@ impl Poller {
         // Without the outside checks "all passed" would be a guess, and one
         // nothing takes back. The next round asks again.
         if complete {
-            events.extend(verdict_event(st, pr, &jobs, &other, now));
+            events.extend(verdict_event(st, pr, &jobs, &other.failed, now));
         }
         events
     }
@@ -442,6 +479,7 @@ impl Poller {
             events.push(Event {
                 body,
                 url: pr_url(&st.owner, &st.repo, st.number),
+                association: review.association,
                 ..Event::new(now, Kind::ReviewSubmitted, &st.target, title)
             });
         }
@@ -476,6 +514,7 @@ impl Poller {
 
     fn comment_event(&self, st: &PrState, pr: &Pr, rc: ReviewComment, now: Timestamp) -> Event {
         let id = rc.id;
+        let association = rc.association.clone();
         let input = distil::ReviewCommentInput {
             thread: self.thread(st, &rc),
             file_content: self.file_at_head(st, pr, &rc),
@@ -497,6 +536,7 @@ impl Poller {
         Event {
             body,
             url: format!("{}#discussion_r{id}", pr_url(&st.owner, &st.repo, st.number)),
+            association,
             ..Event::new(now, Kind::ReviewComment, &st.target, title)
         }
     }
@@ -558,9 +598,7 @@ fn fail(mut st: PrState, now: Timestamp, message: &str) -> (PrState, Vec<Event>)
     st.failures = st.failures.saturating_add(1);
     st.last_polled = Some(now);
     st.next_poll = Some(after(now, backoff(st.failures)));
-    // GitHub signs a rate limit refusal with a new request id every time.
-    let gist = |text: &str| text.split("request ID").next().unwrap_or_default().to_owned();
-    let known = gist(&st.last_error) == gist(message);
+    let known = crate::daemon::same_error(&st.last_error, message);
     message.clone_into(&mut st.last_error);
     if known {
         return (st, Vec::new());
@@ -676,8 +714,9 @@ fn early_failure(job: &JobResult) -> bool {
 /// The moment every check on a head commit has finished, once per commit.
 ///
 /// Nothing in the API says "green": it is inferred from having watched checks
-/// run and then stop. A commit whose checks were over before the watch began
-/// stays silent, which is right: that is a fact, not news.
+/// run and then stop, or from having watched the push they are for. A commit
+/// whose checks were over before the watch began stays silent, which is right:
+/// that is a fact, not news.
 fn verdict_event(
     st: &mut PrState,
     pr: &Pr,
@@ -685,44 +724,62 @@ fn verdict_event(
     other: &[OtherCheck],
     now: Timestamp,
 ) -> Option<Event> {
-    if !jobs.running.is_empty() || !st.verdict.is_empty() {
+    if !jobs.running.is_empty() {
         return None;
     }
     let sha = short_sha(&pr.head_sha);
+    // One that went green and red again is news again.
+    st.reported_checks.retain(|name| other.iter().any(|c| c.name == *name));
+    let other: Vec<&OtherCheck> =
+        other.iter().filter(|c| !st.reported_checks.contains(&c.name)).collect();
     if !other.is_empty() {
         // No logs to drill, but the verdict must still say so.
         "failed".clone_into(&mut st.verdict);
+        st.reported_checks.extend(other.iter().map(|c| c.name.clone()));
         let title =
             format!("{} failed on {sha} — {}", count(other.len(), "non-Actions check"), pr.title);
         return Some(Event {
-            body: render_other_checks(other),
+            body: render_other_checks(&other),
             url: checks_url(st),
             ..Event::new(now, Kind::CiFailed, &st.target, title)
         });
     }
-    if !jobs.failed.is_empty() || !st.announced {
+    let watched = st.announced || st.pushed.is_some_and(|at| since(now, at) >= SETTLED_AFTER);
+    if !jobs.failed.is_empty() || !st.failing.is_empty() || !watched || !st.verdict.is_empty() {
         return None;
     }
-    // A cancelled job is a check that never ran. "All checks passed" over the
-    // top of one is the most misleading thing this could tell an agent about to
-    // merge, so the headline says what happened instead.
-    "passed".clone_into(&mut st.verdict);
-    let (title, body) = if jobs.cancelled.is_empty() {
-        (format!("all checks passed on {sha} — {}", pr.title), String::new())
+    // Another app is still at it, and may yet say no.
+    if st.pending > 0 {
+        return None;
+    }
+    // A cancelled job is a check that never ran, and so is a run that waits for
+    // an approval. "All checks passed" over the top of one is the most
+    // misleading thing this could tell an agent about to merge, so the headline
+    // says what happened instead.
+    let (kind, title, body) = if st.green {
+        (Kind::CiPassed, format!("all checks passed on {sha} — {}", pr.title), String::new())
     } else {
+        let missing: Vec<&str> = jobs
+            .cancelled
+            .iter()
+            .map(|j| j.name.as_str())
+            .chain(jobs.unverified.iter().map(String::as_str))
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
         (
+            Kind::CiFinished,
             format!(
-                "checks finished on {sha} — nothing failed, {} cancelled — {}",
-                count(jobs.cancelled.len(), "job"),
+                "checks finished on {sha} — nothing failed, {} did not run to the end — {}",
+                count(missing.len(), "check"),
                 pr.title
             ),
-            format!(
-                "Cancelled, so not verified: {}.\n",
-                names(jobs.cancelled.iter().map(|j| j.name.as_str()))
-            ),
+            format!("Not verified: {}.\n", names(missing.into_iter())),
         )
     };
-    Some(Event { body, url: checks_url(st), ..Event::new(now, Kind::CiPassed, &st.target, title) })
+    "passed".clone_into(&mut st.verdict);
+    Some(Event { body, url: checks_url(st), ..Event::new(now, kind, &st.target, title) })
 }
 
 fn query_from(watermark: Option<Timestamp>) -> Option<Timestamp> {
@@ -763,7 +820,7 @@ fn verdict_phrase(verdict: &str) -> &'static str {
 }
 
 /// The non-Actions checks that failed. Their details URL is the whole story.
-fn render_other_checks(other: &[OtherCheck]) -> String {
+fn render_other_checks(other: &[&OtherCheck]) -> String {
     let mut lines = Vec::new();
     for check in other {
         lines.push(format!("{}: {}", check.name, check.conclusion));

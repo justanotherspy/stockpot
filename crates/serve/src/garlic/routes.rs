@@ -140,12 +140,14 @@ pub async fn get_state(
     Query(q): Query<StateQuery>,
 ) -> Result<Json<StateResponse>, AppError> {
     let ns = authenticate(&headers, &app.tokens)?;
-    let reset_hour = q.reset_hour.unwrap_or(2);
+    let defaults = TimeConfig::default();
+    let reset_hour = q.reset_hour.unwrap_or(defaults.reset_hour);
+    let config = TimeConfig { reset_hour, ..defaults };
     let clock = std::sync::Arc::clone(&app.clock);
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
         })
         .await?;
     Ok(Json(StateResponse::plain(state)))
@@ -168,7 +170,7 @@ pub async fn post_session_start(
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::apply_session_start(s, &session, clock.as_ref());
         })
         .await?;
@@ -192,7 +194,7 @@ pub async fn post_prompt(
     let (state, (crossed, bedtime)) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             let crossed = engine::apply_prompt(s, &config, &session, clock.as_ref());
             // Mirror hook_prompt: only consider bedtime when no threshold was
             // crossed and nudging isn't paused (check_bedtime has a side effect).
@@ -224,7 +226,7 @@ pub async fn post_stop(
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::apply_stop(s, &config, &session, clock.as_ref());
         })
         .await?;
@@ -248,7 +250,7 @@ pub async fn post_session_end(
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::apply_session_end(s, &config, &session, clock.as_ref());
         })
         .await?;
@@ -280,7 +282,7 @@ pub async fn post_intervals(
     let (state, (crossed, bedtime)) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::merge_intervals(s, &config, intervals, check_nudges, clock.as_ref())
         })
         .await?;
@@ -299,12 +301,11 @@ pub async fn post_ignore(
     let ns = authenticate(&headers, &app.tokens)?;
     let req: IgnoreRequest = parse(&body)?;
     let clock = std::sync::Arc::clone(&app.clock);
-    let reset_hour = req.config.reset_hour;
-    let set = req.set;
+    let IgnoreRequest { config, set } = req;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::set_ignored(s, set);
         })
         .await?;
@@ -326,7 +327,7 @@ pub async fn post_reset(
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
-            engine::apply_rollover(s, config.reset_hour, clock.as_ref());
+            engine::apply_rollover(s, &config, clock.as_ref());
             engine::reset_daily(s);
         })
         .await?;

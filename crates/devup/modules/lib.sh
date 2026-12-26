@@ -2,6 +2,9 @@
 # devup module library — helpers shared by the module scripts. Sourced, never
 # executed on its own.
 
+# Everything comes over https, whatever a server redirects to.
+curl() { command curl --proto '=https' "$@"; }
+
 # Latest release tag of a GitHub repo, read from the /releases/latest
 # redirect (no API rate limit). Prints the part after /releases/tag/, which
 # may itself contain a slash (kustomize tags as kustomize/v5.8.1).
@@ -47,6 +50,24 @@ verify_sha256() { # verify_sha256 <file> <hex digest>
     fi
 }
 
+# Check a file against its maker's signature. The makers' public keys are kept
+# beside the modules, so a new file and a new signature from the same place are
+# not enough to get past this.
+verify_signed() { # verify_signed <key file> <signature> <file>
+    local ring rc=0
+    if ! { command -v gpg && command -v gpgv; } >/dev/null; then
+        echo "gpg is required to check ${3##*/} (sudo apt install gpg gpgv)" >&2
+        return 1
+    fi
+    ring="$(mktemp)" || return 1
+    # gpgv reads no keyring but this one.
+    gpg --batch --yes --dearmor --output "$ring" "$1" 2>/dev/null &&
+        gpgv --quiet --keyring "$ring" "$2" "$3" 2>/dev/null || rc=1
+    rm -f "$ring"
+    [ "$rc" = 0 ] || echo "signature check failed: ${3##*/}" >&2
+    return "$rc"
+}
+
 # Download a release asset and check it against the sha256 GitHub publishes
 # for it. Fails closed: no digest, no install. gh is used when it works
 # because the anonymous API allows only 60 requests an hour.
@@ -78,9 +99,17 @@ expect_version() { # expect_version <name> <reported> <wanted>
     fi
 }
 
+# Put back a tree that a run cut off inside swap_tree left aside.
+restore_tree() { # restore_tree <dest>
+    if [ ! -e "$1" ] && [ -e "$1.devup-old" ]; then
+        echo "putting $1 back: an earlier run was cut off"
+        sudo mv "$1.devup-old" "$1"
+    fi
+}
+
 # Replace a root-owned tree with one from a tarball. The new tree is fully
-# unpacked beside the old one first, so a bad archive, a full disk or Ctrl-C
-# cannot leave the host without the tool.
+# unpacked beside the old one first, so a bad archive or a full disk cannot
+# leave the host without the tool. restore_tree mends a cut between the moves.
 swap_tree() { # swap_tree <tarball> <top dir in tarball> <dest>
     local stage="$3.devup-new" old="$3.devup-old"
     if ! { sudo rm -rf "$stage" "$old" &&

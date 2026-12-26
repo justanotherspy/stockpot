@@ -43,6 +43,8 @@ pub struct Job {
     width: usize,
     /// The first row in sight.
     pub top: usize,
+    /// The row the last search ended on.
+    pub found: Option<usize>,
     /// Keep the newest row in sight.
     pub follow: bool,
 }
@@ -55,7 +57,12 @@ impl Job {
         dir: &Path,
         width: usize,
     ) -> std::io::Result<Self> {
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        // A group of its own: a Ctrl-C meant for the command that has the
+        // terminal is not for this one.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .args(args)
             .current_dir(dir)
             .env("COLUMNS", width.to_string())
@@ -90,6 +97,7 @@ impl Job {
             rows: Vec::new(),
             width: 0,
             top: 0,
+            found: None,
             follow: false,
         }
     }
@@ -122,8 +130,14 @@ impl Job {
         }
         self.lines.push(line);
         if self.lines.len() > KEPT {
-            self.lines.drain(..KEPT / 10);
-            self.width = 0;
+            let gone = self.lines.drain(..KEPT / 10);
+            if self.width > 0 {
+                let gone: usize = gone.map(|line| wrap(&line, self.width).len()).sum();
+                self.rows.drain(..gone.min(self.rows.len()));
+                // Whoever reads further up keeps their place.
+                self.top = self.top.saturating_sub(gone);
+                self.found = self.found.and_then(|at| at.checked_sub(gone));
+            }
         }
     }
 
@@ -148,15 +162,8 @@ impl Job {
     /// Asks the command to end; a second time makes it.
     pub fn stop(&mut self) {
         let Some(child) = self.child.as_mut() else { return };
-        let asked = !self.stopped
-            && Command::new("kill")
-                .arg(child.id().to_string())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success());
-        if !asked {
-            let _ = child.kill();
+        if self.stopped || !signal(child.id(), "-TERM") {
+            end(child);
         }
         self.stopped = true;
     }
@@ -176,13 +183,28 @@ impl Drop for Job {
                 break;
             }
             if patience.elapsed() > Duration::from_secs(2) {
-                let _ = child.kill();
+                end(child);
                 let _ = child.wait();
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// Sends a signal to a job and everything it started.
+fn signal(group: u32, which: &str) -> bool {
+    Command::new("kill")
+        .args([which, "--", &format!("-{group}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn end(child: &mut Child) {
+    signal(child.id(), "-KILL");
+    let _ = child.kill();
 }
 
 /// Sends what `from` says, line by line, from a thread of its own.

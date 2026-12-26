@@ -37,6 +37,7 @@ Without stockpot, on any computer: download this whole folder, install restic
     restic -r THIS_FOLDER/repo snapshots
     restic -r THIS_FOLDER/repo restore latest --target restored
 
+\"latest\" goes by the date: if one is in the future, name the ID of another.
 restic asks for the passphrase. The files end up in the folder \"restored\",
 under the path they had. To restore only a part, add for example
 --include .ssh
@@ -94,6 +95,9 @@ pub(crate) fn run(args: &Freeze, home: &Home) -> Result<()> {
     // The folder may be another one now, and may lie inside what goes in.
     let load =
         survey(&home.dir, Some(&chosen), &choices.include, Some(&to)).load(&home.dir, &chosen);
+    if load.targets.is_empty() && !chosen.contains(&"packages") {
+        bail!("there is nothing of that to back up");
+    }
     let new = check_folder(home, &to)?;
     if asking
         && let Some(free) = restic::free(&existing(&to))
@@ -110,17 +114,18 @@ pub(crate) fn run(args: &Freeze, home: &Home) -> Result<()> {
     if new {
         private_dir(&to)?;
         restic.init()?;
-        fs::write(to.join("HOW-TO-RESTORE.txt"), HOW_TO)?;
     } else {
         restic.unlock()?;
     }
+    // Also when an earlier run was cut off before this.
+    fs::write(to.join("HOW-TO-RESTORE.txt"), HOW_TO)?;
     choices.to = Some(to.clone());
     choices.groups = Some(chosen.iter().map(ToString::to_string).collect());
     choices.save(home)?;
 
     let mut targets = load.targets.clone();
     if chosen.contains(&"packages") {
-        list_packages(&home.dir.join(PACKAGES))?;
+        list_packages(&home.dir)?;
         // It may not have existed when the home directory was walked.
         let rel = PathBuf::from(PACKAGES);
         if !targets.contains(&rel) {
@@ -302,7 +307,7 @@ pub(crate) fn unlock(program: PathBuf, repo: PathBuf, from_stdin: bool) -> Resul
 }
 
 /// Writes one list for each package manager that is here.
-fn list_packages(dir: &Path) -> Result<()> {
+fn list_packages(home: &Path) -> Result<()> {
     const LISTS: &[&[&str]] = &[
         &["apt-mark", "showmanual"],
         &["flatpak", "list", "--app", "--columns=application,origin"],
@@ -314,11 +319,13 @@ fn list_packages(dir: &Path) -> Result<()> {
         &["gh", "extension", "list"],
         &["code", "--list-extensions"],
     ];
-    private_dir(dir)?;
+    let dir = home.join(PACKAGES);
+    private_dir(&dir)?;
     for list in LISTS {
         let Some((tool, args)) = list.split_first() else { continue };
         let Some(program) = on_path(tool) else { continue };
-        let out = Command::new(program).args(args).stdin(Stdio::null()).output();
+        // Not in the current directory: a checkout can name the cargo to run.
+        let out = Command::new(program).args(args).current_dir(home).stdin(Stdio::null()).output();
         match out {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);

@@ -10,6 +10,7 @@ section_nvim() {
     # Same layout as the original install: the release tree lives at
     # /opt/nvim with /usr/local/bin/nvim symlinked to /opt/nvim/bin/nvim.
     # Download and verify the tarball first, replace the tree second.
+    restore_tree /opt/nvim || return 1
     command -v nvim >/dev/null || return 90
     local current latest tmp rc=0
     current="$(nvim_version)"   # v0.12.4

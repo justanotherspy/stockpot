@@ -141,3 +141,117 @@ fn flatpak_offers_nothing_where_nobody_can_answer() {
     assert_eq!(code, Some(0));
     assert_eq!(text, "+ flatpak update\nran update\n");
 }
+
+#[test]
+fn features_and_other_program_names_survive() {
+    let (home, origin, clone) = with_checkout();
+    fs::write(
+        home.path().join("list"),
+        format!(
+            "pie v1.0.0 ({}):\n    slice\npoker v5.1.0:\n    rsp\npoker-face v1.0.0:\n    face\n",
+            clone.display()
+        ),
+    )
+    .unwrap();
+    write_script(&home.path().join(".cargo/bin/slice"), "");
+    fs::write(
+        home.path().join(".cargo/.crates2.json"),
+        r#"{"installs": {
+            "poker 5.1.0 (registry+x)": {"features": ["rsp", "fast"], "no_default_features": true},
+            "poker-face 1.0.0 (registry+x)": {"features": [], "all_features": true}
+        }}"#,
+    )
+    .unwrap();
+    let (code, text, installs) = run(home.path(), "cargobins.sh");
+    assert_eq!(code, Some(0), "{text}");
+    // The program is newer than the checkout, whatever the crate is called.
+    assert!(text.contains("pie already up to date"), "{text}");
+    let asked: Vec<&str> =
+        installs.lines().filter_map(|l| l.split_once(": ")).map(|l| l.1).collect();
+    assert_eq!(
+        asked,
+        [
+            "install --locked --quiet poker --no-default-features --features=rsp,fast",
+            "install --locked --quiet poker-face --all-features",
+        ]
+    );
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    assert!(run(home.path(), "cargobins.sh").2.contains("--path ."));
+}
+
+/// Runs lines of bash with the shared library loaded and `sudo` a stand-in.
+fn with_lib(home: &Path, lines: &str) -> (bool, String) {
+    write_script(&home.join("bin/sudo"), "#!/bin/sh\nexec \"$@\"\n");
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules/lib.sh");
+    let path = std::env::var("PATH").unwrap();
+    let output = Command::new("bash")
+        .args(["-c", &format!(". '{}'; {lines}", lib.display())])
+        .env("PATH", format!("{}:{path}", home.join("bin").display()))
+        .env("GNUPGHOME", home)
+        .current_dir(home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    (output.status.success(), text.into_owned())
+}
+
+#[test]
+fn a_tree_left_aside_comes_back() {
+    let home = home("");
+    fs::create_dir(home.path().join("go.devup-old")).unwrap();
+    fs::write(home.path().join("go.devup-old/x"), "").unwrap();
+    let (ok, text) = with_lib(home.path(), "restore_tree \"$PWD/go\"");
+    assert!(ok && home.path().join("go/x").exists(), "{text}");
+    // One that is in its place is left alone.
+    fs::create_dir(home.path().join("go.devup-old")).unwrap();
+    let (ok, text) = with_lib(home.path(), "restore_tree \"$PWD/go\"");
+    assert!(ok && text.is_empty() && home.path().join("go/x").exists(), "{text}");
+}
+
+#[test]
+fn only_the_makers_signature_counts() {
+    let home = home("");
+    fs::set_permissions(home.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let (ok, text) = with_lib(
+        home.path(),
+        "set -e
+        for who in maker other; do
+            gpg --batch --quiet --passphrase '' --quick-gen-key $who@example.com ed25519 sign never
+            gpg --armor --export $who@example.com > $who.asc
+        done
+        echo real > file
+        gpg --batch --quiet --local-user maker@example.com --detach-sign --output sig file
+        gpgconf --kill all
+        verify_signed maker.asc sig file && echo accepted
+        ! verify_signed other.asc sig file && echo refused
+        echo changed > file
+        ! verify_signed maker.asc sig file && echo refused
+        ! verify_signed missing.asc sig file && echo refused",
+    );
+    assert!(ok, "{text}");
+    assert_eq!(
+        (text.matches("accepted").count(), text.matches("refused").count()),
+        (1, 3),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_keys_shipped_are_the_makers() {
+    for (file, print) in [
+        ("awscli.asc", "FB5DB77FD5C118B80511ADA8A6310ACC4672475C"),
+        ("restic.asc", "CF8F18F2844575973F79D4E191A6868BD3F7A907"),
+    ] {
+        let home = home("");
+        let key = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules").join(file);
+        let output = Command::new("gpg")
+            .args(["--show-keys", "--with-colons"])
+            .arg(key)
+            .env("GNUPGHOME", home.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(text.lines().filter(|line| line.starts_with("pub:")).count(), 1, "{file}");
+        assert!(text.contains(&format!("fpr:::::::::{print}:")), "{file}: {text}");
+    }
+}

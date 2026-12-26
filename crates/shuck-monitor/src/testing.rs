@@ -11,7 +11,7 @@ use color_eyre::{Result, eyre::eyre};
 use jiff::Timestamp;
 use shuck_core::model::{JobResult, OtherCheck, Pr, RunningJob};
 
-use crate::github::{GitHub, Jobs, Review, ReviewComment};
+use crate::github::{GitHub, Jobs, Others, Review, ReviewComment};
 
 /// Writes a file, creating its directories.
 pub fn write(path: &Path, content: &str) {
@@ -42,6 +42,8 @@ pub struct Canned {
     pub broken: Vec<OtherCheck>,
     pub jobs_err: Option<String>,
     pub other: Vec<OtherCheck>,
+    pub pending: Vec<String>,
+    pub unverified: Vec<String>,
     pub other_err: Option<String>,
     pub job_log: String,
     pub job_log_err: Option<String>,
@@ -105,12 +107,16 @@ impl GitHub for Fake {
                 running: c.running.clone(),
                 passed: c.passed,
                 broken: c.broken.clone(),
+                unverified: c.unverified.clone(),
             };
             (jobs, c.jobs_err.clone())
         })
     }
-    fn other_checks(&self, _: &str, _: &str, _: &str) -> Result<Vec<OtherCheck>> {
-        self.ask("other_checks", |c| (c.other.clone(), c.other_err.clone()))
+    fn other_checks(&self, _: &str, _: &str, _: &str) -> Result<Others> {
+        self.ask("other_checks", |c| {
+            let others = Others { failed: c.other.clone(), pending: c.pending.clone(), passed: 0 };
+            (others, c.other_err.clone())
+        })
     }
     fn job_log(&self, _: &str, _: &str, _: u64) -> Result<String> {
         self.ask("job_log", |c| (c.job_log.clone(), c.job_log_err.clone()))

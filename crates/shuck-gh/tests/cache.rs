@@ -67,17 +67,20 @@ fn entries_round_trip_age_out_and_stay_inside() {
     }
 
     // An entry is as old as its newest file, logs included.
-    let old = SystemTime::now() - Duration::from_secs(7200);
-    let age = |p: std::path::PathBuf| {
+    let age = |p: std::path::PathBuf, hours: u64| {
+        let old = SystemTime::now() - Duration::from_secs(hours * 3600);
         fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap()
     };
-    age(entry.join("cache.json"));
+    age(entry.join("cache.json"), 25);
     cache::purge(Duration::from_secs(3600), "").unwrap();
     assert!(entry.exists(), "a fresh log keeps the entry");
-    age(entry.join("logs/7-1.log"));
+    age(entry.join("logs/7-1.log"), 2);
+    cache::purge(Duration::from_secs(3600), "").unwrap();
+    assert!(entry.exists(), "an event can name a log for a day");
+    age(entry.join("logs/7-1.log"), 25);
     cache::purge(Duration::from_secs(3600), &entry).unwrap();
     assert!(entry.exists(), "the current target is kept");
-    age(cache::action_dir("a", "b").unwrap().join("tags.json"));
+    age(cache::action_dir("a", "b").unwrap().join("tags.json"), 2);
     cache::purge(Duration::from_secs(3600), "").unwrap();
     assert!(!entry.exists());
     assert!(!cache::action_dir("a", "b").unwrap().exists());

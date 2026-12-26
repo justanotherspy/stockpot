@@ -8,9 +8,8 @@ use shuck_core::model::{SecurityReport, SourceStatus};
 use shuck_gh::{
     cache,
     gh::{Client, is_not_found},
+    token,
 };
-
-use crate::token;
 
 const TTL: Duration = Duration::from_secs(3600);
 

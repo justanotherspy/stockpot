@@ -29,6 +29,9 @@ section_awscli() {
     echo "updating aws-cli: $current -> $latest"
     tmp="$(mktemp -d)" || return 1
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$tmp/awscliv2.zip" &&
+        curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig" -o "$tmp/awscliv2.sig" &&
+        # Its installer runs as root.
+        verify_signed "$(dirname "$(readlink -f "$0")")/awscli.asc" "$tmp/awscliv2.sig" "$tmp/awscliv2.zip" &&
         unzip -q "$tmp/awscliv2.zip" -d "$tmp" &&
         sudo "$tmp/aws/install" --update &&
         expect_version aws-cli "$(aws_version)" "$latest" || rc=$?

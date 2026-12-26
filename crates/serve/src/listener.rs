@@ -1,4 +1,5 @@
-//! The listening socket, with a deadline on every connection.
+//! The listening socket, with a deadline on every connection and a limit on
+//! how many are open.
 //!
 //! axum's server waits forever for a request to arrive, so a client that opens
 //! connections and says nothing (or a header byte now and then) would keep
@@ -8,6 +9,7 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -16,6 +18,7 @@ use axum::serve::Listener;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, Sleep, sleep},
 };
 
@@ -23,19 +26,28 @@ use tokio::{
 /// answer here takes well under a second, so past it the client is idle or
 /// slow on purpose.
 pub const PATIENCE: Duration = Duration::from_secs(60);
+/// The same for a connection that never had an answer. Longer than a body may
+/// take to arrive, so that a slow sender is still told.
+pub const FIRST_PATIENCE: Duration = Duration::from_secs(20);
+/// Connections open at once; the next ones wait for one to end. Below the
+/// usual limit of 1024 open files, which the queue needs too.
+pub const MAX_CONNECTIONS: usize = 512;
 
-/// A TCP listener whose connections end after `patience` without an answer.
+/// A TCP listener whose connections end when they go without an answer.
 #[derive(Debug)]
 pub struct Patient {
     listener: TcpListener,
+    first: Duration,
     patience: Duration,
+    free: Arc<Semaphore>,
 }
 
 impl Patient {
-    /// Accept from `listener`.
+    /// Accept at most `limit` connections at once from `listener`. Each has
+    /// the time `first` to get an answer, and `patience` after every answer.
     #[must_use]
-    pub const fn new(listener: TcpListener, patience: Duration) -> Self {
-        Self { listener, patience }
+    pub fn new(listener: TcpListener, first: Duration, patience: Duration, limit: usize) -> Self {
+        Self { listener, first, patience, free: Arc::new(Semaphore::new(limit)) }
     }
 }
 
@@ -44,8 +56,10 @@ impl Listener for Patient {
     type Addr = SocketAddr;
 
     async fn accept(&mut self) -> (Deadline<TcpStream>, SocketAddr) {
+        // Never an error: nothing closes the semaphore.
+        let slot = Arc::clone(&self.free).acquire_owned().await.ok();
         let (stream, peer) = Listener::accept(&mut self.listener).await;
-        (Deadline::new(stream, self.patience), peer)
+        (Deadline { _slot: slot, ..Deadline::new(stream, self.first, self.patience) }, peer)
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -60,11 +74,13 @@ pub struct Deadline<S> {
     stream: S,
     ends: Pin<Box<Sleep>>,
     patience: Duration,
+    /// Its place among [`MAX_CONNECTIONS`], given back when it is dropped.
+    _slot: Option<OwnedSemaphorePermit>,
 }
 
 impl<S> Deadline<S> {
-    fn new(stream: S, patience: Duration) -> Self {
-        Self { stream, ends: Box::pin(sleep(patience)), patience }
+    fn new(stream: S, first: Duration, patience: Duration) -> Self {
+        Self { stream, ends: Box::pin(sleep(first)), patience, _slot: None }
     }
 
     fn check(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
@@ -146,7 +162,7 @@ mod tests {
     /// The server's end of a connection, and the client's.
     fn connection() -> (Deadline<DuplexStream>, DuplexStream) {
         let (server, client) = duplex(64);
-        (Deadline::new(server, PATIENCE), client)
+        (Deadline::new(server, PATIENCE, PATIENCE), client)
     }
 
     // The clock of these two stands still but for the sleeps, so a slow machine
@@ -185,6 +201,29 @@ mod tests {
         assert_eq!(last.elapsed(), PATIENCE / 3);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_without_an_answer_yet_gets_less_time() {
+        let (server, _client) = duplex(64);
+        let mut server = Deadline::new(server, PATIENCE / 3, PATIENCE);
+        let start = Instant::now();
+        assert_eq!(server.read_u8().await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(start.elapsed(), PATIENCE / 3);
+    }
+
+    #[tokio::test]
+    async fn the_next_connection_waits_for_one_to_end() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut patient = Patient::new(listener, PATIENCE, PATIENCE, 1);
+        let _clients =
+            [TcpStream::connect(addr).await.unwrap(), TcpStream::connect(addr).await.unwrap()];
+        let first = patient.accept().await;
+        let full = tokio::time::timeout(Duration::from_millis(200), patient.accept()).await;
+        assert!(full.is_err(), "the second got in");
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(20), patient.accept()).await.unwrap();
+    }
+
     /// Whether the server closes the connection of a client that never
     /// finishes its request. The generous limit only bounds a failure.
     fn is_let_go(addr: SocketAddr) -> bool {
@@ -200,7 +239,7 @@ mod tests {
     async fn a_client_that_never_finishes_a_request_is_let_go() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let patient = Patient::new(listener, PATIENCE).tap_io(|_| {});
+        let patient = Patient::new(listener, PATIENCE, PATIENCE, 1).tap_io(|_| {});
         let app = Router::new().route("/", get(|| async { "hi" }));
         let server = tokio::spawn(async move {
             axum::serve(patient, app.into_make_service_with_connect_info::<SocketAddr>()).await

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# devup module: starship — official installer, run only when a release is out.
+# devup module: starship — release binary from GitHub, checksum-verified.
 set -u
 # shellcheck disable=SC1091
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
@@ -7,11 +7,9 @@ set -u
 starship_version() { starship --version 2>/dev/null | awk 'NR==1 {print $2}'; }
 
 section_starship() {
-    # starship's documented update method is re-running its installer; it
-    # always downloads, so probe the latest release first and skip when
-    # current. The installer targets /usr/local/bin and uses sudo itself.
+    # The same file that starship's installer fetches, put where it puts it.
     command -v starship >/dev/null || return 90
-    local current latest
+    local current latest tmp rc=0
     current="$(starship_version)"
     latest="$(github_latest_tag starship/starship)" || return 1
     if [ "$(ver_norm "$current")" = "$(ver_norm "$latest")" ]; then
@@ -19,10 +17,13 @@ section_starship() {
         return 0
     fi
     echo "updating starship: $current -> $latest"
-    # stdout silenced: the installer ends with a full per-shell setup guide
-    # that is pure noise on an update. Errors and the sudo prompt still show.
-    run_installer https://starship.rs/install.sh --yes >/dev/null &&
-        expect_version starship "$(starship_version)" "$latest"
+    tmp="$(mktemp -d)" || return 1
+    github_fetch starship/starship "$latest" starship-x86_64-unknown-linux-gnu.tar.gz "$tmp/starship.tar.gz" &&
+        tar -C "$tmp" -xzf "$tmp/starship.tar.gz" starship &&
+        sudo install -m 0755 "$tmp/starship" /usr/local/bin/starship &&
+        expect_version starship "$(starship_version)" "$latest" || rc=$?
+    rm -rf "$tmp"
+    return "$rc"
 }
 
 section_starship

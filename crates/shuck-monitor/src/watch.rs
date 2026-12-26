@@ -225,8 +225,11 @@ fn tree_watch_arg(args: &[String], now: Timestamp, scope: &str) -> Option<Watch>
     Some(tree_watch(&abs.to_string_lossy(), now, scope))
 }
 
-/// A watch on the tree at an absolute path, scoped to it and to the asker.
-fn tree_watch(path: &str, now: Timestamp, scope: &str) -> Watch {
+/// A watch on the tree that holds an absolute path, scoped to it and to the
+/// asker. Every folder of a checkout gives the same watch.
+fn tree_watch(asked: &str, now: Timestamp, scope: &str) -> Watch {
+    let root = work_tree_root(Path::new(asked));
+    let path = &*root.map_or_else(|| asked.into(), |root| root.to_string_lossy().into_owned());
     let mut watch = Watch {
         id: tree_watch_id(path),
         kind: WatchKind::Tree,
@@ -236,6 +239,7 @@ fn tree_watch(path: &str, now: Timestamp, scope: &str) -> Watch {
         ..Watch::default()
     };
     watch.add_scope(path);
+    watch.add_scope(asked);
     watch.add_scope(scope);
     watch
 }

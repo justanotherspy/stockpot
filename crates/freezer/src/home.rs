@@ -4,7 +4,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::Write as _,
-    os::unix::fs::{DirBuilderExt as _, PermissionsExt as _},
+    os::unix::{
+        ffi::OsStrExt as _,
+        fs::{DirBuilderExt as _, PermissionsExt as _},
+    },
     path::{Component, Path, PathBuf},
 };
 
@@ -116,9 +119,10 @@ pub(crate) fn write_private(file: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Prints a line. A reader that stopped reading must not stop a backup.
+/// Prints a line. A reader that stopped reading must not stop a backup, and
+/// the name of a file must not steer the terminal.
 pub(crate) fn say(text: impl std::fmt::Display) {
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let _ = writeln!(std::io::stdout(), "{}", devup::plain(&text.to_string()));
 }
 
 /// A size for people.
@@ -141,30 +145,34 @@ pub(crate) fn size(bytes: u64) -> String {
 }
 
 /// One path as a restic pattern that matches it and nothing else, for a
-/// pattern file: restic trims each line and expands `$NAME` in it.
-pub(crate) fn pattern(path: &Path) -> Result<String> {
-    let text = path.to_str().ok_or_else(|| {
-        eyre!("{} has a name that is not UTF-8, which cannot be matched", path.display())
-    })?;
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '*' | '?' | '[' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '$' => out.push_str("$$"),
-            // A line of its own, and trimmed at its end: match one character.
-            c if c == '\n' || c == '\r' => out.push('?'),
-            c if c.is_whitespace() => {
-                out.push('[');
-                out.push(c);
-                out.push(']');
-            }
-            c => out.push(c),
-        }
+/// pattern file: restic trims each line and expands `$NAME` in it. A byte that
+/// is not UTF-8 matches any one character, for want of a way to write it.
+pub(crate) fn pattern(path: &Path) -> String {
+    let mut out = String::with_capacity(path.as_os_str().len());
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        chunk.valid().chars().for_each(|c| spell(c, &mut out));
+        out.extend(chunk.invalid().iter().map(|_| '?'));
     }
-    Ok(out)
+    out
+}
+
+fn spell(c: char, out: &mut String) {
+    match c {
+        '*' | '?' | '[' | '\\' => {
+            out.push('\\');
+            out.push(c);
+        }
+        '$' => out.push_str("$$"),
+        // A line of its own, and trimmed at its end: match one character.
+        // The last one is how restic lists a byte that is not UTF-8.
+        '\n' | '\r' | char::REPLACEMENT_CHARACTER => out.push('?'),
+        c if c.is_whitespace() => {
+            out.push('[');
+            out.push(c);
+            out.push(']');
+        }
+        c => out.push(c),
+    }
 }
 
 /// Writes patterns to a temporary file that goes away by itself.
@@ -173,7 +181,18 @@ pub(crate) fn pattern_file<'a>(
 ) -> Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new()?;
     for path in paths {
-        writeln!(file, "{}", pattern(path)?)?;
+        writeln!(file, "{}", pattern(path))?;
+    }
+    file.flush()?;
+    Ok(file)
+}
+
+/// Writes paths to a temporary file, with a zero byte after each.
+pub(crate) fn path_file(paths: &[PathBuf]) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    for path in paths {
+        file.write_all(path.as_os_str().as_bytes())?;
+        file.write_all(&[0])?;
     }
     file.flush()?;
     Ok(file)
@@ -205,10 +224,11 @@ mod tests {
 
     #[test]
     fn a_pattern_matches_only_its_path() {
-        let of = |p: &str| pattern(Path::new(p)).unwrap();
+        let of = |p: &str| pattern(Path::new(p));
         assert_eq!(of("/h/a[1]*"), "/h/a\\[1]\\*");
         assert_eq!(of("/h/$HOME"), "/h/$$HOME");
         assert_eq!(of("/h/end "), "/h/end[ ]");
         assert_eq!(of("/h/two\nlines"), "/h/two?lines");
+        assert_eq!(pattern(Path::new(OsStr::from_bytes(b"/h/caf\xe9/a"))), "/h/caf?/a");
     }
 }

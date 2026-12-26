@@ -13,6 +13,8 @@ const EMBEDDED: &str = include_str!("../modules.json");
 /// Every file under `modules/`, by the path the manifest uses. `lib.sh` is
 /// sourced by the others.
 pub const SCRIPTS: &[(&str, &str)] = &[
+    ("modules/awscli.asc", include_str!("../modules/awscli.asc")),
+    ("modules/restic.asc", include_str!("../modules/restic.asc")),
     ("modules/awscli.sh", include_str!("../modules/awscli.sh")),
     ("modules/blesh.sh", include_str!("../modules/blesh.sh")),
     ("modules/cargobins.sh", include_str!("../modules/cargobins.sh")),
@@ -304,7 +306,10 @@ mod tests {
         }
         // And the other way round: nothing embedded is left over.
         for (path, _) in SCRIPTS {
-            assert!(*path == "modules/lib.sh" || scripts.contains(path), "{path} is unused");
+            assert!(
+                path.ends_with(".asc") || *path == "modules/lib.sh" || scripts.contains(path),
+                "{path} is unused"
+            );
         }
     }
 

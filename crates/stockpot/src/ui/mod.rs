@@ -16,7 +16,10 @@ use std::{
     io::{IsTerminal as _, Write as _},
     path::PathBuf,
     process::Command,
-    sync::{Arc, Once, atomic::AtomicBool},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -70,12 +73,19 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
     // not as "ignore", which the command would inherit.
     #[cfg(unix)]
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::new(AtomicBool::new(false)))?;
+    // Being told to end is a way to quit: the terminal is put back and the
+    // commands behind the screen end with it.
+    let told_to_end = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+        signal_hook::flag::register(signal, Arc::clone(&told_to_end))?;
+    }
 
     let mut terminal = enter()?;
     let done = (|| -> Result<()> {
         let mut stale = true;
         let mut drawn = Instant::now();
-        while !app.quit {
+        while !app.quit && !told_to_end.load(Ordering::Relaxed) {
             while let Ok(snapshot) = saw.try_recv() {
                 app.looking = false;
                 app.saw(snapshot);
@@ -83,14 +93,20 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
             }
             while let Ok(fact) = told.try_recv() {
                 match fact {
-                    Fact::Space(space) => {
+                    // From before something changed.
+                    Fact::Space(number, _) if number != app.measure => {}
+                    Fact::Space(_, space) => {
                         app.space = Some(space);
                         app.sizing = false;
                         app.entered = Instant::now();
                     }
-                    Fact::Plan(plan) => app.plan = plan,
+                    Fact::Plan(plan) => app.plan = Some(plan),
                     Fact::Steps(steps) => app.steps = Some(steps),
-                    Fact::Line(config) => app.line = Some(config),
+                    Fact::Line(config) => {
+                        app.line = Some(config);
+                        // Drawn with the old one, or with none.
+                        app.gallery = None;
+                    }
                 }
                 stale = true;
             }
@@ -130,9 +146,9 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
                 app.look = true;
                 app.looking = true;
                 ask.send(Ask::All)?;
-                if app.space.take().is_some() {
-                    app.sizing = false;
-                }
+                app.space = None;
+                app.sizing = false;
+                app.measure += 1;
             }
             if std::mem::take(&mut app.look_changed) {
                 facts::keep_look(theme::now().name, app.motion);
@@ -145,7 +161,7 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
             }
             if app.wants_space() {
                 app.sizing = true;
-                ask.send(Ask::Space)?;
+                ask.send(Ask::Space(app.measure))?;
             }
         }
         Ok(())

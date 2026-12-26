@@ -210,6 +210,48 @@ fn a_run_counts_even_without_a_job_to_show() {
 }
 
 #[test]
+fn a_run_that_a_newer_one_replaced_does_not_count() {
+    let m = serve(|line, _, _| {
+        if line.contains("/actions/runs?head_sha=abc") {
+            json(
+                r#"{"workflow_runs":[
+                {"id":5,"workflow_id":1,"event":"push","run_number":7,"status":"completed","conclusion":"failure"},
+                {"id":6,"workflow_id":1,"event":"push","run_number":8,"status":"completed","conclusion":"success"},
+                {"id":7,"workflow_id":1,"event":"push","run_number":9,"status":"completed","conclusion":"skipped"},
+                {"id":8,"workflow_id":2,"event":"push","run_number":1,"status":"completed","conclusion":"success"}]}"#,
+            )
+        } else if line.contains("/runs/5/") {
+            json(r#"{"jobs":[{"id":1,"name":"t","status":"completed","conclusion":"failure"}]}"#)
+        } else if line.contains("/runs/7/") {
+            json(r#"{"jobs":[{"id":3,"name":"t","status":"completed","conclusion":"skipped"}]}"#)
+        } else {
+            json(r#"{"jobs":[{"id":2,"name":"t","status":"completed","conclusion":"success"}]}"#)
+        }
+    });
+    let jobs = Client::with_base("t", &m.base).list_jobs("o", "r", "abc").unwrap();
+    assert_eq!((jobs.failed.len(), jobs.passed), (0, 2));
+}
+
+#[test]
+fn a_single_run_is_judged_like_those_of_a_commit() {
+    let run = |state: &'static str| {
+        serve(
+            move |line, _, _| {
+                if line.contains("/jobs") { json(r#"{"jobs":[]}"#) } else { json(state) }
+            },
+        )
+    };
+    let jobs =
+        |state| Client::with_base("t", &run(state).base).run_report("o", "r", 5, 0, 0).unwrap().1;
+    let broken =
+        jobs(r#"{"id":5,"name":"CI","status":"completed","conclusion":"startup_failure"}"#);
+    assert_eq!(broken.broken.len(), 1);
+    assert_eq!(jobs(r#"{"id":5,"name":"CI","status":"in_progress"}"#).running.len(), 1);
+    let waits = jobs(r#"{"id":5,"name":"CI","status":"completed","conclusion":"action_required"}"#);
+    assert_eq!(waits.unverified, ["CI (waits for approval)"]);
+}
+
+#[test]
 fn a_job_log_sent_straight_back_is_the_log() {
     let m = serve(|_, _, _| status(200, "2026-01-01T00:00:00Z hello\n"));
     let log = Client::with_base("t", &m.base).job_log("o", "r", 7).unwrap();
@@ -224,17 +266,20 @@ fn other_checks_leave_actions_out_and_include_old_statuses() {
                 r#"{"check_runs":[
                 {"name":"ci","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}},
                 {"name":"cov","status":"completed","conclusion":"failure","details_url":"u","app":{"slug":"codecov"}},
+                {"name":"slow","status":"queued","conclusion":null,"app":{"slug":"x"}},
                 {"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#,
             )
         } else {
             json(
-                r#"{"statuses":[{"context":"old","state":"error","target_url":"t"},{"context":"good","state":"success"}]}"#,
+                r#"{"statuses":[{"context":"old","state":"error","target_url":"t"},{"context":"late","state":"pending"},{"context":"good","state":"success"}]}"#,
             )
         }
     });
     let got = Client::with_base("t", &m.base).other_checks("o", "r", "abc").unwrap();
-    let names: Vec<_> = got.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect();
+    let names: Vec<_> =
+        got.failed.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect();
     assert_eq!(names, [("cov", "failure"), ("old", "error")]);
+    assert_eq!((got.pending, got.passed), (vec!["slow".to_owned(), "late".to_owned()], 2));
 }
 
 #[test]

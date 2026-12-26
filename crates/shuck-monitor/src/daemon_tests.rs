@@ -278,6 +278,13 @@ fn the_last_standing_is_readable_without_the_daemon() {
     fs::create_dir_all(dir.join("src")).unwrap();
     assert!(last_known_in(rig.state.path(), &dir.join("src")).is_some());
 
+    // Not so for a commit made here since.
+    assert!(!last_known_in(rig.state.path(), &dir).unwrap().moved_on);
+    write(&dir.join(".git/refs/heads/topic"), "def\n");
+    assert!(last_known_in(rig.state.path(), &dir).unwrap().moved_on);
+    write(&dir.join(".git/refs/heads/topic"), "abc\n");
+    assert!(!last_known_in(rig.state.path(), &dir).unwrap().moved_on);
+
     // Another branch is another pull request.
     write(&dir.join(".git/HEAD"), "ref: refs/heads/other\n");
     assert_eq!(last_known_in(rig.state.path(), &dir), None);
@@ -494,4 +501,52 @@ fn a_failed_lookup_does_not_forget_what_was_reported() {
     assert!(rig.daemon.lock().targets.contains_key("o/r#7"));
     rig.daemon.retarget(now() + SignedDuration::from_secs(400));
     assert!(rig.daemon.lock().targets.is_empty());
+}
+
+#[test]
+fn a_poke_looks_for_the_pull_request_of_a_tree_without_one() {
+    let rig = rig();
+    let watch = rig.follow(&rig.tree("a", "topic"));
+    rig.daemon.retarget(now());
+    rig.fake.set(|c| c.open_pr = Some(7));
+    let poke = Request { op: Op::Poke, ..Request::default() };
+    assert!(rig.daemon.handle(&poke).message.starts_with("1 target "));
+    rig.daemon.retarget(now());
+    assert_eq!(rig.daemon.lock().watches.get(&watch.id).unwrap().target(), "o/r#7");
+}
+
+#[test]
+fn every_folder_of_a_checkout_is_one_watch() {
+    let rig = rig();
+    let dir = rig.tree("a", "topic");
+    write(&dir.join("src/deep/x"), "");
+    let (root, deep) = (rig.follow(&dir), rig.follow(&dir.join("src/deep")));
+    assert_eq!((&deep.id, &deep.path), (&root.id, &root.path));
+    assert_eq!(rig.daemon.lock().watches.iter().count(), 1);
+}
+
+#[test]
+fn a_deleted_worktree_does_not_become_the_checkout_around_it() {
+    let rig = rig();
+    let _ = rig.tree("a", "main");
+    let nested = rig.tree("a/.claude/worktrees/w", "w");
+    let watch = rig.follow(&nested);
+    fs::remove_dir_all(&nested).unwrap();
+    rig.daemon.retarget(now());
+    let state = rig.daemon.lock();
+    let watch = state.watches.get(&watch.id).unwrap();
+    assert_eq!(watch.branch, "");
+    assert!(watch.note.ends_with("is gone"), "{}", watch.note);
+}
+
+#[test]
+fn a_rate_limit_note_is_one_event_whatever_its_request_id() {
+    let rig = rig();
+    let _ = rig.follow(&rig.tree("a", "topic"));
+    for (round, id) in ["AB:1", "CD:2"].into_iter().enumerate() {
+        rig.fake.set(|c| c.open_pr_err = Some(format!("API rate limit, request ID {id}")));
+        rig.daemon.retarget(now() + SignedDuration::from_secs(61 * round as i64));
+    }
+    assert_eq!(rig.fake.calls("find_open_pr"), 2);
+    assert_eq!(rig.read(Request { all: true, ..Request::default() }).len(), 1);
 }

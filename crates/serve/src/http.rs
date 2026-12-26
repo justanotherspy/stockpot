@@ -18,6 +18,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 pub fn agent_for(url: &str) -> Agent {
     let config = Agent::config_builder()
         .http_status_as_error(false)
+        // Followed, a 301 turns a POST into a GET and the message is lost.
+        .max_redirects(0)
         .timeout_global(Some(TIMEOUT))
         .user_agent(concat!("stockpot/", env!("CARGO_PKG_VERSION")))
         .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build());

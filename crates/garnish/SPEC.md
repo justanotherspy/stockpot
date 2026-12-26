@@ -1228,8 +1228,8 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
 - **Lock** = file `pid epoch_ms`, created by `hard_link` from a pre-written
   temp file, re-stamped by `rename`, never truncated in place. Live when
   younger than 2 s (hand-over), else while its pid exists (Linux, `/proc`)
-  and it is under 60 s old (30 s where pids cannot be checked, which a
-  compile-time assertion keeps above a `sync` worker's 20 s fetch plus 2 s
+  and it is under 330 s old (30 s where pids cannot be checked, which a
+  compile-time assertion keeps above a `sync` worker's fetch plus its 2 s
   count); the age limit bounds a lock whatever its pid. A stale lock is
   reclaimed by atomic rename and read back: if it is not the lock judged
   dead it was another's fresh lock and is linked back, so one process wins
@@ -1286,15 +1286,16 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   leaves `branch`'s entry without `head`, which any render accepts.
 - **Git in the worker.** Ahead/behind, dirty and fetch run only there,
   through `git::run_program` (pipes drained on threads, 1 MiB stdout and
-  64 KiB stderr kept, the rest discarded; kill on timeout: 2 s local, 20 s
-  `fetch`). `git` is the first executable on an *absolute* `PATH` entry,
+  64 KiB stderr kept, the rest discarded; kill on timeout: 2 s local, 300 s
+  `fetch`, 20 s off Linux). `git` is the first executable on an *absolute* `PATH` entry,
   looked up once. Every call clears `core.fsmonitor`, sets
   `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`
   (no lazy fetch running the repository's `uploadpack`; honoured since the
   May 2024 security releases), and removes `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_INDEX_FILE` and the other redirecting variables. Every call but
   `fetch` sets `GIT_ALLOW_PROTOCOL` empty (older gits ignore
-  `GIT_NO_LAZY_FETCH`); `fetch` keeps the user's.
+  `GIT_NO_LAZY_FETCH`); `fetch` keeps the user's, else allows `file`,
+  `https`, `http` and `ssh`.
 - **Dirty never reads a worktree file** (`git status` would hash files
   through the repository's own `clean`/`process` filter): `git diff-index
   --cached --quiet HEAD` (anything in the index before the first commit)
@@ -1312,8 +1313,11 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   after `--` (a name starting with `-` is refused), and sets
   `SSH_ASKPASS_REQUIRE=force` with `SSH_ASKPASS` a failing program
   (`false`, found as `git` is), since the worker keeps Claude Code's
-  controlling terminal (OpenSSH 8.4+). `core.sshCommand`, `core.gitProxy`,
-  `ext::` URLs, hooks and credential helpers are a backlog decision (PLAN).
+  controlling terminal (OpenSSH 8.4+). The ssh command and
+  the credential helpers come from the user's own git settings, never the
+  repository's; hooks, `core.askPass` and `core.alternateRefsCommand` are
+  off, and `core.gitProxy` and `ext::` URLs are no allowed transport. The
+  partial packs of a fetch that was cut off are removed (Linux).
   A failed fetch records `fetch_error` and `fetch_attempt` without hiding
   local counts and is not retried within `fetch_interval`; a good one
   records `fetch_ok_at`. All three carry over between attempts, so the

@@ -30,17 +30,17 @@ pub struct Checkout {
 /// Reports the repository and branch the working tree at `dir` is on.
 pub fn read_checkout(dir: &Path) -> Result<Checkout> {
     let (git_dir, common_dir) = resolve_git_dir(dir)?;
-    let (branch, head) = read_head(&git_dir)?;
+    let (branch, head) = read_head(&git_dir, &common_dir)?;
     // A linked worktree has its own HEAD but shares the main checkout's config.
     let url = origin_url(&common_dir.join("config"))?;
     let (owner, repo) = shuck_gh::target::parse_remote(&url)?;
     Ok(Checkout { owner, repo, branch, head })
 }
 
-/// Only the branch checked out at `dir`: one or two small reads.
-pub fn read_branch(dir: &Path) -> Result<String> {
-    let (git_dir, _) = resolve_git_dir(dir)?;
-    head_ref(&git_dir).map(|r| r.map(|r| short_branch(&r)).unwrap_or_default())
+/// The branch and the commit checked out at `dir`, each "" when not known.
+pub fn read_position(dir: &Path) -> Result<(String, String)> {
+    let (git_dir, common_dir) = resolve_git_dir(dir)?;
+    read_head(&git_dir, &common_dir)
 }
 
 /// The working tree `dir` belongs to: the nearest enclosing directory holding a
@@ -56,6 +56,10 @@ pub fn work_tree_root(dir: &Path) -> Option<PathBuf> {
 pub fn resolve_git_dir(dir: &Path) -> Result<(PathBuf, PathBuf)> {
     let abs =
         std::path::absolute(dir).wrap_err_with(|| format!("resolve \"{}\"", dir.display()))?;
+    // A worktree that was deleted is not the checkout around it.
+    if !abs.is_dir() {
+        bail!("{} is gone", abs.display());
+    }
     for cur in abs.ancestors() {
         let candidate = cur.join(".git");
         let Ok(info) = fs::metadata(&candidate) else { continue };
@@ -104,24 +108,21 @@ fn clean(path: &Path) -> PathBuf {
     out
 }
 
-/// The ref a symbolic HEAD names, or `None` with a detached one.
-fn head_ref(git_dir: &Path) -> Result<Option<String>> {
-    let raw = fs::read_to_string(git_dir.join("HEAD")).wrap_err("read HEAD")?;
-    Ok(raw.trim().strip_prefix("ref:").map(|r| r.trim().to_owned()))
-}
-
 fn short_branch(reference: &str) -> String {
     reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned()
 }
 
 /// The short branch name for a symbolic HEAD, or the commit for a detached one.
-fn read_head(git_dir: &Path) -> Result<(String, String)> {
+fn read_head(git_dir: &Path, common_dir: &Path) -> Result<(String, String)> {
     let raw = fs::read_to_string(git_dir.join("HEAD")).wrap_err("read HEAD")?;
     let line = raw.trim();
     let Some(reference) = line.strip_prefix("ref:").map(str::trim) else {
         return Ok((String::new(), line.to_owned()));
     };
-    Ok((short_branch(reference), read_ref(git_dir, reference).unwrap_or_default()))
+    let head = read_ref(git_dir, reference)
+        .or_else(|| read_ref(common_dir, reference))
+        .or_else(|| packed_ref(common_dir, reference));
+    Ok((short_branch(reference), head.unwrap_or_default()))
 }
 
 /// A loose ref's commit, refusing any ref that would escape the git directory.
@@ -134,6 +135,14 @@ fn read_ref(git_dir: &Path, reference: &str) -> Option<String> {
         return None;
     }
     fs::read_to_string(git_dir.join(path)).ok().map(|s| s.trim().to_owned())
+}
+
+/// A ref's commit from the file git packs them into.
+fn packed_ref(common_dir: &Path, reference: &str) -> Option<String> {
+    let all = fs::read_to_string(common_dir.join("packed-refs")).ok()?;
+    all.lines()
+        .filter_map(|line| line.split_once(' '))
+        .find_map(|(sha, name)| (name == reference).then(|| sha.to_owned()))
 }
 
 /// The origin remote's first URL. Only `[remote "origin"]` matters here, so a
@@ -199,7 +208,7 @@ mod tests {
         let c = read_checkout(&tmp.path().join("a/b")).unwrap();
         assert_eq!((c.owner.as_str(), c.repo.as_str()), ("justanotherspy", "shuck"));
         assert_eq!((c.branch.as_str(), c.head.as_str()), ("feature/x", "abc123"));
-        assert_eq!(read_branch(tmp.path()).unwrap(), "feature/x");
+        assert_eq!(read_position(tmp.path()).unwrap().0, "feature/x");
         assert_eq!(work_tree_root(&tmp.path().join("a/b")).unwrap(), tmp.path());
     }
 
@@ -216,6 +225,11 @@ mod tests {
         let c = read_checkout(&wt).unwrap();
         assert_eq!((c.repo.as_str(), c.branch.as_str()), ("r", "topic"));
         assert_eq!(work_tree_root(&wt).unwrap(), wt);
+        // Its branch's commit is in the shared directory, packed or not.
+        write(&main.join(".git/packed-refs"), "# pack-refs\nabc refs/heads/topic\n");
+        assert_eq!(read_position(&wt).unwrap(), ("topic".into(), "abc".into()));
+        write(&main.join(".git/refs/heads/topic"), "def\n");
+        assert_eq!(read_checkout(&wt).unwrap().head, "def");
     }
 
     #[test]

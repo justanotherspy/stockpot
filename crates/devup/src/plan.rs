@@ -145,7 +145,7 @@ mod tests {
     fn the_embedded_guards() {
         let opaque: Vec<&str> = SCRIPTS
             .iter()
-            .filter(|(_, text)| guard(text).is_none())
+            .filter(|(path, text)| path.ends_with(".sh") && guard(text).is_none())
             .map(|(path, _)| *path)
             .collect();
         assert_eq!(

@@ -48,10 +48,14 @@ pub struct Queue {
     queue: PathBuf,
     dead: PathBuf,
     posted: PathBuf,
+    /// Locked while an entry moves between `queue` and `dead`.
+    lock: PathBuf,
     /// Ids posted by this process, in case a marker cannot be written.
     seen: Mutex<HashSet<String>>,
     /// Ids whose next try could not be recorded, and when it is due.
     held: Mutex<HashMap<String, u64>>,
+    /// Ids whose file could not be read, so that each is logged once.
+    unreadable: Mutex<HashSet<String>>,
 }
 
 impl Queue {
@@ -62,8 +66,10 @@ impl Queue {
             queue: data_dir.join("queue"),
             dead: data_dir.join("dead"),
             posted: data_dir.join("posted"),
+            lock: data_dir.join("queue.lock"),
             seen: Mutex::default(),
             held: Mutex::default(),
+            unreadable: Mutex::default(),
         }
     }
 
@@ -102,6 +108,41 @@ impl Queue {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
     }
 
+    /// Wait for the lock, which goes with the returned file. A move is a write
+    /// and a removal: between the two, `stockpot drop retry` and the server
+    /// could each remove the copy the other one keeps.
+    fn locked(&self) -> io::Result<fs::File> {
+        let mut options = fs::File::options();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&self.lock)?;
+        match file.lock() {
+            Err(e) if e.kind() != io::ErrorKind::Unsupported => Err(e),
+            _ => Ok(file),
+        }
+    }
+
+    /// What is in the file of the waiting entry `id`. One that cannot be read
+    /// stays where it is, and the log says so.
+    fn read_waiting(&self, id: &str) -> Option<Vec<u8>> {
+        match fs::read(file(&self.queue, id)) {
+            Ok(bytes) => Some(bytes),
+            // Posted or removed since the listing.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                let mut known = self.unreadable.lock().unwrap_or_else(PoisonError::into_inner);
+                if known.insert(id.to_owned()) {
+                    crate::server::log(&format!("drop {id} waits but cannot be read: {e}"));
+                }
+                None
+            }
+        }
+    }
+
     /// Every waiting entry, oldest first. A file that is not an entry moves
     /// to `dead/`, where a person can look at it.
     #[must_use]
@@ -109,12 +150,11 @@ impl Queue {
         let mut entries: Vec<Entry> = names(&self.queue)
             .into_iter()
             .filter_map(|id| {
-                let path = file(&self.queue, &id);
-                let bytes = fs::read(&path).ok()?;
+                let bytes = self.read_waiting(&id)?;
                 match serde_json::from_slice::<Entry>(&bytes) {
                     Ok(entry) if entry.payload.id == id => Some(entry),
                     _ => {
-                        let _ = fs::rename(&path, file(&self.dead, &id));
+                        let _ = fs::rename(file(&self.queue, &id), file(&self.dead, &id));
                         None
                     }
                 }
@@ -162,6 +202,7 @@ impl Queue {
     /// # Errors
     /// When it could not be written there; it stays queued then.
     pub fn bury(&self, entry: &Entry) -> io::Result<()> {
+        let _held = self.locked()?;
         store(&self.dead, entry)?;
         fs::remove_file(file(&self.queue, &entry.payload.id))?;
         self.release(&entry.payload.id);
@@ -174,6 +215,11 @@ impl Queue {
     pub fn revive(&self) -> (usize, usize) {
         let (mut moved, mut failed) = (0_usize, 0_usize);
         for id in names(&self.dead) {
+            // For each one, so that the server never waits long.
+            let Ok(_held) = self.locked() else {
+                failed += 1;
+                continue;
+            };
             let entry = fs::read(file(&self.dead, &id))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
@@ -295,5 +341,41 @@ mod tests {
         assert_eq!(queue.counts(), (0, 1));
         assert_eq!(queue.revive(), (0, 1));
         assert_eq!(queue.counts(), (0, 1));
+    }
+
+    #[test]
+    fn one_that_cannot_be_read_stays_and_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = Queue::open(dir.path()).unwrap();
+        // A directory cannot be read as a file, whoever runs the tests.
+        fs::create_dir(dir.path().join("queue/x.json")).unwrap();
+        queue.put(&entry("a")).unwrap();
+        assert_eq!(queue.waiting(), [entry("a")]);
+        assert_eq!(queue.waiting(), [entry("a")]);
+        assert_eq!(queue.counts(), (2, 0));
+        assert!(queue.unreadable.lock().unwrap().contains("x"));
+    }
+
+    #[test]
+    fn a_move_waits_for_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        // As two processes: the server, and `stockpot drop retry`.
+        let (server, by_hand) = (Queue::open(dir.path()).unwrap(), Queue::at(dir.path()));
+        server.put(&entry("a")).unwrap();
+        std::thread::scope(|scope| {
+            let held = by_hand.locked().unwrap();
+            let bury = scope.spawn(|| server.bury(&entry("a")));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(server.counts(), (1, 0));
+            drop(held);
+            bury.join().unwrap().unwrap();
+
+            let held = server.locked().unwrap();
+            let revive = scope.spawn(|| by_hand.revive());
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(server.counts(), (0, 1));
+            drop(held);
+            assert_eq!(revive.join().unwrap(), (1, 0));
+        });
     }
 }

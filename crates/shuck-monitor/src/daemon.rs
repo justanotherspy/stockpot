@@ -583,14 +583,22 @@ impl Daemon {
     }
 }
 
+/// Whether two messages say the same. GitHub signs a rate limit refusal with a
+/// new request id every time.
+pub(crate) fn same_error(a: &str, b: &str) -> bool {
+    let gist = |text: &str| text.split("request ID").next().unwrap_or_default().to_owned();
+    gist(a) == gist(b)
+}
+
 /// Records why a watch is not resolving, with an event only when the reason
 /// changes. The event names the working tree, not the repository: every worktree
 /// of a repository shares that, and would be handed the others' notes.
 fn set_note(w: &mut Watch, kind: Kind, note: &str, now: Timestamp) -> Option<Event> {
-    if w.note == note {
+    let known = same_error(&w.note, note);
+    note.clone_into(&mut w.note);
+    if known {
         return None;
     }
-    note.clone_into(&mut w.note);
     let subject = if w.path.is_empty() { w.target() } else { w.path.clone() };
     let title = format!("{}: {note}", w.path);
     Some(Event { watch: w.id.clone(), ..Event::new(now, kind, &subject, title) })

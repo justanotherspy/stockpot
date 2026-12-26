@@ -262,6 +262,19 @@ impl Daemon {
             st.poked = true;
             poked = poked.saturating_add(1);
         }
+        // A tree without a pull request has no target yet: it is looked up again.
+        let trees: Vec<String> = watches
+            .iter()
+            .filter(|w| w.kind == WatchKind::Tree && w.number == 0)
+            .filter(|w| req.id.is_empty() || w.id == req.id)
+            .map(|w| w.id.clone())
+            .collect();
+        for id in &trees {
+            if let Some(watch) = watches.get_mut(id) {
+                watch.resolved = None;
+                poked = poked.saturating_add(1);
+            }
+        }
         watches.touch_all();
         let message = format!("{} queued for an immediate check", count(poked, "target"));
         Response { message, ..Response::done() }

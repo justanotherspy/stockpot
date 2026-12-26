@@ -3,9 +3,9 @@
 
 use color_eyre::Result;
 use jiff::Timestamp;
-use shuck_core::model::{OtherCheck, Pr};
+use shuck_core::model::Pr;
 use shuck_gh::gh::{Client, file_not_found, is_no_open_pr};
-pub use shuck_gh::gh::{Jobs, PrReview as Review, PrReviewComment as ReviewComment};
+pub use shuck_gh::gh::{Jobs, Others, PrReview as Review, PrReviewComment as ReviewComment};
 
 /// What a poll round asks of GitHub.
 pub trait GitHub: Send + Sync {
@@ -21,8 +21,8 @@ pub trait GitHub: Send + Sync {
     ) -> Result<Option<u64>>;
     /// The failed, cancelled and running Actions jobs on a commit.
     fn list_jobs(&self, owner: &str, repo: &str, sha: &str) -> Result<Jobs>;
-    /// The non-Actions checks that completed red.
-    fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Vec<OtherCheck>>;
+    /// The checks that are not Actions jobs.
+    fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Others>;
     /// One job's raw log.
     fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String>;
     /// A cheap value that changes when anything about the reviews does.
@@ -83,7 +83,7 @@ impl GitHub for Client {
     fn list_jobs(&self, owner: &str, repo: &str, sha: &str) -> Result<Jobs> {
         Self::list_jobs(self, owner, repo, sha)
     }
-    fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Vec<OtherCheck>> {
+    fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Others> {
         Self::other_checks(self, owner, repo, sha)
     }
     fn job_log(&self, owner: &str, repo: &str, job_id: u64) -> Result<String> {

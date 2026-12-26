@@ -6,7 +6,6 @@
 mod flags;
 mod inspect;
 mod security;
-mod token;
 mod usage;
 
 use std::{
@@ -23,7 +22,9 @@ use serde::Serialize;
 use shuck_core::{
     action, golang, jsonout,
     model::{Report, SecurityReport},
-    pins, render,
+    pins,
+    plain::plain,
+    render,
 };
 use shuck_gh::{
     cache,
@@ -31,6 +32,7 @@ use shuck_gh::{
     reviews::{REST_NOTE, resolution_unknown},
     tags::{self, TagResolver},
     target::{self, Target},
+    token,
 };
 
 /// What `upgrade` and `version --check` say: there is no shuck to upgrade.
@@ -213,13 +215,21 @@ fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<()> {
     }
 }
 
+/// [`print`] for text with words from GitHub in it: nothing in those may steer
+/// the terminal. JSON escapes them by itself.
+fn print_plain(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<()> {
+    let mut text = Vec::new();
+    write(&mut text)?;
+    print(|w| w.write_all(plain(&String::from_utf8_lossy(&text)).as_bytes()))
+}
+
 /// Prints an inspection and answers the exit code.
 fn emit(report: &Report, p: &Parsed) -> Result<i32> {
     if p.on("json") {
         note_unknown(report);
         print(|w| jsonout::encode(w, report))?;
     } else {
-        print(|w| w.write_all(report_text(report).as_bytes()))?;
+        print_plain(|w| w.write_all(report_text(report).as_bytes()))?;
     }
     Ok(exit_for(report, p.on("exit-code")))
 }
@@ -312,7 +322,11 @@ fn run_pins(args: &[String]) -> Result<i32> {
         _ => bail!("too many arguments (expected: shuck pins [dir])"),
     };
     let report = audit_pins(Path::new(root), &p.text("token"), p.on("refresh"), p.on("offline"))?;
-    print(|w| if p.on("json") { pins::encode_json(w, &report) } else { pins::render(w, &report) })?;
+    if p.on("json") {
+        print(|w| pins::encode_json(w, &report))?;
+    } else {
+        print_plain(|w| pins::render(w, &report))?;
+    }
     Ok(i32::from(p.on("exit-code") && report.has_issues()))
 }
 
@@ -392,13 +406,11 @@ fn run_security(args: &[String]) -> Result<i32> {
             "shuck: no GitHub token found (set GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`); security data and private repos usually require one."
         );
     }
-    print(|w| {
-        if p.on("json") {
-            shuck_core::security::encode_json(w, &report)
-        } else {
-            shuck_core::security::render(w, &report)
-        }
-    })?;
+    if p.on("json") {
+        print(|w| shuck_core::security::encode_json(w, &report))?;
+    } else {
+        print_plain(|w| shuck_core::security::render(w, &report))?;
+    }
     Ok(i32::from(p.on("exit-code") && security::has_open_alerts(&report)))
 }
 
@@ -448,7 +460,7 @@ fn emit_all(report: &Report, alerts: &Result<SecurityReport>, p: &Parsed) -> Res
         };
         print(|w| golang::encode_json(w, &doc))?;
     } else {
-        print(|w| {
+        print_plain(|w| {
             w.write_all(report_text(report).as_bytes())?;
             writeln!(w)?;
             match alerts {
@@ -459,6 +471,9 @@ fn emit_all(report: &Report, alerts: &Result<SecurityReport>, p: &Parsed) -> Res
     }
     Ok(exit_for(report, p.on("exit-code")))
 }
+
+/// How long `--watch` waits for the first check to show up.
+const NO_CHECKS: Duration = Duration::from_secs(60);
 
 /// Polls until nothing is running or the time is up, and answers the last
 /// report.
@@ -475,10 +490,12 @@ fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
     let start = Instant::now();
     loop {
         let report = inspect::inspect(tgt, o)?;
-        if report.is_terminal() {
+        // Right after a push there are no checks yet.
+        let too_early = report.has_no_checks() && !o.reviews_only && start.elapsed() < NO_CHECKS;
+        if report.is_terminal() && !too_early {
             return Ok(report);
         }
-        let running = report.running_jobs.len();
+        let running = report.running_jobs.len().saturating_add(report.pending.len());
         let mut wait = interval;
         if !limit.is_zero() {
             let left = limit.saturating_sub(start.elapsed());

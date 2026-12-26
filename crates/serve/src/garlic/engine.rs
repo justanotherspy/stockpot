@@ -7,7 +7,11 @@
 
 use std::collections::HashSet;
 
-use jiff::{ToSpan, civil::DateTime};
+use jiff::{
+    ToSpan,
+    civil::{Date, DateTime, Time},
+    tz::TimeZone,
+};
 
 use super::model::{HISTORY_MAX, HistoryEntry, Interval, Kind, OpenCursor, State, TimeConfig};
 
@@ -163,6 +167,12 @@ pub trait Clock: Send + Sync {
     fn now_unix(&self) -> f64;
     /// Current local wall-clock time, honoring the process timezone.
     fn local_now(&self) -> DateTime;
+
+    /// The Unix time of the local time `at`, as if no clock change lay between
+    /// it and now.
+    fn unix_at(&self, at: DateTime) -> f64 {
+        self.now_unix() - self.local_now().duration_since(at).as_secs_f64()
+    }
 }
 
 /// Production clock backed by the system time and local timezone.
@@ -179,41 +189,88 @@ impl Clock for SystemClock {
     fn local_now(&self) -> DateTime {
         jiff::Zoned::now().datetime()
     }
+    fn unix_at(&self, at: DateTime) -> f64 {
+        at.to_zoned(TimeZone::system()).map_or(0.0, |at| at.timestamp().as_duration().as_secs_f64())
+    }
 }
 
 /// Today's tracking date as `YYYY-MM-DD`, shifted so the day rolls over at
 /// `reset_hour` rather than midnight (mirrors `state.py::_current_date`).
 pub fn current_date(reset_hour: u32, clock: &dyn Clock) -> String {
+    today(reset_hour, clock).to_string()
+}
+
+fn today(reset_hour: u32, clock: &dyn Clock) -> Date {
     let mut now = clock.local_now();
     if u32::try_from(now.hour()).unwrap_or(0) < reset_hour {
         now = now.saturating_sub(1.day());
     }
-    now.date().to_string()
+    now.date()
+}
+
+/// When the current tracking day began, in Unix seconds.
+fn day_start(reset_hour: u32, clock: &dyn Clock) -> f64 {
+    let midnight = today(reset_hour, clock).to_datetime(Time::midnight());
+    clock.unix_at(midnight.saturating_add(i64::from(reset_hour.min(24)).hours()))
+}
+
+/// Whether `cursor` is still inside the limit for its kind at `now`. Past it,
+/// the client most likely crashed or the user stepped away.
+fn is_live(cursor: &OpenCursor, config: &TimeConfig, now: f64) -> bool {
+    let limit = match cursor.kind {
+        Kind::Agent => config.max_generation_minutes,
+        Kind::User => config.max_prompt_gap_minutes,
+    };
+    now - cursor.start <= limit * 60.0
 }
 
 /// Apply the daily rollover: if the stored date is not today, archive the
 /// previous day into `history` (when it had recorded time) and reset the daily
 /// fields. Returns `true` if the date changed (so callers can persist).
 ///
-/// Mirrors the reset branch of `state.py::load_state`.
-pub fn apply_rollover(state: &mut State, reset_hour: u32, clock: &dyn Clock) -> bool {
-    let today = current_date(reset_hour, clock);
-    if state.date == today {
+/// A date one day ahead of today is kept: clients may differ in `reset_hour`,
+/// and the one with the later hour must not throw the day away.
+///
+/// A turn or gap that runs across the start of the day is split there. One
+/// past its limit is dropped, as nothing says when it ended.
+pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
+    let today = today(config.reset_hour, clock);
+    let stored = state.date.parse::<Date>().ok();
+    if stored.is_some_and(|day| day == today || today.tomorrow().is_ok_and(|next| day == next)) {
         return false;
     }
-
-    let old_date = std::mem::take(&mut state.date);
-    let old_minutes = state.accumulated_minutes;
-    let mut history = std::mem::take(&mut state.history);
-    if !old_date.is_empty() && old_minutes > 0.0 {
-        history.push(HistoryEntry { date: old_date, minutes: old_minutes });
-        if history.len() > HISTORY_MAX {
-            let excess = history.len() - HISTORY_MAX;
-            history.drain(0..excess);
-        }
+    let (now, start) = (clock.now_unix(), day_start(config.reset_hour, clock));
+    let mut open = std::mem::take(&mut state.open);
+    open.retain(|c| c.start <= now && is_live(c, config, now));
+    for cursor in open.iter_mut().filter(|c| c.start < start) {
+        seed_baseline(state, cursor.start);
+        push_interval(
+            &mut state.intervals,
+            Interval {
+                session_id: cursor.session_id.clone(),
+                kind: cursor.kind,
+                start: cursor.start,
+                end: start,
+            },
+        );
+        cursor.start = start;
     }
+    recompute_total(state);
 
-    *state = State { date: today, history, ..State::default() };
+    let mut history = std::mem::take(&mut state.history);
+    if !state.date.is_empty() && state.accumulated_minutes > 0.0 {
+        // A date can end twice, after the clock went back by more than a day.
+        match history.iter_mut().find(|entry| entry.date == state.date) {
+            Some(entry) => entry.minutes += state.accumulated_minutes,
+            None => history.push(HistoryEntry {
+                date: std::mem::take(&mut state.date),
+                minutes: state.accumulated_minutes,
+            }),
+        }
+        let excess = history.len().saturating_sub(HISTORY_MAX);
+        history.drain(..excess);
+    }
+    *state = State { date: today.to_string(), history, open, ..State::default() };
     true
 }
 
@@ -325,6 +382,9 @@ pub fn set_ignored(state: &mut State, value: Option<bool>) -> bool {
 /// replaced; intervals from other sessions (i.e. other machines) are kept. The
 /// daily total is then recomputed as the union across everything stored.
 ///
+/// A client in another time zone can still be in yesterday. What it sends from
+/// before this server's day began is left out: it is not today's.
+///
 /// When `check_nudges` is set (a prompt event in synchronous mode) the highest
 /// newly-crossed threshold and the bedtime window are evaluated against the
 /// merged total; a plain sync leaves nudge bookkeeping untouched.
@@ -337,9 +397,14 @@ pub fn merge_intervals(
 ) -> (Option<i64>, bool) {
     if !incoming.is_empty() {
         let sessions: HashSet<&str> = incoming.iter().map(|i| i.session_id.as_str()).collect();
+        let had_some = !state.intervals.is_empty();
         state.intervals.retain(|i| !sessions.contains(i.session_id.as_str()));
+        let start = day_start(config.reset_hour, clock);
         for iv in incoming {
-            push_interval(&mut state.intervals, iv);
+            push_interval(&mut state.intervals, Interval { start: iv.start.max(start), ..iv });
+        }
+        if had_some && state.intervals.is_empty() {
+            state.accumulated_minutes = 0.0;
         }
     }
     recompute_total(state);
@@ -551,7 +616,7 @@ mod tests {
             ignored: true,
             ..State::default()
         };
-        let changed = apply_rollover(&mut state, 2, &clock);
+        let changed = apply_rollover(&mut state, &config(), &clock);
         assert!(changed);
         assert_eq!(state.date, "2026-03-16");
         assert_eq!(state.accumulated_minutes, 0.0);
@@ -566,7 +631,7 @@ mod tests {
     fn rollover_skips_archive_for_empty_day() {
         let clock = FixedClock::new(1_710_567_900.0);
         let mut state = State::default(); // date == ""
-        let changed = apply_rollover(&mut state, 2, &clock);
+        let changed = apply_rollover(&mut state, &config(), &clock);
         assert!(changed);
         assert_eq!(state.date, "2026-03-16");
         assert!(state.history.is_empty());
@@ -577,7 +642,7 @@ mod tests {
         let clock = FixedClock::new(1_710_567_900.0);
         let mut state =
             State { date: "2026-03-16".to_string(), accumulated_minutes: 30.0, ..State::default() };
-        let changed = apply_rollover(&mut state, 2, &clock);
+        let changed = apply_rollover(&mut state, &config(), &clock);
         assert!(!changed);
         assert_eq!(state.accumulated_minutes, 30.0);
     }
@@ -604,7 +669,7 @@ mod tests {
             history,
             ..State::default()
         };
-        apply_rollover(&mut state, 2, &clock);
+        apply_rollover(&mut state, &config(), &clock);
         assert_eq!(state.history.len(), HISTORY_MAX);
         assert!(state.history.iter().all(|e| e.date != "1999-01-01"));
     }
@@ -664,5 +729,98 @@ mod tests {
         let clock = FixedClock::new(1.0);
         clock.set_unix(2.0);
         assert_eq!(clock.now_unix(), 2.0);
+    }
+
+    /// 02:20 local time, 20 minutes into 2026-03-16.
+    fn just_after_the_reset() -> FixedClock {
+        let clock = FixedClock::new(1_710_567_900.0);
+        clock.set_local(jiff::civil::date(2026, 3, 16).at(2, 20, 0, 0));
+        clock
+    }
+
+    fn interval(session: &str, start: f64, end: f64) -> Interval {
+        Interval { session_id: session.to_string(), kind: Kind::Agent, start, end }
+    }
+
+    #[test]
+    fn a_turn_across_the_reset_is_split_between_the_days() {
+        let clock = just_after_the_reset();
+        let now = clock.now_unix();
+        let open = |kind, start| OpenCursor { session_id: "a".to_string(), kind, start };
+        let mut state = State {
+            date: "2026-03-15".to_string(),
+            accumulated_minutes: 100.0,
+            open: vec![open(Kind::Agent, now - 3000.0)],
+            ..State::default()
+        };
+        assert!(apply_rollover(&mut state, &config(), &clock));
+        assert_eq!(state.history[0].minutes, 130.0);
+        assert_eq!(state.open, vec![open(Kind::Agent, now - 1200.0)]);
+
+        // Past its limit it says nothing about either day.
+        let mut state = State {
+            date: "2026-03-15".to_string(),
+            open: vec![open(Kind::User, now - 3000.0)],
+            ..State::default()
+        };
+        assert!(apply_rollover(&mut state, &config(), &clock));
+        assert!(state.open.is_empty() && state.history.is_empty());
+    }
+
+    #[test]
+    fn a_client_with_a_later_reset_hour_does_not_end_the_day() {
+        let clock = just_after_the_reset();
+        let mut state =
+            State { date: "2026-03-16".to_string(), accumulated_minutes: 30.0, ..State::default() };
+        let later = TimeConfig { reset_hour: 4, ..config() };
+        assert!(!apply_rollover(&mut state, &later, &clock));
+        assert_eq!(state.accumulated_minutes, 30.0);
+    }
+
+    #[test]
+    fn a_date_is_in_the_history_once() {
+        let clock = FixedClock::new(1_710_567_900.0);
+        let mut state = State {
+            date: "2026-03-15".to_string(),
+            accumulated_minutes: 30.0,
+            history: vec![HistoryEntry { date: "2026-03-15".to_string(), minutes: 12.0 }],
+            ..State::default()
+        };
+        apply_rollover(&mut state, &config(), &clock);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].minutes, 42.0);
+    }
+
+    #[test]
+    fn a_merge_leaves_out_what_is_from_another_day() {
+        let clock = just_after_the_reset();
+        let now = clock.now_unix();
+        let start = now - 1200.0;
+        let mut state = State { date: "2026-03-16".to_string(), ..State::default() };
+        let mut merge = |intervals| {
+            merge_intervals(&mut state, &config(), intervals, false, &clock);
+            state.accumulated_minutes
+        };
+        let yesterday = || interval("a", start - 7200.0, start - 3600.0);
+        assert_eq!(merge(vec![yesterday()]), 0.0);
+        assert_eq!(merge(vec![yesterday(), interval("a", start - 600.0, now)]), 20.0);
+        // Nothing of the session is left, so neither is its time.
+        assert_eq!(merge(vec![yesterday()]), 0.0);
+    }
+
+    #[test]
+    fn the_system_clock_agrees_with_itself() {
+        let (now, local) = (SystemClock.now_unix(), SystemClock.local_now());
+        assert!((SystemClock.unix_at(local) - now).abs() < 5.0);
+        let start = day_start(2, &SystemClock);
+        assert!(start <= SystemClock.now_unix() && now - start < 26.0 * 3600.0);
+    }
+
+    #[test]
+    fn an_hour_no_clock_has_is_not_a_panic() {
+        let clock = FixedClock::new(1_710_567_900.0);
+        for reset_hour in [23, 24, 25, u32::MAX] {
+            assert!(day_start(reset_hour, &clock) <= clock.now_unix(), "{reset_hour}");
+        }
     }
 }

@@ -5,6 +5,7 @@
 //! relocate it, and tests point it at a temp directory so they never touch the
 //! real `~/.garlic/`.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Locations of garlic's config, state, and version-cache files.
@@ -14,13 +15,11 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Resolve paths from the environment: `$GARLIC_DIR` if set, else
-    /// `$HOME/.garlic`.
+    /// Resolve paths from the environment: `$GARLIC_DIR` if it is an absolute
+    /// path, else `$HOME/.garlic`.
     pub fn resolve() -> Paths {
-        let dir = match std::env::var_os("GARLIC_DIR") {
-            Some(d) => PathBuf::from(d),
-            None => home_dir().join(".garlic"),
-        };
+        let dir =
+            absolute(std::env::var_os("GARLIC_DIR")).unwrap_or_else(|| home_dir().join(".garlic"));
         Paths { dir }
     }
 
@@ -41,6 +40,12 @@ impl Paths {
         self.dir.join("state.toml")
     }
 
+    /// Held while the state is read, changed and written. A file of its own,
+    /// because `state.toml` is replaced by every write.
+    pub fn state_lock(&self) -> PathBuf {
+        self.dir.join("state.lock")
+    }
+
     pub fn version_cache(&self) -> PathBuf {
         self.dir.join("version_cache.toml")
     }
@@ -55,10 +60,8 @@ pub struct ClaudePaths {
 impl ClaudePaths {
     /// Resolve `~/.claude` (honoring `$CLAUDE_HOME` for tests).
     pub fn resolve() -> ClaudePaths {
-        let dir = match std::env::var_os("CLAUDE_HOME") {
-            Some(d) => PathBuf::from(d),
-            None => home_dir().join(".claude"),
-        };
+        let dir =
+            absolute(std::env::var_os("CLAUDE_HOME")).unwrap_or_else(|| home_dir().join(".claude"));
         ClaudePaths { dir }
     }
 
@@ -80,6 +83,27 @@ impl ClaudePaths {
     }
 }
 
+/// `value` as a directory, unless it is empty or relative: that would mean
+/// whatever folder garlic happens to run in, such as a checkout.
+fn absolute(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|dir| dir.is_absolute())
+}
+
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_or_relative_directory_is_ignored() {
+        assert_eq!(absolute(None), None);
+        for relative in ["", ".", "state", "../x"] {
+            assert_eq!(absolute(Some(relative.into())), None, "{relative:?}");
+        }
+        let dir = std::env::temp_dir();
+        assert_eq!(absolute(Some(dir.clone().into())), Some(dir));
+    }
 }

@@ -5,12 +5,14 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
 use devup::PlanState;
 use garlic::{commands::status_json, config::read_config, paths::Paths, state::load_state};
 use serde::Serialize;
+use shuck_core::plain::one_line;
 
 /// One look at everything.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -198,33 +200,33 @@ fn ci_of(report: &shuck_core::model::Report) -> Ci {
         .failed_jobs
         .iter()
         .map(|job| FailedJob {
-            name: job.name.clone(),
-            steps: job.failed_steps.iter().map(|s| s.name.clone()).collect(),
+            name: one_line(&job.name),
+            steps: job.failed_steps.iter().map(|s| one_line(&s.name)).collect(),
             error: job.failed_steps.first().and_then(|s| telling_line(&s.excerpt)),
         })
         .chain(
             report
                 .other_checks
                 .iter()
-                .map(|c| FailedJob { name: c.name.clone(), ..FailedJob::default() }),
+                .map(|c| FailedJob { name: one_line(&c.name), ..FailedJob::default() }),
         )
         .collect();
-    let verdict = if !failed.is_empty() {
-        "failing"
-    } else if report.running_jobs.is_empty() {
-        "passing"
-    } else {
-        "running"
-    };
+    let mut notes = Vec::new();
+    if !report.cancelled_jobs.is_empty() {
+        notes.push(format!("{} cancelled", report.cancelled_jobs.len()));
+    }
+    notes.extend(report.unverified.iter().map(|run| one_line(run)));
+    if report.has_no_checks() {
+        notes.push("no check has run on this commit".to_owned());
+    }
     Ci {
-        verdict: verdict.to_owned(),
+        verdict: report.verdict().to_owned(),
         target: Some(format!("{}/{}#{}", pr.owner, pr.repo, pr.number)),
-        title: Some(pr.title.clone()),
+        title: Some(one_line(&pr.title)),
         url: Some(format!("https://github.com/{}/{}/pull/{}", pr.owner, pr.repo, pr.number)),
         failed,
-        running: report.running_jobs.len(),
-        note: (!report.cancelled_jobs.is_empty())
-            .then(|| format!("{} cancelled", report.cancelled_jobs.len())),
+        running: report.running_jobs.len().saturating_add(report.pending.len()),
+        note: (!notes.is_empty()).then(|| notes.join(", ")),
         source: Some("github"),
     }
 }
@@ -238,7 +240,22 @@ fn telling_line(excerpt: &str) -> Option<String> {
         ["error", "fail", "panic", "fatal"].iter().any(|w| l.contains(w))
     };
     let found = lines.clone().find(loud).or_else(|| lines.next_back())?;
-    Some(found.trim_start_matches("##[error]").trim().chars().take(200).collect())
+    let found = one_line(found.trim_start_matches("##[error]").trim());
+    Some(found.chars().take(200).collect())
+}
+
+/// Older than this, the monitor is not running: it looks more often than this
+/// also when GitHub has asked it to slow down.
+const LAST_LOOK: jiff::SignedDuration = jiff::SignedDuration::from_mins(20);
+
+/// Why what the monitor saw no longer says how things are, if so.
+fn outdated(s: &shuck_monitor::Standing, now: jiff::Timestamp) -> Option<String> {
+    if s.moved_on {
+        return Some("there are commits here that the monitor has not seen checked".to_owned());
+    }
+    let age = s.checked_at.map(|at| now.duration_since(at));
+    age.is_none_or(|age| age > LAST_LOOK)
+        .then(|| "the monitor has stopped looking (stockpot shuck monitor watch)".to_owned())
 }
 
 /// What the background monitor saw on its last look: no network.
@@ -250,15 +267,25 @@ pub fn ci_last_known(dir: &Path) -> Ci {
             ..Ci::default()
         };
     };
+    let target = Some(format!("{}/{}#{}", s.owner, s.repo, s.number));
+    if let note @ Some(_) = outdated(&s, jiff::Timestamp::now()) {
+        return Ci {
+            verdict: "unknown".to_owned(),
+            target,
+            title: Some(one_line(&s.title)),
+            note,
+            ..Ci::default()
+        };
+    }
     Ci {
         verdict: s.verdict,
         url: Some(format!("https://github.com/{}/{}/pull/{}", s.owner, s.repo, s.number)),
-        target: Some(format!("{}/{}#{}", s.owner, s.repo, s.number)),
-        title: Some(s.title),
+        target,
+        title: Some(one_line(&s.title)),
         failed: s
             .failed
             .into_iter()
-            .map(|name| FailedJob { name, ..FailedJob::default() })
+            .map(|name| FailedJob { name: one_line(&name), ..FailedJob::default() })
             .collect(),
         running: s.running,
         note: None,
@@ -331,24 +358,42 @@ fn unseen(json: &str) -> Option<usize> {
     Some(threads.iter().filter(|t| t.get("seen") == Some(&serde_json::Value::Bool(false))).count())
 }
 
+/// How long the output of a command that has ended may still take to arrive.
+const LEFTOVER: Duration = Duration::from_millis(300);
+
 /// Run a command for at most `limit`, returning its exit code and stdout.
 /// It is killed when the time is up.
 pub fn output_within(command: &mut Command, limit: Duration) -> std::io::Result<(i32, String)> {
     let mut child =
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        if let Some(mut pipe) = pipe {
+    let (tell, told) = mpsc::channel();
+    if let Some(mut pipe) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut part = vec![0; 1 << 16];
             // What arrived before an error is still the answer to judge.
-            let _ = pipe.read_to_end(&mut out);
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    });
+            while let Ok(n @ 1..) = pipe.read(&mut part) {
+                if tell.send(part.get(..n).unwrap_or_default().to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+    } else {
+        drop(tell);
+    }
     let start = Instant::now();
+    let mut out = Vec::new();
     loop {
+        while let Ok(part) = told.try_recv() {
+            out.extend(part);
+        }
         if let Some(status) = child.try_wait()? {
-            return Ok((status.code().unwrap_or(-1), reader.join().unwrap_or_default()));
+            // It may have left a child behind that holds the output open. What
+            // the command itself wrote is there by now.
+            while let Ok(part) = told.recv_timeout(LEFTOVER.min(limit)) {
+                out.extend(part);
+            }
+            let out = String::from_utf8_lossy(&out).into_owned();
+            return Ok((status.code().unwrap_or(-1), out));
         }
         if start.elapsed() > limit {
             child.kill()?;
@@ -393,6 +438,36 @@ mod tests {
         let nested = r#"{"data":{"postings":[{"seen":false}]}}"#;
         assert_eq!(unseen(nested), Some(1));
         assert_eq!(unseen("nope"), None);
+    }
+
+    #[test]
+    fn a_child_left_behind_is_not_waited_for() {
+        let start = Instant::now();
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 5 & echo answer"]);
+        let (code, out) = output_within(&mut command, Duration::from_secs(8)).unwrap();
+        assert_eq!((code, out.as_str()), (0, "answer\n"));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn an_old_verdict_is_no_verdict() {
+        let now: jiff::Timestamp = "2026-12-26T12:00:00Z".parse().unwrap();
+        let seen = |minutes: i64, moved_on| shuck_monitor::Standing {
+            checked_at: Some(now - jiff::SignedDuration::from_mins(minutes)),
+            moved_on,
+            ..Default::default()
+        };
+        assert_eq!(outdated(&seen(5, false), now), None);
+        assert!(outdated(&seen(60, false), now).unwrap().contains("stopped"));
+        assert!(outdated(&seen(5, true), now).unwrap().contains("commits"));
+        assert!(outdated(&shuck_monitor::Standing::default(), now).is_some());
+    }
+
+    #[test]
+    fn a_job_name_cannot_steer_the_terminal() {
+        assert_eq!(one_line("a\u{1b}[2J\nb"), "a[2J b");
+        assert_eq!(telling_line("error: \u{1b}]0;x\u{7}").as_deref(), Some("error: ]0;x"));
     }
 
     #[test]

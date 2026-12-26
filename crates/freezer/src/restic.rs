@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::{
     ask,
-    home::{Home, is_program, on_path, say, size},
+    home::{Home, is_program, on_path, path_file, say, size},
 };
 
 /// The first restic whose restore can leave existing files alone.
@@ -87,6 +87,11 @@ impl Snapshot {
 
     pub fn groups(&self) -> Vec<&str> {
         self.tags.iter().filter_map(|tag| tag.strip_prefix(GROUP)).collect()
+    }
+
+    /// Whether it says it was made after `now`: a clock was wrong.
+    pub fn is_ahead(&self, now: jiff::Timestamp) -> bool {
+        self.time.parse::<jiff::Timestamp>().is_ok_and(|made| made > now)
     }
 
     /// The time, to the minute.
@@ -177,7 +182,11 @@ impl Restic {
 
     /// Makes the repository.
     pub fn init(&self) -> Result<()> {
-        self.output(self.command(&["init", "--json"])).map(drop)
+        self.output(self.command(&["init", "--json"])).map(drop).inspect_err(|_| {
+            // Half a repository would be in the way of the next try. It is only
+            // made in an empty folder, so there is nothing else in it.
+            let _ = std::fs::remove_dir_all(&self.repo);
+        })
     }
 
     /// Whether the passphrase opens the repository.
@@ -216,7 +225,9 @@ impl Restic {
         for group in groups {
             command.arg("--tag").arg(format!("{GROUP}{group}"));
         }
-        command.arg("--exclude-file").arg(excludes).arg("--").args(targets);
+        // Not as arguments, which every user of the computer can see.
+        let targets = path_file(targets)?;
+        command.arg("--exclude-file").arg(excludes).arg("--files-from-raw").arg(targets.path());
 
         let mut child = self.start(command)?;
         let errors = child.stderr.take();

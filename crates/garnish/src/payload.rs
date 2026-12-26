@@ -470,6 +470,39 @@ pub struct Worktree {
     pub original_branch: Option<String>,
 }
 
+/// `json` with every `\\uD800`–`\\uDFFF` escape that is not one of a pair
+/// replaced; `None` when there is none.
+fn without_half_characters(json: &str) -> Option<String> {
+    let unit = |text: &str| {
+        text.strip_prefix("\\u")
+            .and_then(|t| t.get(..4))
+            .and_then(|h| u16::from_str_radix(h, 16).ok())
+    };
+    let mut out = String::with_capacity(json.len());
+    let mut mended = false;
+    let mut rest = json;
+    while let Some((before, from)) = rest.find('\\').and_then(|at| rest.split_at_checked(at)) {
+        out.push_str(before);
+        let low = from.get(6..).and_then(unit).is_some_and(|u| (0xdc00..0xe000).contains(&u));
+        let len = match unit(from) {
+            Some(0xd800..0xdc00) if low => 12,
+            Some(0xd800..0xe000) => {
+                mended = true;
+                out.push('\u{fffd}');
+                rest = from.get(6..)?;
+                continue;
+            }
+            // The escaped character goes along: it may be another backslash.
+            _ => from.chars().take(2).map(char::len_utf8).sum(),
+        };
+        let (escape, after) = from.split_at_checked(len)?;
+        out.push_str(escape);
+        rest = after;
+    }
+    out.push_str(rest);
+    mended.then_some(out)
+}
+
 impl Payload {
     /// Parse the JSON payload. Unknown fields are ignored, every field is
     /// optional, and a known field of the wrong type is `None` (SPEC § 5).
@@ -483,7 +516,11 @@ impl Payload {
         if !json.trim_start_matches([' ', '\t', '\n', '\r']).starts_with('{') {
             return Err(serde::de::Error::custom("the payload is not a JSON object"));
         }
-        serde_json::from_str(json)
+        // Text cut in the middle of an emoji leaves half of one, which serde
+        // refuses: that costs the character, not the line.
+        serde_json::from_str(json).or_else(|e| {
+            without_half_characters(json).map_or(Err(e), |mended| serde_json::from_str(&mended))
+        })
     }
 
     /// True when the harness reports subscription rate limits.
@@ -527,6 +564,18 @@ impl Payload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_an_emoji_costs_one_character() {
+        let cwd = |json: &str| Payload::parse(json).map(|p| p.cwd.unwrap()).map_err(|_| ());
+        assert_eq!(cwd(r#"{"cwd":"a\ud83d"}"#), Ok("a\u{fffd}".into()));
+        assert_eq!(
+            cwd(r#"{"cwd":"\ude00 \ud83d\ude00 \ud83dx"}"#),
+            Ok("\u{fffd} 😀 \u{fffd}x".into())
+        );
+        assert_eq!(cwd(r#"{"cwd":"\\ud83d \ud83d"}"#), Ok("\\ud83d \u{fffd}".into()));
+        assert!(cwd(r#"{"cwd":"\ud83d"#).is_err());
+    }
 
     #[test]
     fn empty_object_parses_to_defaults() {

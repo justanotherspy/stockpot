@@ -1,7 +1,7 @@
 //! What can be backed up, in groups a person can choose between, and what is
 //! never worth keeping.
 
-use std::{fs, path::Path};
+use std::{ffi::OsStr, fs::File, io::Read as _, path::Path};
 
 /// One thing to choose.
 #[derive(Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ const REFILLED: &[&str] = &[
     ".config/Claude/vm_bundles",
     ".local/lib",
     ".local/share/Trash",
-    ".local/share/containers",
+    ".local/share/containers/cache",
     ".local/share/flatpak",
     ".local/share/pnpm",
     ".local/share/uv",
@@ -167,6 +167,20 @@ const BUILT: &[&str] = &[
     ".svelte-kit",
     ".tox",
     ".turbo",
+];
+
+/// What a virtualenv is made of, and nothing of yours.
+const VENV: &[&str] = &[
+    "bin",
+    "etc",
+    "include",
+    "lib",
+    "lib64",
+    "share",
+    "pyvenv.cfg",
+    ".gitignore",
+    ".lock",
+    "CACHEDIR.TAG",
 ];
 
 /// Cache folders of desktop programs. Only looked for in hidden folders: a
@@ -206,7 +220,20 @@ pub(crate) fn skipped(rel: &Path, dir: &Path) -> Option<&'static str> {
     if name == "target" && (beside("Cargo.toml") || beside("pom.xml")) {
         return Some("build output");
     }
-    if dir.join("pyvenv.cfg").is_file() {
+    // Images can be pulled again. What a container wrote to a volume cannot.
+    if rel.parent() == Some(Path::new(".local/share/containers/storage")) && name != "volumes" {
+        return Some("caches and downloads");
+    }
+    // With a virtualenv at its root, a project is more than a virtualenv.
+    let of_venv = |up: &Path| up.join("pyvenv.cfg").is_file();
+    if name == "site-packages" && dir.ancestors().nth(3).is_some_and(of_venv) {
+        return Some("build output");
+    }
+    // Whatever a checkout says about itself, it holds work.
+    if dir.join(".git").symlink_metadata().is_ok() {
+        return None;
+    }
+    if of_venv(dir) && only_venv(dir) {
         return Some("build output");
     }
     if tagged(dir) || (hidden(rel) && CACHES.contains(&name.to_lowercase().as_str())) {
@@ -217,12 +244,44 @@ pub(crate) fn skipped(rel: &Path, dir: &Path) -> Option<&'static str> {
 
 /// Whether the folder says it is a cache (<https://bford.info/cachedir/>).
 fn tagged(dir: &Path) -> bool {
-    fs::read(dir.join("CACHEDIR.TAG"))
-        .is_ok_and(|text| text.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
+    const SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+    let tag = dir.join("CACHEDIR.TAG");
+    // A checkout can hold a link to a device, which never ends.
+    if !tag.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let mut start = Vec::new();
+    File::open(tag)
+        .and_then(|file| file.take(SIGNATURE.len() as u64).read_to_end(&mut start))
+        .is_ok_and(|_| start == SIGNATURE)
+}
+
+/// Whether nothing but a virtualenv is in the folder.
+fn only_venv(dir: &Path) -> bool {
+    dir.read_dir().is_ok_and(|mut entries| {
+        entries.all(|entry| {
+            entry.is_ok_and(|entry| VENV.iter().any(|name| entry.file_name() == OsStr::new(name)))
+        })
+    })
+}
+
+/// The usual groups that this home directory has something of and a backup of
+/// `groups` leaves out.
+pub(crate) fn left_out(home: &Path, groups: &[String]) -> Vec<&'static str> {
+    let here = |group: &Group| group.roots.iter().any(|root| home.join(root).exists());
+    GROUPS
+        .iter()
+        .filter(|group| group.usual && group.name != "packages")
+        .filter(|group| !groups.iter().any(|name| name == group.name))
+        .filter(|group| group.name == CONFIG || here(group))
+        .map(|group| group.name)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -249,6 +308,50 @@ mod tests {
         assert_eq!(skipped(Path::new("repos/a/target"), &mine), None);
         assert_eq!(skipped(Path::new("repos/b/target"), &built), Some("build output"));
         assert_eq!(skipped(Path::new("repos/b/.git/refs/heads/target"), &built), None);
+    }
+
+    #[test]
+    fn a_project_with_a_virtualenv_at_its_root_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make = |files: &[&str]| {
+            for file in files {
+                let file = tmp.path().join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "").unwrap();
+            }
+        };
+        make(&["app/pyvenv.cfg", "app/main.py", "app/lib/python3.14/site-packages/x.py"]);
+        make(&["app/.venv/pyvenv.cfg", "app/.venv/bin/python", "app/.venv/.gitignore"]);
+        make(&["git/pyvenv.cfg", "git/.git/HEAD"]);
+        let of = |rel: &str| skipped(&Path::new("repos").join(rel), &tmp.path().join(rel));
+        assert_eq!(of("app"), None);
+        assert_eq!(of("app/lib"), None);
+        assert_eq!(of("app/lib/python3.14/site-packages"), Some("build output"));
+        assert_eq!(of("app/.venv"), Some("build output"));
+        assert_eq!(of("git"), None);
+    }
+
+    #[test]
+    fn a_tag_counts_only_as_a_file_and_not_in_a_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n# more";
+        for name in ["cache", "checkout/.git", "device"] {
+            fs::create_dir_all(tmp.path().join(name)).unwrap();
+        }
+        fs::write(tmp.path().join("cache/CACHEDIR.TAG"), tag).unwrap();
+        fs::write(tmp.path().join("checkout/CACHEDIR.TAG"), tag).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", tmp.path().join("device/CACHEDIR.TAG")).unwrap();
+        let of = |rel: &str| skipped(&Path::new("repos").join(rel), &tmp.path().join(rel));
+        assert_eq!(of("cache"), Some("caches and downloads"));
+        assert_eq!(of("checkout"), None);
+        assert_eq!(of("device"), None);
+    }
+
+    #[test]
+    fn container_volumes_are_kept_and_images_are_not() {
+        let of = |rel: &str| skipped(Path::new(rel), &Path::new("/nonexistent").join(rel));
+        assert_eq!(of(".local/share/containers/storage/volumes"), None);
+        assert!(of(".local/share/containers/storage/overlay").is_some());
     }
 
     #[test]

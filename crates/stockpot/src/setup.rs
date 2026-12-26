@@ -40,7 +40,7 @@ pub fn run(settings: Option<PathBuf>, remove: bool, dry_run: bool) -> Result<()>
     let mut after = before.clone();
     let mut notes = Vec::new();
     if remove {
-        unwire(&mut after)?;
+        unwire(&mut after, &mut notes)?;
         let bak = path.with_extension("json.stockpot.bak");
         if after != before && bak.exists() {
             notes.push(format!(
@@ -226,6 +226,41 @@ fn is_our_hook(command: &str) -> bool {
     (is_stockpot(name) || name == "garlic") && rest.split_whitespace().next() == Some("hook")
 }
 
+/// The first command of a line, and the ones after it: what follows a `;`, a
+/// `&&` or a line's end. `None` when the two cannot be taken apart, as with a
+/// pipe. A `>&` is part of a command.
+fn split_first(line: &str) -> Option<(&str, &str)> {
+    let mut quote = None;
+    let mut before = ' ';
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, next)| *next);
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, ';' | '\n') => return line.split_at_checked(at).map(|(a, b)| (a, after(b, 1))),
+            (None, '&') if next == Some('&') => {
+                return line.split_at_checked(at).map(|(a, b)| (a, after(b, 2)));
+            }
+            (None, '&') if before == '>' || next == Some('>') => {}
+            (None, '&' | '|') => return None,
+            _ => {}
+        }
+        before = c;
+    }
+    Some((line, ""))
+}
+
+fn after(text: &str, bytes: usize) -> &str {
+    text.get(bytes..).unwrap_or_default().trim()
+}
+
+/// Whether a plugin that is on brings the hooks that keep the time.
+pub fn hooks_from_plugin(settings: &Value) -> bool {
+    plugin_on(settings, "stockpot") || plugin_on(settings, "garlic")
+}
+
 fn object<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Map<String, Value>> {
     value
         .as_object_mut()
@@ -251,7 +286,7 @@ fn wire(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> Result<
     let own_plugin = plugin_on(settings, "stockpot");
 
     status_line(settings, program, notes)?;
-    for env in drop_hooks(settings, is_our_hook)? {
+    for env in drop_hooks(settings, is_our_hook, notes)? {
         notes.push(format!(
             "a hook ran with {env}; put that under `env` in the settings to keep it"
         ));
@@ -333,7 +368,13 @@ fn status_line(settings: &mut Value, program: &str, notes: &mut Vec<String>) -> 
 
 /// Take the hook commands `ours` picks out, and the groups and events left
 /// empty by that. Returns the environment words the commands had in front.
-fn drop_hooks(settings: &mut Value, ours: fn(&str) -> bool) -> Result<BTreeSet<String>> {
+///
+/// What else such a command did stays, and is noted.
+fn drop_hooks(
+    settings: &mut Value,
+    ours: fn(&str) -> bool,
+    notes: &mut Vec<String>,
+) -> Result<BTreeSet<String>> {
     let mut envs = BTreeSet::new();
     let Some(hooks) = settings.get_mut("hooks") else { return Ok(envs) };
     let hooks = hooks
@@ -348,13 +389,28 @@ fn drop_hooks(settings: &mut Value, ours: fn(&str) -> bool) -> Result<BTreeSet<S
                 return true;
             };
             let had = list.len();
-            list.retain(|h| {
+            list.retain_mut(|h| {
                 let Some(command) = h.get("command").and_then(Value::as_str) else { return true };
                 if !ours(command) {
                     return true;
                 }
-                envs.insert(split_env(command).0);
-                false
+                let Some((first, rest)) = split_first(command) else {
+                    notes.push(format!(
+                        "the hook `{command}` does more than call stockpot, so it was kept: take \
+                         it apart yourself, or it counts twice"
+                    ));
+                    return true;
+                };
+                envs.insert(split_env(first).0);
+                if rest.is_empty() {
+                    return false;
+                }
+                notes.push(format!("of the hook `{command}`, `{rest}` was kept"));
+                let rest = json!(rest);
+                if let Some(command) = h.get_mut("command") {
+                    *command = rest;
+                }
+                true
             });
             had == list.len() || !list.is_empty()
         });
@@ -374,8 +430,8 @@ fn drop_hooks(settings: &mut Value, ours: fn(&str) -> bool) -> Result<BTreeSet<S
     Ok(envs)
 }
 
-fn unwire(settings: &mut Value) -> Result<()> {
-    drop_hooks(settings, |c| runs_us(c) && is_our_hook(c))?;
+fn unwire(settings: &mut Value, notes: &mut Vec<String>) -> Result<()> {
+    drop_hooks(settings, |c| runs_us(c) && is_our_hook(c), notes)?;
     let ours = settings.pointer("/statusLine/command").and_then(Value::as_str).is_some_and(runs_us);
     if ours && let Some(settings) = settings.as_object_mut() {
         settings.shift_remove("statusLine");
@@ -394,12 +450,16 @@ fn replace(path: &Path, text: &str, untouched: bool) -> Result<()> {
         std::fs::copy(path, &backup).wrap_err("keeping a backup")?;
     }
     let temp = path.with_extension(format!("json.stockpot.{}", std::process::id()));
-    std::fs::write(&temp, text)?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        std::fs::set_permissions(&temp, meta.permissions())?;
-    }
-    std::fs::rename(&temp, path).wrap_err_with(|| format!("replacing {}", path.display()))?;
-    Ok(())
+    let put = || -> std::io::Result<()> {
+        std::fs::write(&temp, text)?;
+        if let Ok(meta) = std::fs::metadata(path) {
+            std::fs::set_permissions(&temp, meta.permissions())?;
+        }
+        std::fs::rename(&temp, path)
+    };
+    put()
+        .inspect_err(|_| drop(std::fs::remove_file(&temp)))
+        .wrap_err_with(|| format!("replacing {}", path.display()))
 }
 
 /// What the settings run today, for `doctor`: the status line command and
@@ -441,6 +501,31 @@ mod tests {
     }
 
     #[test]
+    fn your_own_part_of_a_hook_stays() {
+        for (command, left) in [
+            ("stockpot hook stop; notify-send done", Some("notify-send done")),
+            ("garlic hook stop 2>&1 && ~/bin/log.sh 'a;b' | cat", Some("~/bin/log.sh 'a;b' | cat")),
+            ("garlic hook stop\necho hi", Some("echo hi")),
+            ("garlic hook stop | tee log", Some("garlic hook stop | tee log")),
+            ("garlic hook stop & x", Some("garlic hook stop & x")),
+            ("garlic hook stop >/dev/null 2>&1", None),
+            ("'/a;b/garlic' hook stop &>/dev/null", None),
+        ] {
+            let group = json!([{"hooks": [{"type": "command", "command": command}]}]);
+            let (s, notes) = wired(json!({"hooks": {"Stop": group}}));
+            let all: Vec<_> = s["hooks"]["Stop"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|g| g["hooks"][0]["command"].as_str().unwrap())
+                .collect();
+            let want: Vec<_> = left.into_iter().chain(["stockpot hook stop"]).collect();
+            assert_eq!(all, want, "{command}");
+            assert_eq!(notes.len(), usize::from(left.is_some()), "{notes:?}");
+        }
+    }
+
+    #[test]
     fn a_status_line_keeps_working_however_it_was_spelled() {
         for (before, after) in [
             ("garnish render", "stockpot line"),
@@ -461,7 +546,7 @@ mod tests {
             {"matcher": "", "hooks": [{"type": "command", "command": "garlic hook stop"}]}
         ]}});
         let mut after = before.clone();
-        unwire(&mut after).unwrap();
+        unwire(&mut after, &mut Vec::new()).unwrap();
         assert_eq!(before, after);
     }
 
@@ -521,7 +606,7 @@ mod tests {
     fn unwiring_leaves_only_what_was_the_users() {
         let mine = json!({"hooks": {"Stop": [{"hooks": [{"command": "say done"}]}]}, "model": "x"});
         let (mut s, _) = wired(mine.clone());
-        unwire(&mut s).unwrap();
+        unwire(&mut s, &mut Vec::new()).unwrap();
         assert_eq!(s, mine);
     }
 
@@ -567,7 +652,7 @@ mod tests {
         let once = settings.clone();
         wire(&mut settings, "'/my tools/stockpot'", &mut Vec::new()).unwrap();
         assert_eq!(settings, once);
-        unwire(&mut settings).unwrap();
+        unwire(&mut settings, &mut Vec::new()).unwrap();
         assert_eq!(settings, json!({}));
     }
 }

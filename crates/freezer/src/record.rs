@@ -10,7 +10,10 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr as _};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::home::{Home, write_private};
+use crate::{
+    groups,
+    home::{Home, write_private},
+};
 
 /// A backup older than this is offered again before a firmware update.
 const RECENT: Duration = Duration::from_hours(7 * 24);
@@ -88,6 +91,8 @@ pub(crate) enum Standing {
     Damaged(String),
     /// Made, but too long ago.
     Old(What),
+    /// Recent, but without these groups that are usually in one.
+    Partial(What, String),
     /// Recent, but its folder is not where it was written.
     Moved(What),
     /// Recent and there. The flag: on the same disk as the home directory.
@@ -104,6 +109,7 @@ impl Standing {
         match self {
             Self::None => "none yet".into(),
             Self::Damaged(_) => "unknown (stockpot doctor)".into(),
+            Self::Partial(what, without) => format!("checked {}, without {without}", what.ago),
             Self::Old(what) | Self::Moved(what) | Self::Good(what, _) => {
                 format!("checked {}", what.ago)
             }
@@ -117,6 +123,7 @@ impl fmt::Display for Standing {
             Self::None => f.write_str("no backup yet (stockpot freeze makes one)"),
             Self::Damaged(why) => f.write_str(why),
             Self::Old(what) => write!(f, "{what}, more than a week old"),
+            Self::Partial(what, without) => write!(f, "{what}, without {without}"),
             Self::Moved(what) => write!(f, "{what}, but the folder is no longer there"),
             Self::Good(what, _) => write!(f, "{what}"),
         }
@@ -140,6 +147,10 @@ fn judge(home: &Home, record: &Record, now: u64) -> Standing {
     // A time in the future is a clock that was wrong, then or now.
     if record.at > now || now - record.at > RECENT.as_secs() {
         return Standing::Old(what);
+    }
+    let without = groups::left_out(&home.dir, &record.groups);
+    if !without.is_empty() {
+        return Standing::Partial(what, without.join(", "));
     }
     let disk = |path: &Path| path.metadata().map(|m| m.dev());
     match disk(&record.to.join("repo/config")) {

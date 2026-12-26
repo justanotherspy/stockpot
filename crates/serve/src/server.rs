@@ -19,7 +19,7 @@ use tokio::sync::{Notify, watch};
 
 use crate::{
     dropbox::{self, Ingest, consumer, queue::Queue, ratelimit::RateLimiter, slack::Slack},
-    listener::{PATIENCE, Patient},
+    listener::{FIRST_PATIENCE, MAX_CONNECTIONS, PATIENCE, Patient},
     paths::create_private_dir,
     state::{
         self, AppState,
@@ -119,7 +119,7 @@ pub async fn serve(config: Config) -> Result<()> {
         .wrap_err_with(|| format!("cannot listen on {}", config.listen))?;
     log(&format!("listening on http://{}", listener.local_addr()?));
     // `tap_io` for its connect info: axum has none for a listener of our own.
-    let listener = Patient::new(listener, PATIENCE).tap_io(|_| {});
+    let listener = Patient::new(listener, FIRST_PATIENCE, PATIENCE, MAX_CONNECTIONS).tap_io(|_| {});
 
     let mut stopping = stop.subscribe();
     let server = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
