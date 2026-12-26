@@ -196,7 +196,7 @@ impl<'a> Engine<'a> {
 
 /// Takes the lock that allows one run at a time: two would race on the same
 /// trees in /usr/local and /opt. The original takes the same one.
-fn lock(state_dir: &Path) -> Result<File> {
+pub fn lock(state_dir: &Path) -> Result<File> {
     let cannot = || format!("cannot write to {}", state_dir.display());
     fs::create_dir_all(state_dir).wrap_err_with(cannot)?;
     let file = OpenOptions::new()

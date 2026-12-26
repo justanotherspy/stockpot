@@ -8,6 +8,8 @@
 //! (`requires`/`update`/`completions`), complex ones name a script. Manifest
 //! document order is the run order.
 
+#[cfg(unix)]
+mod clean;
 mod cli;
 mod engine;
 pub mod env;

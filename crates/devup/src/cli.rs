@@ -25,11 +25,13 @@ Usage:
   {me} go node            run only the named modules
   {me} --list             show available modules
   {me} --plan [names]     show what a run would do, without running it
+  {me} --clean [names]    show what takes up space, then ask what to remove
   {me} --no-self-update   skip the repo pull (for testing local changes)
 
 Options:
   -l, --list               print the module names in run order
       --plan               add names to plan a run of just those modules
+      --clean              with --plan, only show it
       --json               print --list or --plan as JSON
       --no-self-update     leave the checkout in DEVUP_DIR as it is
   -h, --help               print this help
@@ -58,6 +60,7 @@ Exit codes: 0 all fine, 1 a module failed, 2 bad usage, 130 interrupted.
 struct Options {
     no_self_update: bool,
     plan: bool,
+    clean: bool,
     json: bool,
     names: Vec<String>,
 }
@@ -81,6 +84,11 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         eprintln!("{}: only for Pop!_OS, so there is nothing to do here", me());
         return FAILED;
     }
+    #[cfg(unix)]
+    if options.clean {
+        return crate::clean::run(&options.names, options.plan, env)
+            .unwrap_or_else(|error| fail(&error));
+    }
     let result = if options.plan { show_plan(&options, env) } else { update(&options, env) };
     result.unwrap_or_else(|error| fail(&error))
 }
@@ -93,6 +101,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
         match arg.as_str() {
             "--no-self-update" => options.no_self_update = true,
             "--plan" => options.plan = true,
+            "--clean" => options.clean = true,
             "--json" => options.json = true,
             "--list" | "-l" => {
                 let json = args.iter().any(|arg| arg == "--json");
@@ -109,7 +118,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
             name => options.names.push(name.to_owned()),
         }
     }
-    if options.json && !options.plan {
+    if options.json && (options.clean || !options.plan) {
         eprintln!("{0}: --json needs --list or --plan (see {0} --help)", me());
         return Err(USAGE);
     }

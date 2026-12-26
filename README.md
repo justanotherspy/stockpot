@@ -9,6 +9,7 @@ stockpot shuck logs     # the failing step's log for this branch's pull request
 stockpot garlic status  # today in Claude Code
 stockpot garnish setup  # the status line's own screen
 stockpot restock --plan # what a toolchain update would do (Pop!_OS only)
+stockpot restock --clean # see what takes up space, choose what to remove
 stockpot serve          # dead-drop's ingest and garlic's shared state, one server
 stockpot drop "hello"   # send a dead drop
 ```
