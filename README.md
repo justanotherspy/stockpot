@@ -9,6 +9,9 @@ stockpot shuck logs     # the failing step's log for this branch's pull request
 stockpot garlic status  # today in Claude Code
 stockpot garnish setup  # the status line's own screen
 stockpot restock --plan # what a toolchain update would do (Pop!_OS only)
+stockpot freeze         # an encrypted, checked backup of what you choose
+stockpot thaw           # restore it, all or a part
+stockpot stove          # firmware updates, with a backup check before any goes in
 stockpot serve          # dead-drop's ingest and garlic's shared state, one server
 stockpot drop "hello"   # send a dead drop
 ```
@@ -36,6 +39,57 @@ The point of one binary is what the tools can do together:
 - **`stockpot status --json`** is the same snapshot the board draws, for scripts.
 - **`plugins/stockpot`** is the Claude Code plugin: hooks, the CI monitor, the MCP
   server and a skill.
+
+## Backup and firmware
+
+```sh
+stockpot freeze          # choose what goes in, with sizes, then encrypt and check it
+stockpot thaw            # restore into a new folder
+stockpot stove           # which firmware updates are waiting (changes nothing)
+stockpot stove --apply   # install them, after the checks and your yes
+```
+
+**`freeze`** drives [restic](https://restic.net), which does all the encrypting. If
+restic is not there, stockpot offers to fetch the official release, checks it
+against the sha256 GitHub publishes, and `restock` keeps it current.
+
+- You choose between groups: documents, keys, config, repos, browsers, packages,
+  media, downloads and apps. The choice and the folder are remembered. `--include
+  PATH` adds anything else in the home directory.
+- Repos go in whole, with uncommitted and unpushed work. Build output, caches and
+  downloaded toolchains stay out, and it lists what it skipped and which folders no
+  group covers. `freeze --plan` shows all that and changes nothing.
+- File names and contents are encrypted before anything reaches the folder.
+  Afterwards the whole folder is read back and checked. A second run adds only what
+  changed. Old backups in the folder are never removed.
+- **The passphrase is the only way in. Lose it and the backup is lost.** stockpot
+  does not store it. Keep it somewhere other than the laptop.
+- The backup is a local folder. Copy the whole folder off the laptop, for example to
+  a private Google Drive folder, and again after each run: stockpot uploads nothing.
+
+Without questions, for a script:
+
+```sh
+my-password-manager get backup | stockpot freeze --yes --passphrase-stdin \
+    --groups documents,keys,repos --to ~/backup
+```
+
+**`thaw`** takes groups or paths (`stockpot thaw keys .config/nvim --to ~/restored`),
+or restores everything. `--list` shows what there is. Files that are already there
+are kept unless you say otherwise.
+
+**A fresh machine without stockpot** needs the folder, the passphrase and restic 0.17
+or newer. `HOW-TO-RESTORE.txt` in the folder says the same:
+
+```sh
+restic -r BACKUP_FOLDER/repo restore latest --target restored
+```
+
+**`stove`** asks fwupd what is waiting and shows versions, urgency, and what needs a
+restart or the charger. `--apply` stops when the battery is low or a needed charger is
+out, looks for a checked backup from the last week and offers to make one, warns about
+the disk's passphrase when the disk is encrypted, and then asks. fwupd does the
+installing, and you do the restart. `restock` never touches firmware.
 
 ## Install
 
@@ -83,6 +137,7 @@ run beside it.
 | `crates/shuck-monitor` | the same | the background monitor: daemon, journal, stream, hook |
 | `crates/devup` | [devup](https://github.com/justanotherspy/devup) `4c710f7ac18b` (bash) | the engine, plus a plan; the module manifest and scripts began as the originals and are kept here now, built in |
 | `crates/serve` | [dead-drop](https://github.com/justanotherspy/dead-drop) `ccd2f012f602` (TypeScript, Cloudflare Workers) and garlic's `backend/` (axum and Redis) | one server, with a queue and state on disk in place of Cloudflare Queues, KV and Redis |
+| `crates/freezer` | new | `freeze`, `thaw` and `stove`, on top of restic and fwupd |
 | `crates/stockpot` | new | the binary: dispatch, status, board, line, hook, mcp, link, setup, doctor |
 
 What the ports do differently, on purpose:
@@ -117,6 +172,7 @@ Left out on purpose:
 ## Development
 
 There is no CI. `just check`, run locally before every push, is the gate: format, clippy (panic paths denied in every crate but
-garlic, which keeps its own lints), tests, doctests. `cargo build --release` makes the one binary.
+garlic, which keeps its own lints), tests, doctests. The backup tests run a real
+restic, which `just tools` puts in `target/tools`. `cargo build --release` makes the one binary.
 
 A release is a signed tag: [docs/releasing.md](docs/releasing.md).

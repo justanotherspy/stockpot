@@ -19,6 +19,7 @@ shuck-core.workspace = true
 shuck-gh.workspace = true
 shuck-monitor.workspace = true
 devup.workspace = true
+freezer.workspace = true
 serve.workspace = true
 jiff.workspace = true
 ratatui.workspace = true

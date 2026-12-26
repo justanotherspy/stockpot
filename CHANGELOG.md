@@ -5,6 +5,11 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 ## Unreleased
 
+- `stockpot freeze` backs up what you choose into an encrypted folder and checks it,
+  and `stockpot thaw` restores all or part of it. restic does the work. stockpot
+  fetches it, and `restock` keeps it current.
+- `stockpot stove` shows waiting firmware updates. `stove --apply` installs them
+  after checking power, disk encryption and the last backup, and asking.
 - `devup` is now `restock`. The old name still works, as `stockpot devup` and as
   a link. Run `stockpot link` again to get the new one.
 - Prebuilt binaries and the Homebrew cask are for Linux only.

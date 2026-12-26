@@ -107,6 +107,12 @@ enum Shared {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Back up what you choose into an encrypted folder, and check it
+    Freeze(freezer::Freeze),
+    /// Restore a backup, all of it or a part
+    Thaw(freezer::Thaw),
+    /// Firmware updates: show them, or --apply them after a backup check
+    Stove(freezer::Stove),
     /// Check the wiring, tokens and tools, and say what to fix
     Doctor,
 }
@@ -204,6 +210,9 @@ fn shared(cli: Cli) -> ExitCode {
         Shared::Mcp => mcp::run(),
         Shared::Link { dir, remove, force } => link::run(dir, remove, force),
         Shared::Setup { settings, remove, dry_run } => setup::run(settings, remove, dry_run),
+        Shared::Freeze(args) => freezer::freeze(&args),
+        Shared::Thaw(args) => freezer::thaw(&args),
+        Shared::Stove(args) => freezer::stove(&args),
         Shared::Doctor => return doctor::run(),
     };
     match done {

@@ -1,0 +1,392 @@
+//! Runs restic. The passphrase only ever goes to it through a pipe.
+
+use std::{
+    ffi::OsStr,
+    io::{BufRead as _, BufReader, IsTerminal as _, Write as _},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+};
+
+use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
+use serde::Deserialize;
+
+use crate::{
+    ask,
+    home::{Home, is_program, on_path, say, size},
+};
+
+/// The first restic whose restore can leave existing files alone.
+const OLDEST: (u32, u32) = (0, 17);
+
+/// restic's exit codes that mean something of their own.
+const UNREADABLE: i32 = 3;
+const LOCKED: i32 = 11;
+const WRONG_PASSPHRASE: i32 = 12;
+
+/// Finds restic, or offers to fetch it. `STOCKPOT_RESTIC` names another one.
+pub(crate) fn find(home: &Home, yes: bool) -> Result<PathBuf> {
+    if let Some(named) = std::env::var_os("STOCKPOT_RESTIC").filter(|v| !v.is_empty()) {
+        return Ok(named.into());
+    }
+    if is_program(&home.restic()) {
+        return Ok(home.restic());
+    }
+    if let Some(found) = on_path("restic") {
+        match version(&found) {
+            Some(version) if version >= OLDEST => return Ok(found),
+            _ => say(format_args!("{} is too old for this.", found.display())),
+        }
+    }
+    say("restic does the encrypting, and stockpot runs it for you. It is not here yet.");
+    let question = "Fetch the official release from GitHub and check it?";
+    if !yes && !(ask::someone() && ask::yes(question, true)?) {
+        bail!("restic is needed (--yes fetches it)");
+    }
+    if !devup::install_restic()? || !is_program(&home.restic()) {
+        bail!("restic could not be fetched, see above");
+    }
+    Ok(home.restic())
+}
+
+fn version(program: &Path) -> Option<(u32, u32)> {
+    let out = Command::new(program).arg("version").stdin(Stdio::null()).output().ok()?;
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.strip_prefix("restic ")?.split_whitespace().next()?.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// One restic repository and the way in.
+pub(crate) struct Restic {
+    program: PathBuf,
+    repo: PathBuf,
+    passphrase: String,
+}
+
+/// One backup in the repository.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Snapshot {
+    pub id: String,
+    pub short_id: String,
+    pub time: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// The tag that says where the home directory was.
+const HOME: &str = "home=";
+const GROUP: &str = "group=";
+
+impl Snapshot {
+    /// The home directory it was made of.
+    pub fn home(&self) -> Option<&str> {
+        self.tags.iter().find_map(|tag| tag.strip_prefix(HOME))
+    }
+
+    pub fn groups(&self) -> Vec<&str> {
+        self.tags.iter().filter_map(|tag| tag.strip_prefix(GROUP)).collect()
+    }
+
+    /// The time, to the minute.
+    pub fn when(&self) -> String {
+        self.time.get(..16).unwrap_or(&self.time).replace('T', " ")
+    }
+}
+
+/// A file or folder in a backup, with its path from the home directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub rel: PathBuf,
+    pub dir: bool,
+    pub bytes: u64,
+}
+
+/// What a backup came to.
+#[derive(Debug, Default)]
+pub(crate) struct Made {
+    pub snapshot: String,
+    pub files: u64,
+    pub bytes: u64,
+    /// What it added to the folder.
+    pub added: u64,
+    /// What could not be read, with the reason.
+    pub unreadable: Vec<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Message {
+    message_type: String,
+    percent_done: f64,
+    total_files_processed: u64,
+    total_bytes_processed: u64,
+    data_added_packed: u64,
+    snapshot_id: String,
+    message: String,
+    error: Option<Reason>,
+    path: Option<PathBuf>,
+    r#type: String,
+    size: u64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Reason {
+    message: String,
+}
+
+impl Restic {
+    pub fn new(program: PathBuf, repo: PathBuf, passphrase: String) -> Self {
+        Self { program, repo, passphrase }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.program);
+        // A RESTIC_PASSWORD or RESTIC_REPOSITORY meant for another backup
+        // must not reach this one.
+        for (name, _) in std::env::vars_os() {
+            if name.as_encoded_bytes().starts_with(b"RESTIC_") {
+                command.env_remove(name);
+            }
+        }
+        command.arg("--repo").arg(&self.repo).arg("--no-cache").args(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    }
+
+    fn start(&self, mut command: Command) -> Result<Child> {
+        let mut child =
+            command.spawn().wrap_err_with(|| format!("running {}", self.program.display()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // When restic stopped before reading it, its own error says why.
+            let _ = writeln!(stdin, "{}", self.passphrase);
+        }
+        Ok(child)
+    }
+
+    /// Runs a command to its end and returns what it printed.
+    fn output(&self, command: Command) -> Result<String> {
+        let out = self.start(command)?.wait_with_output()?;
+        if !out.status.success() {
+            return Err(failure(out.status.code(), &String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Makes the repository.
+    pub fn init(&self) -> Result<()> {
+        self.output(self.command(&["init", "--json"])).map(drop)
+    }
+
+    /// Whether the passphrase opens the repository.
+    pub fn opens(&self) -> Result<bool> {
+        let out = self.start(self.command(&["cat", "config", "--no-lock"]))?.wait_with_output()?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(WRONG_PASSPHRASE) => Ok(false),
+            code => Err(failure(code, &String::from_utf8_lossy(&out.stderr))),
+        }
+    }
+
+    /// Clears the lock of a run that was cut off. restic leaves alone the
+    /// lock of one that is still going.
+    pub fn unlock(&self) -> Result<()> {
+        self.output(self.command(&["unlock"])).map(drop)
+    }
+
+    /// Backs up `targets` without what `excludes` matches.
+    pub fn backup(
+        &self,
+        home: &Path,
+        groups: &[&str],
+        targets: &[PathBuf],
+        excludes: &Path,
+    ) -> Result<Made> {
+        let home = home
+            .to_str()
+            .filter(|h| !h.contains(','))
+            .ok_or_else(|| eyre!("the path of the home directory has a comma or is not UTF-8"))?;
+        // Fewer, larger files upload better than the usual 16 MB ones. The
+        // host name is fixed so that every run builds on the one before.
+        let mut command = self.command(&["backup", "--json", "--one-file-system"]);
+        command.args(["--host", "stockpot", "--group-by", "host", "--pack-size", "64"]);
+        command.arg("--tag").arg(format!("{HOME}{home}"));
+        for group in groups {
+            command.arg("--tag").arg(format!("{GROUP}{group}"));
+        }
+        command.arg("--exclude-file").arg(excludes).arg("--").args(targets);
+
+        let mut child = self.start(command)?;
+        let errors = child.stderr.take();
+        let errors = std::thread::spawn(move || {
+            errors
+                .map(|pipe| BufReader::new(pipe).lines().map_while(Result::ok).collect::<Vec<_>>())
+        });
+        let mut made = Made::default();
+        let show = std::io::stdout().is_terminal();
+        for line in child.stdout.take().into_iter().flat_map(|pipe| BufReader::new(pipe).lines()) {
+            let Ok(message) = serde_json::from_str::<Message>(&line?) else { continue };
+            match message.message_type.as_str() {
+                "status" if show => progress(&format!("{:.0}%", message.percent_done * 100.0)),
+                "summary" => {
+                    made.snapshot = message.snapshot_id;
+                    made.files = message.total_files_processed;
+                    made.bytes = message.total_bytes_processed;
+                    made.added = message.data_added_packed;
+                }
+                _ => {}
+            }
+        }
+        if show {
+            progress("");
+        }
+        let code = child.wait()?.code();
+        let errors = errors.join().ok().flatten().unwrap_or_default();
+        made.unreadable = errors
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Message>(line).ok())
+            .filter(|message| message.message_type == "error")
+            .filter_map(|message| Some(message.error?.message))
+            .collect();
+        match code {
+            Some(0 | UNREADABLE) if !made.snapshot.is_empty() => {
+                if code == Some(UNREADABLE) && made.unreadable.is_empty() {
+                    made.unreadable.push("a file restic did not name".into());
+                }
+                Ok(made)
+            }
+            code => Err(failure(code, &errors.join("\n"))),
+        }
+    }
+
+    /// Reads the whole repository back and checks every byte of it. The
+    /// progress is restic's own, when someone is watching.
+    pub fn check(&self) -> Result<()> {
+        let mut command = self.command(&["check", "--read-data"]);
+        if !std::io::stdout().is_terminal() {
+            return self.output(command).map(drop);
+        }
+        command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+        let status = self.start(command)?.wait()?;
+        if status.success() { Ok(()) } else { Err(failure(status.code(), "see above")) }
+    }
+
+    /// Every backup, the oldest first.
+    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+        let text = self.output(self.command(&["snapshots", "--json", "--no-lock"]))?;
+        serde_json::from_str(&text).wrap_err("reading restic's list of backups")
+    }
+
+    /// Everything in a backup.
+    pub fn list(&self, of: &Snapshot) -> Result<Vec<Node>> {
+        let mut command = self.command(&["ls", "--json", "--no-lock"]);
+        command.arg(root(of)?);
+        let text = self.output(command)?;
+        let mut nodes = Vec::new();
+        for line in text.lines() {
+            let message: Message = serde_json::from_str(line).wrap_err("reading restic's list")?;
+            // A socket is nothing without the program behind it, and stays away.
+            if message.r#type == "socket" {
+                continue;
+            }
+            if let ("node", Some(path)) = (message.message_type.as_str(), message.path) {
+                let rel = path.strip_prefix("/").unwrap_or(&path).to_path_buf();
+                nodes.push(Node { rel, dir: message.r#type == "dir", bytes: message.size });
+            }
+        }
+        Ok(nodes)
+    }
+
+    /// Restores what `includes` matches into `to`, and checks what it wrote.
+    pub fn restore(
+        &self,
+        from: &Snapshot,
+        includes: &Path,
+        to: &Path,
+        overwrite: bool,
+    ) -> Result<()> {
+        let mut command = self.command(&["restore", "--json", "--no-lock", "--verify"]);
+        command.args(["--overwrite", if overwrite { "always" } else { "never" }]);
+        command.arg("--include-file").arg(includes).arg("--target").arg(to).arg(root(from)?);
+        self.output(command).map(drop)
+    }
+}
+
+/// The home directory inside a backup, the way restic names it.
+fn root(of: &Snapshot) -> Result<String> {
+    let home = of.home().ok_or_else(|| eyre!("backup {} was not made by stockpot", of.short_id))?;
+    Ok(format!("{}:{home}", of.id))
+}
+
+/// Rewrites the line the cursor is on.
+fn progress(text: &str) {
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\r\x1b[K{text}");
+    let _ = out.flush();
+}
+
+/// What went wrong, in restic's words when there are no better ones.
+fn failure(code: Option<i32>, stderr: &str) -> color_eyre::Report {
+    match code {
+        Some(WRONG_PASSPHRASE) => eyre!("that passphrase does not open this backup"),
+        Some(LOCKED) => eyre!("another backup is using this folder"),
+        _ => {
+            let words: Vec<String> = stderr
+                .lines()
+                .map(|line| match serde_json::from_str::<Message>(line) {
+                    Ok(Message { error: Some(error), .. }) => error.message,
+                    Ok(message) if !message.message.is_empty() => message.message,
+                    _ => line.to_owned(),
+                })
+                .collect();
+            eyre!("restic failed: {}", words.join("; "))
+        }
+    }
+}
+
+/// Where the repository is in a backup folder someone named: in `repo`, or
+/// the folder itself.
+pub(crate) fn repo_in(dir: &Path) -> Option<PathBuf> {
+    [dir.join("repo"), dir.to_path_buf()]
+        .into_iter()
+        .find(|repo| repo.join("config").is_file() && repo.join("keys").is_dir())
+}
+
+/// Bytes free on the disk of `dir`, when `df` can tell.
+pub(crate) fn free(dir: &Path) -> Option<u64> {
+    let args = [OsStr::new("--output=avail"), OsStr::new("-B1"), dir.as_os_str()];
+    let out = Command::new("df").args(args).stderr(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
+}
+
+/// The sentence for a backup that may not fit.
+pub(crate) fn tight(need: u64, free: u64) -> String {
+    format!("This is up to {}, and {} is free there.", size(need), size(free))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        let of = |s: &str| parse_version(s);
+        assert_eq!(of("restic 0.20.0 compiled with go1.27.4 on linux/amd64\n"), Some((0, 20)));
+        assert_eq!(of("restic 0.16.4 compiled"), Some((0, 16)));
+        assert_eq!(of("something else"), None);
+        assert!((0, 16) < OLDEST && (1, 0) > OLDEST);
+    }
+
+    #[test]
+    fn a_failure_is_in_words() {
+        let says = |code, text: &str| failure(Some(code), text).to_string();
+        assert!(says(12, "").contains("passphrase"));
+        assert_eq!(
+            says(1, r#"{"message_type":"exit_error","code":1,"message":"Fatal: no space"}"#),
+            "restic failed: Fatal: no space"
+        );
+        assert_eq!(says(1, "plain"), "restic failed: plain");
+    }
+}
