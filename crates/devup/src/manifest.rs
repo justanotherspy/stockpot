@@ -18,6 +18,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/cargobins.sh", include_str!("../modules/cargobins.sh")),
     ("modules/claude.sh", include_str!("../modules/claude.sh")),
     ("modules/go.sh", include_str!("../modules/go.sh")),
+    ("modules/flatpak.sh", include_str!("../modules/flatpak.sh")),
     ("modules/gobin.sh", include_str!("../modules/gobin.sh")),
     ("modules/gocryptfs.sh", include_str!("../modules/gocryptfs.sh")),
     ("modules/golangci-lint.sh", include_str!("../modules/golangci-lint.sh")),
@@ -292,7 +293,7 @@ mod tests {
         let manifest = embedded();
         let scripts: Vec<&str> =
             manifest.modules.iter().filter_map(|m| m.script.as_deref()).collect();
-        assert_eq!(scripts.len(), 21);
+        assert_eq!(scripts.len(), 22);
         for script in &scripts {
             let Script::Embedded(_, text) = manifest.script(script) else {
                 panic!("{script} is not embedded");

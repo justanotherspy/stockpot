@@ -18,7 +18,8 @@ a link named `garlic`, `garnish`, `shuck` or `restock`, the binary is that tool,
 the plugins and scripts that already call them keep working.
 
 `restock` is a personal tool: it updates the toolchain of one Pop!_OS laptop,
-and refuses to run anywhere else. It used to be called devup, and still answers
+and refuses to run anywhere else. Installed with `cargo install --git`, stockpot
+is one of the things it updates. It used to be called devup, and still answers
 to that name.
 
 ## What is shared
@@ -80,7 +81,7 @@ run beside it.
 | `crates/shuck-core` | [shuck](https://github.com/justanotherspy/shuck) `beaa673ec51d` (Go) | log parsing, distillation, rendering, pins, semver, ported against the Go golden files |
 | `crates/shuck-gh`, `crates/shuck` | the same | GitHub client, cache, and the `logs`, `reviews`, `all`, `pins`, `action`, `security` commands |
 | `crates/shuck-monitor` | the same | the background monitor: daemon, journal, stream, hook |
-| `crates/devup` | [devup](https://github.com/justanotherspy/devup) `4c710f7ac18b` (bash) | the engine, plus a plan; the module manifest and scripts are the originals, built in |
+| `crates/devup` | [devup](https://github.com/justanotherspy/devup) `4c710f7ac18b` (bash) | the engine, plus a plan; the module manifest and scripts began as the originals and are kept here now, built in |
 | `crates/serve` | [dead-drop](https://github.com/justanotherspy/dead-drop) `ccd2f012f602` (TypeScript, Cloudflare Workers) and garlic's `backend/` (axum and Redis) | one server, with a queue and state on disk in place of Cloudflare Queues, KV and Redis |
 | `crates/stockpot` | new | the binary: dispatch, status, board, line, hook, mcp, link, setup, doctor |
 

@@ -8,6 +8,10 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 - `devup` is now `restock`. The old name still works, as `stockpot devup` and as
   a link. Run `stockpot link` again to get the new one.
 - Prebuilt binaries and the Homebrew cask are for Linux only.
+- `restock` also updates crates installed from git or from a local checkout,
+  stockpot itself among them. A checkout has to be clean and on its default
+  branch.
+- `restock` offers to remove unused Flatpak runtimes.
 - `restock` only runs on Pop!_OS, the one system its modules are written for.
 - `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates

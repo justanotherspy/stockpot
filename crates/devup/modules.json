@@ -5,9 +5,9 @@
     "update": ["sudo apt update -qq", "sudo apt upgrade"]
   },
   "flatpak": {
-    "description": "Flatpak apps",
+    "description": "Flatpak apps, and an offer to remove unused runtimes",
     "cadence": "1d",
-    "update": ["flatpak update"]
+    "script": "modules/flatpak.sh"
   },
   "rust": {
     "description": "Rust toolchains via rustup",
@@ -15,7 +15,7 @@
     "update": ["rustup update"]
   },
   "cargobins": {
-    "description": "Every cargo-installed crate (rbw, cargo-tarpaulin, ...)",
+    "description": "Every cargo-installed crate, from crates.io, git or a local checkout",
     "script": "modules/cargobins.sh"
   },
   "go": {
