@@ -1028,9 +1028,8 @@ pub fn ref_exists(dirs: &Dirs, refname: &str, timeout: Duration) -> Result<bool,
 /// - `core.hooksPath` and `.git/hooks`, `credential.helper`,
 ///   `core.askPass`, `core.alternateRefsCommand`, `core.sshCommand`,
 ///   `core.gitProxy` and an `ext::` URL are reached only by [`fetch`],
-///   which the user opts into (`fetch_interval`); [`fetch`] turns off the
-///   maintenance and submodule recursion it would start, and PLAN's
-///   backlog carries the decision on the rest;
+///   which the user opts into (`fetch_interval`) and which takes them from
+///   the user's own settings alone;
 /// - lazy fetching in a partial clone, which runs the promisor remote's
 ///   `uploadpack` from the same file, is off through `GIT_NO_LAZY_FETCH`
 ///   (honoured since the May 2024 security releases, 2.39.4 onward on
@@ -1477,21 +1476,124 @@ const fn fetch_args(remote: &str) -> [&str; 8] {
 ///   that fails makes ssh ask a program instead, and fail (OpenSSH 8.4 and
 ///   later; an older ssh ignores both).
 ///
-/// `core.sshCommand`, `core.gitProxy`, an `ext::` URL, hooks and credential
-/// helpers remain: `fetch_interval` defaults to 0, so nothing reaches them
-/// until the user opts in, and PLAN's backlog carries that decision.
+/// - what else that file can name a program with is taken from the user's
+///   own settings instead ([`Own`]): the ssh command and the credential
+///   helpers. Hooks, `core.askPass` and `core.alternateRefsCommand` are off,
+///   and only the usual transports are allowed, which leaves out `ext::`
+///   and `core.gitProxy`.
 ///
 /// # Errors
 /// Propagates git failures; refuses a remote that is not a plain name.
 pub fn fetch(cwd: &Path, remote: &str, timeout: Duration) -> Result<(), String> {
+    fetch_as(cwd, remote, timeout, &Own::read(cwd))
+}
+
+/// The programs the user's own settings give a fetch, whatever the
+/// repository's say.
+#[derive(Debug, Default)]
+struct Own {
+    /// `GIT_SSH_COMMAND`, when it is not set already.
+    ssh: Option<String>,
+    /// `credential.*` as `-c` takes it, in order.
+    credentials: Vec<String>,
+}
+
+impl Own {
+    /// Reads the user's and the system's git configuration.
+    fn read(cwd: &Path) -> Self {
+        let ask = |scope: &str, what: &[&str]| {
+            let args: Vec<&str> =
+                ["config", scope, "--includes", "-z"].iter().chain(what).copied().collect();
+            run_git(cwd, &args, Duration::from_secs(2)).unwrap_or_default()
+        };
+        let ssh = std::env::var_os("GIT_SSH_COMMAND").is_none().then(|| {
+            ["--global", "--system"]
+                .iter()
+                .map(|scope| ask(scope, &["--get", "core.sshCommand"]).replace('\0', ""))
+                .find(|command| !command.is_empty())
+                .or_else(|| {
+                    let program = std::env::var("GIT_SSH").ok().filter(|p| !p.is_empty())?;
+                    Some(crate::install::shell_quote(&program))
+                })
+                .unwrap_or_else(|| "ssh".to_owned())
+        });
+        let credentials = ["--system", "--global"]
+            .iter()
+            .map(|scope| ask(scope, &["--get-regexp", r"^credential\."]))
+            .flat_map(|all| all.split('\0').map(str::to_owned).collect::<Vec<_>>())
+            // `-c` ends the name at the first `=`.
+            .filter_map(|entry| {
+                let (key, value) = entry.split_once('\n')?;
+                (!key.contains('=')).then(|| format!("{key}={value}"))
+            })
+            .collect();
+        Self { ssh, credentials }
+    }
+}
+
+/// Removes the `tmp_pack_*` files left by a fetch that began at `since` and
+/// was cut off.
+///
+/// git itself keeps them for two weeks. One that another process of the user
+/// has open is somebody else's fetch and stays, so this needs `/proc`.
+pub fn drop_partial_packs(dirs: &Dirs, since: std::time::SystemTime) {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(me) = std::fs::metadata("/proc/self") else { return };
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()
+    };
+    let left = || {
+        let mut packs = entries(&dirs.common_dir.join("objects/pack"));
+        packs.retain(|path| {
+            path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_pack_"))
+                && std::fs::symlink_metadata(path).is_ok_and(|m| {
+                    m.is_file() && m.uid() == me.uid() && m.modified().is_ok_and(|t| t >= since)
+                })
+        });
+        packs
+    };
+    if left().is_empty() {
+        return;
+    }
+    // The fetch's own helpers end once they notice that it is gone.
+    std::thread::sleep(Duration::from_millis(500));
+    let open: Vec<PathBuf> = entries(Path::new("/proc"))
+        .iter()
+        .flat_map(|process| entries(&process.join("fd")))
+        .filter_map(|fd| std::fs::read_link(fd).ok())
+        .collect();
+    for pack in left() {
+        let real = std::fs::canonicalize(&pack).unwrap_or_else(|_| pack.clone());
+        if !open.contains(&real) {
+            let _ = std::fs::remove_file(pack);
+        }
+    }
+}
+
+/// [`fetch`] with the user's programs as given.
+fn fetch_as(cwd: &Path, remote: &str, timeout: Duration, own: &Own) -> Result<(), String> {
     if remote.is_empty() || remote.starts_with('-') {
         return Err(format!("refusing to fetch from remote {remote:?}"));
     }
-    let args = fetch_args(remote);
-    let env = [
-        ("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force")),
-        ("SSH_ASKPASS", failing_program().as_os_str()),
-    ];
+    // `true` takes any argument and lists no refs.
+    let mut args = vec!["-c", "core.hooksPath=/dev/null", "-c", "core.alternateRefsCommand=true"];
+    // An empty helper forgets those the repository named.
+    args.extend(["-c", "credential.helper="]);
+    args.extend(own.credentials.iter().flat_map(|entry| ["-c", entry.as_str()]));
+    args.extend(fetch_args(remote));
+    let failing = failing_program().as_os_str();
+    let mut env = vec![("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force"))];
+    env.push(("SSH_ASKPASS", failing));
+    if let Some(ssh) = &own.ssh {
+        env.push(("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
+    }
+    let unset = |key: &str| std::env::var_os(key).is_none();
+    if unset("GIT_ASKPASS") {
+        env.push(("GIT_ASKPASS", failing));
+    }
+    if unset("GIT_ALLOW_PROTOCOL") {
+        env.push(("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file:https:http:ssh")));
+    }
     let finished = git_with(git_program()?, cwd, &args, &env, timeout, Stdout::Discard)?;
     if finished.status.success() { Ok(()) } else { Err(git_failed(&args, finished)) }
 }
@@ -2580,6 +2682,68 @@ mod tests {
         assert!(is_dirty(&dir.path().join("nowhere"), t).is_err());
     }
 
+    /// Everything a repository's own configuration can name a program with is
+    /// passed over by a fetch, which still works.
+    #[test]
+    fn a_fetch_runs_nothing_the_repository_names() {
+        let (d, work) = repo();
+        let ran = d.path().join("ran");
+        let shim = d.path().join("shim");
+        std::fs::write(
+            &shim,
+            format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 1\n", ran.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shim = shim.to_str().unwrap();
+        let hooks = d.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        std::fs::copy(shim, hooks.join("reference-transaction")).unwrap();
+        for (key, value) in [
+            ("core.sshCommand", shim),
+            ("core.askPass", shim),
+            ("core.gitProxy", shim),
+            ("core.alternateRefsCommand", shim),
+            ("core.hooksPath", hooks.to_str().unwrap()),
+            ("credential.helper", shim),
+            ("protocol.ext.allow", "always"),
+        ] {
+            git(&work, &["config", key, value]);
+        }
+        let t = Duration::from_secs(10);
+        let own = Own { ssh: Some("false".into()), credentials: Vec::new() };
+        for (name, url) in [
+            ("far", "ssh://example.invalid/x.git".to_owned()),
+            ("proxied", "git://127.0.0.1:9/x.git".to_owned()),
+            ("ext", format!("ext::{shim} %S")),
+        ] {
+            git(&work, &["remote", "add", name, &url]);
+            assert!(fetch_as(&work, name, t, &own).is_err(), "{name}");
+        }
+        assert_eq!(fetch_as(&work, "origin", t, &own), Ok(()));
+        assert!(!ran.exists(), "{}", std::fs::read_to_string(&ran).unwrap_or_default());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_packs_of_a_dead_fetch_are_dropped() {
+        let (_d, work) = repo();
+        let dirs = discover(&work).unwrap();
+        let pack = dirs.common_dir.join("objects/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        let since = std::time::SystemTime::now() - Duration::from_secs(60);
+        let file = |name: &str| std::fs::File::create(pack.join(name)).unwrap();
+        drop(file("tmp_pack_dead"));
+        drop(file("pack-1.pack"));
+        file("tmp_pack_old").set_modified(since - Duration::from_secs(60)).unwrap();
+        let open = file("tmp_pack_open");
+        drop_partial_packs(&dirs, since);
+        let left = |name: &str| pack.join(name).exists();
+        assert!(!left("tmp_pack_dead"));
+        assert!(left("tmp_pack_open") && left("tmp_pack_old") && left("pack-1.pack"));
+        drop(open);
+    }
+
     /// `fetch` never starts maintenance or walks into submodules, and never
     /// lets ssh prompt on the terminal it inherited: ssh is told to ask a
     /// program instead, and the program fails.
@@ -2602,9 +2766,9 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-        git(&work, &["config", "core.sshCommand", shim.to_str().unwrap()]);
         git(&work, &["remote", "add", "far", "ssh://example.invalid/x.git"]);
-        assert!(fetch(&work, "far", Duration::from_secs(5)).is_err());
+        let own = Own { ssh: Some(shim.to_str().unwrap().to_owned()), ..Own::default() };
+        assert!(fetch_as(&work, "far", Duration::from_secs(5), &own).is_err());
         let seen = std::fs::read_to_string(&seen).unwrap();
         let mut lines = seen.lines();
         assert_eq!(lines.next(), Some("force"), "{seen}");

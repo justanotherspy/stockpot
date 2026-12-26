@@ -33,7 +33,9 @@ impl Plan {
     /// The `statusLine.command` this plan writes over `existing`, the
     /// command already in the file.
     ///
-    /// With an explicit config it is `<program> --config <path>`. Otherwise
+    /// `stockpot line` draws garnish's rows and more, so those words stay
+    /// whatever the program is. With an explicit config the command is
+    /// `<program> --config <path>`. Otherwise
     /// a command that already runs garnish ([`garnish_at`]) keeps its
     /// environment prefix and its arguments and only its program word is
     /// replaced, so a `--config` written by hand survives a reinstall
@@ -41,19 +43,24 @@ impl Plan {
     /// alone.
     #[must_use]
     pub fn command(&self, existing: Option<&str>) -> String {
-        if let Some(config) = &self.config {
-            let config = shell_quote(&config.to_string_lossy());
-            return format!("{} --config {config}", self.program);
-        }
-        existing
-            .and_then(|existing| {
-                let words = shell_words(existing);
-                let program = words.get(garnish_at(&words, existing)?)?;
-                let prefix = existing.get(words.first()?.start..program.start)?;
-                let args = existing.get(program.end..)?;
-                Some(format!("{prefix}{}{args}", self.program))
-            })
-            .unwrap_or_else(|| self.program.clone())
+        // What stands before the program, the program and its arguments.
+        let kept = existing.and_then(|existing| {
+            let words = shell_words(existing);
+            let (first, last) = match garnish_at(&words, existing) {
+                Some(at) => (at, at),
+                None => stockpot_at(&words, existing).map(|at| (at.saturating_sub(1), at))?,
+            };
+            let (start, last) = (words.get(first)?.start, words.get(last)?);
+            let prefix = existing.get(words.first()?.start..start)?;
+            let program =
+                if last.text == "line" { existing.get(start..last.end)? } else { &*self.program };
+            Some((prefix, program, existing.get(last.end..)?))
+        });
+        let (prefix, program, args) = kept.unwrap_or(("", &self.program, ""));
+        self.config.as_ref().map_or_else(
+            || format!("{prefix}{program}{args}"),
+            |config| format!("{program} --config {}", shell_quote(&config.to_string_lossy())),
+        )
     }
 }
 
@@ -418,9 +425,40 @@ fn command_word(path: &str) -> String {
     format!("{}{inner}", shell_quote(path))
 }
 
+/// The command that runs garnish through `PATH`: `garnish`, or `stockpot
+/// garnish` inside stockpot when the `garnish` found there is another
+/// program or none.
+fn program_on_path(exe: Option<&Path>, path_env: Option<&std::ffi::OsStr>) -> &'static str {
+    let inside = exe.and_then(Path::file_name).and_then(|n| n.to_str());
+    if !inside.is_some_and(|name| name.starts_with("stockpot")) {
+        return "garnish";
+    }
+    let found = path_env
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join("garnish"))
+        .find(|candidate| candidate.is_file() && is_executable(candidate));
+    match (found, exe) {
+        (Some(found), Some(exe)) if same_file(&found, exe) => "garnish",
+        _ => "stockpot garnish",
+    }
+}
+
+/// Whether the shell finds the program `command` runs: a path is taken at
+/// its word, a bare name is looked up.
+fn program_found(command: &str, path_env: Option<&std::ffi::OsStr>) -> bool {
+    let words = shell_words(command);
+    let at = garnish_at(&words, command)
+        .or_else(|| stockpot_at(&words, command).map(|at| at.saturating_sub(1)));
+    at.and_then(|at| words.get(at)).is_some_and(|program| {
+        program.home.is_some() || program.text.contains('/') || on_path(&program.text, path_env)
+    })
+}
+
 /// The path this binary is known by, for `install --absolute`: the first
-/// `garnish` on `PATH` or the absolute path it was run by (`argv[0]`) that
-/// is this very file, else `exe` itself.
+/// `garnish` on `PATH`, or the first of the name it was run by (`argv[0]`),
+/// or the absolute path it was run by, that is this very file, else `exe`
+/// itself.
 ///
 /// On Linux `current_exe` is the symlink-resolved file, which for a package
 /// manager's launcher (`bin/garnish` → `Caskroom/garnish/<version>/garnish`)
@@ -428,11 +466,15 @@ fn command_word(path: &str) -> String {
 /// it.
 fn launcher(exe: &Path, path_env: Option<&std::ffi::OsStr>, argv0: Option<&Path>) -> PathBuf {
     let Ok(target) = std::fs::canonicalize(exe) else { return exe.to_path_buf() };
-    let on_path = path_env
-        .into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("garnish"));
+    let named = |name: std::ffi::OsString| {
+        path_env
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .filter(|dir| dir.is_absolute())
+            .map(move |dir| dir.join(&name))
+    };
+    let run_as = argv0.and_then(Path::file_name).map(std::ffi::OsStr::to_owned);
+    let on_path = named("garnish".into()).chain(run_as.into_iter().flat_map(named));
     // A bare name was found through PATH, which is searched already.
     let invoked =
         argv0.filter(|p| p.components().nth(1).is_some()).and_then(|p| std::path::absolute(p).ok());
@@ -831,13 +873,21 @@ pub enum Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Paths and values come from files of others: they stay on their
+        // line and steer no terminal.
+        f.write_str(&crate::ansi::plain_text(&self.text().replace('\n', " ")))
+    }
+}
+
+impl Refusal {
+    /// The message, with the paths as they are.
+    fn text(&self) -> String {
         match self {
             Self::NoHome { flag, what } => {
-                write!(f, "HOME is not set; pass {flag} to say where {what}")
+                format!("HOME is not set; pass {flag} to say where {what}")
             }
-            Self::Exists(path) => write!(f, "{} exists; pass --force to overwrite", path.display()),
-            Self::UnresolvedConfig { settings, key, word } => write!(
-                f,
+            Self::Exists(path) => format!("{} exists; pass --force to overwrite", path.display()),
+            Self::UnresolvedConfig { settings, key, word } => format!(
                 "{}: {key} names the config {:?}, which is no one file garnish can find{}; pass --config <FILE> to say which",
                 settings.display(),
                 shown_word(word),
@@ -846,30 +896,26 @@ impl std::fmt::Display for Refusal {
             Self::CheckoutConfig(c) => {
                 let shown = shown_word(&c.path.to_string_lossy());
                 match &c.settings {
-                    Some(settings) => write!(
-                        f,
+                    Some(settings) => format!(
                         "{}: {} names the config {shown:?}, but this settings file is a checkout's, not yours, and garnish never follows a file one chooses; pass --config <FILE> to say which",
                         settings.display(),
                         c.key
                     ),
-                    None if c.path.is_relative() => write!(
-                        f,
+                    None if c.path.is_relative() => format!(
                         "{} names the config {shown:?}, a relative path, which is no one file garnish can find; pass --config <FILE> to say which",
                         c.key
                     ),
-                    None => write!(
-                        f,
+                    None => format!(
                         "{} names the config {shown:?}, but inside Claude Code a project's settings can set it and none of your own does, so garnish does not follow it; pass --config <FILE> to say which",
                         c.key
                     ),
                 }
             }
-            Self::Unparsable { path, problem } => write!(
-                f,
+            Self::Unparsable { path, problem } => format!(
                 "{}: {problem}; a file that does not parse is never rewritten, fix or move it first",
                 path.display()
             ),
-            Self::Io(e) => f.write_str(e),
+            Self::Io(e) => e.clone(),
         }
     }
 }
@@ -947,8 +993,8 @@ pub struct Steps {
     pub config: ConfigStep,
     /// Where the skills go, unless `--no-skills`.
     pub skills: Option<PathBuf>,
-    /// `garnish` is on `PATH` (or the plan writes an absolute path), so the
-    /// command written will be found.
+    /// The program is on `PATH` (or the plan writes an absolute path), so
+    /// the command written will be found.
     pub found: bool,
 }
 
@@ -968,14 +1014,15 @@ impl Steps {
                 ))
             })
         };
+        let path_env = std::env::var_os("PATH");
         let program = if options.absolute {
             let exe = std::env::current_exe()
                 .map_err(|e| Refusal::Io(format!("locating this binary: {e}")))?;
             let argv0 = std::env::args_os().next().map(PathBuf::from);
-            let path = launcher(&exe, std::env::var_os("PATH").as_deref(), argv0.as_deref());
+            let path = launcher(&exe, path_env.as_deref(), argv0.as_deref());
             command_word(&utf8(path, "this binary's path")?)
         } else {
-            "garnish".to_owned()
+            program_on_path(std::env::current_exe().ok().as_deref(), path_env.as_deref()).to_owned()
         };
         let config = options
             .config_path
@@ -996,7 +1043,6 @@ impl Steps {
             refresh_interval: options.refresh_interval.max(1),
             padding: options.padding,
         };
-        let found = options.absolute || on_path("garnish", std::env::var_os("PATH").as_deref());
         let existing = read_existing(&plan.settings)?;
         let unparsable = |problem| Refusal::Unparsable { path: plan.settings.clone(), problem };
         let current = settings_object(existing.as_deref().unwrap_or("")).map_err(unparsable)?;
@@ -1004,6 +1050,7 @@ impl Steps {
         let merged = merge(existing.as_deref().unwrap_or(""), &plan).map_err(unparsable)?;
         let old_command = status.and_then(|s| s.get("command")).and_then(Value::as_str);
         let command = plan.command(old_command);
+        let found = options.absolute || program_found(&command, path_env.as_deref());
         // The harness pads both sides, so the config mirrors
         // statusLine.padding doubled (SPEC § 2.1): the flag's, else the one
         // the file keeps, which the merge leaves in place.
@@ -1142,10 +1189,12 @@ impl Steps {
     pub fn notes(&self) -> Vec<String> {
         let mut notes = Vec::new();
         if !self.found {
-            notes.push(
+            notes.push(if self.command.contains("stockpot") {
+                "warning: `stockpot` is not on PATH; use --absolute to write where it is".to_owned()
+            } else {
                 "warning: `garnish` is not on PATH; run `make install` first or use --absolute"
-                    .to_owned(),
-            );
+                    .to_owned()
+            });
         }
         match &self.config {
             ConfigStep::Exists { path, padding: Some(p) } => notes.push(format!(
@@ -1183,9 +1232,18 @@ impl Steps {
     ///
     /// # Errors
     /// The first I/O failure, naming the file; whatever was written before
-    /// it stays.
+    /// it stays, and the message says what that is.
     pub fn apply(&self) -> Result<Vec<String>, Refusal> {
         let mut lines = Vec::new();
+        match self.write(&mut lines) {
+            Ok(()) => Ok(lines),
+            Err(e) if lines.is_empty() => Err(e),
+            Err(e) => Err(Refusal::Io(format!("{e}; done before that: {}", lines.join(", ")))),
+        }
+    }
+
+    /// [`Steps::apply`], one line in `lines` for each thing written.
+    fn write(&self, lines: &mut Vec<String>) -> Result<(), Refusal> {
         let settings = self.plan.settings.display();
         if self.settings_up_to_date() {
             lines.push(format!("{settings} already up to date"));
@@ -1209,7 +1267,7 @@ impl Steps {
                 .map_err(|e| Refusal::Io(format!("writing skills to {}: {e}", dir.display())))?;
             lines.push(report.summary());
         }
-        Ok(lines)
+        Ok(())
     }
 }
 
@@ -1232,6 +1290,79 @@ mod tests {
         assert_eq!(config("stockpot board --config /g.toml"), None);
         assert_eq!(command_word("/opt/stockpot"), "/opt/stockpot garnish");
         assert_eq!(command_word("/opt/garnish"), "/opt/garnish");
+    }
+
+    #[test]
+    fn a_stockpot_line_survives_a_reinstall() {
+        let mut p = plan(Path::new("/x"));
+        for line in
+            ["stockpot line", "X=1 /opt/stockpot line --config ~/g.toml", "'/a b/stockpot' line"]
+        {
+            assert_eq!(p.command(Some(line)), line);
+        }
+        assert_eq!(p.command(Some("X=1 stockpot garnish -q")), "X=1 garnish -q");
+        assert_eq!(p.command(Some("stockpot board")), "garnish");
+        p.program = "stockpot garnish".into();
+        assert_eq!(
+            p.command(Some("garnish --config /g.toml")),
+            "stockpot garnish --config /g.toml"
+        );
+        assert_eq!(p.command(Some("/o/stockpot garnish -q")), "stockpot garnish -q");
+        p.config = Some("/n.toml".into());
+        assert_eq!(p.command(Some("stockpot line -q")), "stockpot line --config /n.toml");
+        assert_eq!(p.command(None), "stockpot garnish --config /n.toml");
+    }
+
+    #[test]
+    fn inside_stockpot_the_program_is_one_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        for d in ["cellar", "bin", "other", "none"] {
+            std::fs::create_dir(at(d)).unwrap();
+        }
+        for f in ["cellar/stockpot", "other/garnish"] {
+            std::fs::write(at(f), "").unwrap();
+            std::fs::set_permissions(at(f), std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
+        let exe = at("cellar/stockpot");
+        std::os::unix::fs::symlink(&exe, at("bin/stockpot")).unwrap();
+        let program = |dir: &str| program_on_path(Some(&exe), Some(at(dir).as_os_str()));
+        assert_eq!(program("none"), "stockpot garnish");
+        assert_eq!(program("other"), "stockpot garnish", "another garnish is not this one");
+        // The link on PATH outlives the versioned file it leads to.
+        let path = at("bin");
+        let known = launcher(&exe, Some(path.as_os_str()), Some(Path::new("stockpot")));
+        assert_eq!(known, at("bin/stockpot"));
+        std::os::unix::fs::symlink(&exe, at("bin/garnish")).unwrap();
+        assert_eq!(program("bin"), "garnish");
+        assert_eq!(program_on_path(Some(&at("other/garnish")), None), "garnish");
+
+        assert!(program_found("X=1 stockpot line", Some(path.as_os_str())));
+        assert!(!program_found("stockpot line", Some(at("none").as_os_str())));
+        assert!(program_found("/anywhere/stockpot garnish", None));
+    }
+
+    #[test]
+    fn a_failed_install_says_what_it_had_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        let steps = Steps {
+            plan: plan(dir.path()),
+            existing: None,
+            merged: "{}\n".into(),
+            command: "garnish".into(),
+            config: ConfigStep::Skipped,
+            skills: Some(dir.path().join("file/skills")),
+            found: true,
+        };
+        let said = steps.apply().unwrap_err().to_string();
+        assert!(
+            said.contains("done before that: wrote ") && said.contains("settings.json"),
+            "{said}"
+        );
+        let odd = Refusal::Exists(PathBuf::from("/a\u{1b}[2J\nb")).to_string();
+        assert!(!odd.contains(['\u{1b}', '\n']), "{odd:?}");
     }
 
     fn plan(dir: &Path) -> Plan {

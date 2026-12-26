@@ -26,8 +26,11 @@ use super::{
 /// How long the worker lets a local git command run.
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long the worker lets `git fetch` run (network; opt-in only).
-const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the worker lets `git fetch` run (network; opt-in only). A fetch
+/// cut off starts from nothing the next time, so a slow link needs minutes;
+/// where pids cannot be checked, a lock may not last that long.
+const FETCH_TIMEOUT: Duration =
+    Duration::from_secs(if cfg!(target_os = "linux") { 300 } else { 20 });
 
 // A `sync` worker holds its lock through a fetch and a count and never
 // re-stamps it, so the lock must outlive both with room to spare, or the
@@ -885,11 +888,13 @@ fn fetch_if_due(ctx: &RefreshCtx<'_>, dirs: &git::Dirs, remote: &str) -> BTreeMa
         return values;
     }
     values.insert("fetch_attempt".to_owned(), now.to_string());
+    let started = std::time::SystemTime::now();
     match git::fetch(&dirs.toplevel, remote, FETCH_TIMEOUT) {
         Ok(()) => {
             values.insert("fetch_ok_at".to_owned(), now.to_string());
         }
         Err(e) => {
+            git::drop_partial_packs(dirs, started);
             // The same reduction `Entry::err` gives a failed entry: this one
             // rides in an `ok` entry the tick parses every render, and a
             // fetch talks to a server that can say anything.

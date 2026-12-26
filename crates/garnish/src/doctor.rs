@@ -735,7 +735,9 @@ fn rows(
 /// A path for a report that may be pasted into a public issue: the home
 /// directory (which carries the username) collapsed to `~`.
 fn tilde(path: &Path) -> String {
-    crate::modules::repo::tildify_path(path, crate::claude_settings::home_dir().as_deref())
+    let shown =
+        crate::modules::repo::tildify_path(path, crate::claude_settings::home_dir().as_deref());
+    crate::ansi::plain_text(&shown)
 }
 
 fn git_version() -> String {

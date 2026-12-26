@@ -28,7 +28,7 @@ pub const CACHE_DIR_ENV: &str = "GARNISH_CACHE_DIR";
 /// but still longer than a worker can hold one (a `sync` worker's fetch
 /// and count, checked where those timeouts live): only a killed worker
 /// leaves a lock there, since the tick never takes one off Linux.
-pub const LOCK_STALE_MS: i64 = if cfg!(target_os = "linux") { 60_000 } else { 30_000 };
+pub const LOCK_STALE_MS: i64 = if cfg!(target_os = "linux") { 330_000 } else { 30_000 };
 
 /// Bytes of an entry file read: a few values and at most two
 /// [`MAX_ERROR_CHARS`] texts, so anything near this is not an entry.
