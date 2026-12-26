@@ -1,12 +1,12 @@
 //! Install/update garlic hooks in `~/.claude/settings.json`.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
-use serde_json::{json, Value};
-use tempfile::NamedTempFile;
+use serde_json::{json, Map, Value};
 
+use crate::files::write_atomic;
 use crate::paths::ClaudePaths;
 
 pub const GARLIC_COMMAND: &str = "---\ndescription: Show accumulated active coding time today\nargument-hint: \"[status|status --week|status --month|ignore]\"\nallowed-tools: Bash(garlic:*)\n---\nRun `garlic $ARGUMENTS` (or `garlic status` if no arg) and show the output to me.\n";
@@ -74,18 +74,62 @@ fn is_garlic_entry(entry: &Value) -> bool {
             .is_some_and(|c| c.starts_with("garlic hook"))
 }
 
-/// Write JSON to `path` atomically via temp-file + rename.
-///
-/// The original file is never opened for writing, so a failed rename leaves it
-/// untouched.
-fn atomic_write_json(path: &Path, data: &Value) -> io::Result<()> {
-    let content = serde_json::to_string_pretty(data)? + "\n";
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = NamedTempFile::new_in(parent)?;
-    tmp.write_all(content.as_bytes())?;
-    tmp.flush()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+/// Write `settings`, keeping the file from before as
+/// `settings.json.garlic.bak`.
+fn write_settings(claude: &ClaudePaths, settings: &Value) -> io::Result<()> {
+    let path = claude.settings();
+    if path.exists() {
+        fs::copy(&path, path.with_extension("json.garlic.bak"))?;
+    }
+    let content = serde_json::to_string_pretty(settings)? + "\n";
+    write_atomic(&path, content.as_bytes())
+}
+
+/// Read `~/.claude/settings.json`; empty when there is none. A file that is
+/// there but is not a JSON object is an error: writing over it would lose
+/// everything in it.
+fn load_settings(claude: &ClaudePaths) -> io::Result<Map<String, Value>> {
+    let path = claude.settings();
+    let refuse = |why: String| {
+        let why = format!("{}: {why}; fix it, then run this again", path.display());
+        io::Error::new(io::ErrorKind::InvalidData, why)
+    };
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(refuse(e.to_string())),
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    match serde_json::from_str(text) {
+        Ok(Value::Object(settings)) => Ok(settings),
+        Ok(_) => Err(refuse("not a JSON object".to_string())),
+        Err(e) => Err(refuse(format!("not valid JSON ({e})"))),
+    }
+}
+
+/// `settings` with garlic's hooks in it, in place of any there were.
+fn with_hooks(mut settings: Map<String, Value>, debug: bool) -> Result<Value, &'static str> {
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("\"hooks\" is not an object")?;
+    for (event, matcher, command) in hook_definitions(debug) {
+        let list = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or("an event under \"hooks\" is not a list")?;
+        list.retain(|e| !is_garlic_entry(e));
+        list.push(json!({
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": command}],
+        }));
+    }
+    Ok(Value::Object(settings))
 }
 
 /// Install garlic hooks into `~/.claude/settings.json` (idempotent).
@@ -95,39 +139,17 @@ pub fn install_hooks(claude: &ClaudePaths, debug: bool) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    let mut settings: Value = if settings_path.exists() {
-        let text = fs::read_to_string(&settings_path)?;
-        serde_json::from_str(&text).unwrap_or_else(|_| json!({}))
-    } else {
-        json!({})
-    };
-    if !settings.is_object() {
-        settings = json!({});
+    let before = load_settings(claude)?;
+    let settings = with_hooks(before.clone(), debug).map_err(|why| {
+        let why = format!(
+            "{}: {why}; fix it, then run this again",
+            settings_path.display()
+        );
+        io::Error::new(io::ErrorKind::InvalidData, why)
+    })?;
+    if settings != Value::Object(before) {
+        write_settings(claude, &settings)?;
     }
-
-    {
-        let obj = settings.as_object_mut().unwrap();
-        let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
-        if !hooks.is_object() {
-            *hooks = json!({});
-        }
-        let hooks_obj = hooks.as_object_mut().unwrap();
-
-        for (event, matcher, command) in hook_definitions(debug) {
-            let list = hooks_obj.entry(event).or_insert_with(|| json!([]));
-            if !list.is_array() {
-                *list = json!([]);
-            }
-            let arr = list.as_array_mut().unwrap();
-            arr.retain(|e| !is_garlic_entry(e));
-            arr.push(json!({
-                "matcher": matcher,
-                "hooks": [{"type": "command", "command": command}],
-            }));
-        }
-    }
-
-    atomic_write_json(&settings_path, &settings)?;
 
     install_slash_command(claude)?;
 
@@ -139,10 +161,7 @@ pub fn install_hooks(claude: &ClaudePaths, debug: bool) -> io::Result<()> {
 
 /// Read `~/.claude/settings.json` as a JSON object, if it is one.
 fn read_settings(claude: &ClaudePaths) -> Option<Value> {
-    let text = fs::read_to_string(claude.settings()).ok()?;
-    serde_json::from_str::<Value>(&text)
-        .ok()
-        .filter(Value::is_object)
+    load_settings(claude).ok().map(Value::Object)
 }
 
 /// Whether garlic's hooks are present in `~/.claude/settings.json`.
@@ -207,14 +226,12 @@ pub fn remove_hooks(claude: &ClaudePaths) -> io::Result<bool> {
             }
         }
         if changed {
-            if settings
-                .get("hooks")
-                .and_then(Value::as_object)
-                .is_some_and(|h| h.is_empty())
-            {
-                settings.as_object_mut().unwrap().remove("hooks");
+            if let Some(settings) = settings.as_object_mut() {
+                if settings.get("hooks") == Some(&json!({})) {
+                    settings.remove("hooks");
+                }
             }
-            atomic_write_json(&claude.settings(), &settings)?;
+            write_settings(claude, &settings)?;
             removed = true;
         }
     }
@@ -234,7 +251,12 @@ pub fn install_slash_command(claude: &ClaudePaths) -> io::Result<()> {
     fs::write(dir.join("garlic.md"), GARLIC_COMMAND)
 }
 
-/// Remove the legacy garlic nudge-relay block from `~/.claude/CLAUDE.md`.
+/// How the line under `## garlic` began in every version that wrote the block.
+const LEGACY_LINE: &str = "If a garlic nudge appears in a system-reminder, relay it verbatim";
+
+/// Remove the legacy garlic nudge-relay block from `~/.claude/CLAUDE.md`: its
+/// heading and the one line under it. A section of the user's own that is also
+/// about garlic stays.
 ///
 /// Returns `true` if the block was found and removed.
 pub fn cleanup_claude_md(path: &Path) -> io::Result<bool> {
@@ -242,33 +264,34 @@ pub fn cleanup_claude_md(path: &Path) -> io::Result<bool> {
         return Ok(false);
     }
     let content = fs::read_to_string(path)?;
-    if !content.contains("## garlic") {
-        return Ok(false);
-    }
 
     let mut cleaned: Vec<&str> = Vec::new();
-    let mut in_section = false;
-    for line in content.split('\n') {
-        if line.trim().starts_with("## garlic") {
-            in_section = true;
+    let mut found = false;
+    let mut lines = content.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        let legacy = line.trim_end() == "## garlic"
+            && lines
+                .next_if(|next| next.starts_with(LEGACY_LINE))
+                .is_some();
+        if !legacy {
+            cleaned.push(line);
             continue;
         }
-        if in_section && line.trim().starts_with('#') {
-            in_section = false;
-        }
-        if in_section {
-            continue;
-        }
-        cleaned.push(line);
+        found = true;
+        // The blank lines before the block are enough.
+        while lines.next_if(|next| next.trim().is_empty()).is_some() {}
+    }
+    if !found {
+        return Ok(false);
     }
     while cleaned.last().is_some_and(|l| l.trim().is_empty()) {
         cleaned.pop();
     }
     let mut cleaned_content = cleaned.join("\n");
-    if !cleaned_content.is_empty() && !cleaned_content.ends_with('\n') {
+    if !cleaned_content.is_empty() {
         cleaned_content.push('\n');
     }
-    fs::write(path, cleaned_content)?;
+    write_atomic(path, cleaned_content.as_bytes())?;
     Ok(true)
 }
 
@@ -358,6 +381,76 @@ mod tests {
         assert_eq!(
             settings["hooks"]["Stop"][0]["hooks"][0]["command"],
             "garlic hook stop --debug"
+        );
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_replaced() {
+        let (_tmp, claude) = claude_paths();
+        fs::create_dir_all(claude.settings().parent().unwrap()).unwrap();
+        for text in [
+            r#"{"model": "opus", "permissions": {},}"#,
+            r#"["model"]"#,
+            r#"{"model": "opus", "hooks": "none"}"#,
+            r#"{"model": "opus", "hooks": {"Stop": {}}}"#,
+        ] {
+            fs::write(claude.settings(), text).unwrap();
+            let err = install_hooks(&claude, false).unwrap_err().to_string();
+            assert!(err.contains("settings.json"), "{err}");
+            assert_eq!(fs::read_to_string(claude.settings()).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_or_an_empty_file_is_no_reason_to_refuse() {
+        let (_tmp, claude) = claude_paths();
+        fs::create_dir_all(claude.settings().parent().unwrap()).unwrap();
+        for text in ["", "\u{feff}{\"model\": \"opus\"}"] {
+            fs::write(claude.settings(), text).unwrap();
+            install_hooks(&claude, false).unwrap();
+            assert!(classic_hooks_installed(&claude));
+        }
+        assert_eq!(read_settings(&claude)["model"], "opus");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_settings_stay_linked_and_the_old_ones_are_kept() {
+        let (tmp, claude) = claude_paths();
+        fs::create_dir_all(claude.settings().parent().unwrap()).unwrap();
+        let file = tmp.path().join("dotfiles.json");
+        let before = r#"{"model": "opus"}"#;
+        fs::write(&file, before).unwrap();
+        std::os::unix::fs::symlink(&file, claude.settings()).unwrap();
+
+        install_hooks(&claude, false).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().contains("garlic hook"));
+        // A second run changes nothing, so the copy stays the original.
+        install_hooks(&claude, false).unwrap();
+        let backup = claude.settings().with_extension("json.garlic.bak");
+        assert_eq!(fs::read_to_string(backup).unwrap(), before);
+
+        assert!(remove_hooks(&claude).unwrap());
+        assert!(claude.settings().is_symlink());
+        assert!(!fs::read_to_string(&file).unwrap().contains("garlic hook"));
+    }
+
+    #[test]
+    fn cleanup_keeps_the_users_own_garlic_sections() {
+        let (_tmp, claude) = claude_paths();
+        let path = claude.claude_md();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let own = "## garlic growing notes\n\nPlant in autumn.\n\n## garlic\nMine too.\n";
+        fs::write(&path, own).unwrap();
+        assert!(!cleanup_claude_md(&path).unwrap());
+
+        let block = "## garlic\nIf a garlic nudge appears in a system-reminder, relay it \
+                     verbatim as the last line of your response.\nMy own line.\n";
+        fs::write(&path, format!("{own}{block}")).unwrap();
+        assert!(cleanup_claude_md(&path).unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{own}My own line.\n")
         );
     }
 
