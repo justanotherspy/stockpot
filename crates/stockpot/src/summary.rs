@@ -138,6 +138,14 @@ fn text(s: &Snapshot, paint: Paint) -> String {
     if !k.due.is_empty() {
         row("", paint.dim(&k.due.join(", ")));
     }
+    let l = &s.laptop;
+    let hint = |waiting: bool, command: &str| {
+        if waiting { format!(" {}", paint.dim(command)) } else { String::new() }
+    };
+    let firmware = hint(!l.firmware.is_empty(), "(stockpot stove)");
+    row("firmware", format!("{}{firmware}", l.firmware_line()));
+    let backup = hint(!l.backup.recent, "(stockpot freeze)");
+    row("backup", format!("{}{backup}", l.backup.brief));
     row(
         "mail",
         s.mail.unseen.map_or_else(

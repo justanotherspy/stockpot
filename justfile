@@ -20,9 +20,13 @@ fmt-check:
 clippy:
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
+# The restic the backup tests run, pinned, in target/tools.
+tools:
+    scripts/test-restic.sh
+
 # Tests through nextest; extra arguments go to nextest: `just test board`.
 [positional-arguments]
-test *args:
+test *args: tools
     cargo nextest run --workspace --locked "$@"
 
 # Doctests (nextest does not run them).

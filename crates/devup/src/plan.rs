@@ -156,6 +156,7 @@ mod tests {
                 "modules/lib.sh",
                 "modules/nerd-fonts.sh",
                 "modules/node.sh",
+                "modules/restic.sh",
                 "modules/skills.sh"
             ]
         );

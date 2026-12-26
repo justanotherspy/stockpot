@@ -30,6 +30,10 @@
     "description": "gocryptfs built from source into /usr/local/bin",
     "script": "modules/gocryptfs.sh"
   },
+  "restic": {
+    "description": "restic, which stockpot freeze and thaw run (in ~/.local/share/stockpot)",
+    "script": "modules/restic.sh"
+  },
   "golangci-lint": {
     "description": "golangci-lint via its official install script",
     "script": "modules/golangci-lint.sh"
