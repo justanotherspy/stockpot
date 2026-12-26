@@ -291,6 +291,18 @@ pub struct Report {
     pub reviews_fingerprint: String,
     #[serde(skip)]
     pub reviews_only: bool,
+    /// How many checks succeeded.
+    pub passed: usize,
+    /// Checks of other apps that have not finished, by name.
+    pub pending: Vec<String>,
+    /// Runs that ended without running a job, and why: `CI (cancelled)`.
+    pub unverified: Vec<String>,
+    /// The commit whose checks these are; empty when they were not read.
+    pub checks_sha: String,
+    /// The reviews were read, so an empty list means there are none.
+    pub reviews_read: bool,
+    /// Why the reviews are missing.
+    pub reviews_error: String,
     #[serde(deserialize_with = "go_time")]
     pub checked_at: Option<Timestamp>,
 }
@@ -304,7 +316,33 @@ impl Report {
     /// Nothing is still running.
     #[must_use]
     pub const fn is_terminal(&self) -> bool {
-        self.running_jobs.is_empty()
+        self.running_jobs.is_empty() && self.pending.is_empty()
+    }
+
+    /// Not one check was found, which right after a push only means that they
+    /// have not started.
+    #[must_use]
+    pub const fn has_no_checks(&self) -> bool {
+        self.is_terminal()
+            && !self.has_failures()
+            && self.passed == 0
+            && self.cancelled_jobs.is_empty()
+            && self.unverified.is_empty()
+    }
+
+    /// `failing`, `running`, `passing` or `unknown`. It passes only when
+    /// something did and nothing was cancelled or never ran.
+    #[must_use]
+    pub const fn verdict(&self) -> &'static str {
+        if self.has_failures() {
+            "failing"
+        } else if !self.is_terminal() {
+            "running"
+        } else if self.passed > 0 && self.cancelled_jobs.is_empty() && self.unverified.is_empty() {
+            "passing"
+        } else {
+            "unknown"
+        }
     }
 }
 

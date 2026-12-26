@@ -30,8 +30,9 @@ pub struct Step {
 
 #[derive(Debug)]
 pub enum Fact {
-    Space(Vec<devup::Space>),
-    Plan(Vec<devup::PlanItem>),
+    /// With the number it was asked for by.
+    Space(u64, Vec<devup::Space>),
+    Plan(Result<Vec<devup::PlanItem>, String>),
     Steps(Vec<Step>),
     Line(Box<Config>),
 }
@@ -40,8 +41,9 @@ pub enum Fact {
 pub enum Ask {
     /// Everything quick.
     All,
-    /// Disk space, which takes a moment and reads a lot.
-    Space,
+    /// Disk space, which takes a moment and reads a lot. The answer carries the
+    /// number.
+    Space(u64),
 }
 
 /// A thread that answers questions, so that the screen never waits.
@@ -51,17 +53,21 @@ pub fn answer() -> (mpsc::Sender<Ask>, mpsc::Receiver<Fact>) {
     std::thread::spawn(move || {
         while let Ok(what) = asked.recv() {
             let facts = match what {
-                Ask::Space => {
+                Ask::Space(number) => {
                     // On its own thread: the rest is not to wait for it.
                     let tell = tell.clone();
-                    std::thread::spawn(move || tell.send(Fact::Space(devup::space())));
+                    std::thread::spawn(move || tell.send(Fact::Space(number, devup::space())));
                     continue;
                 }
                 Ask::All => {
                     let line = garnish::config::load(None, &SCHEMAS).config;
-                    let plan = if devup::supported() { devup::plan() } else { Ok(Vec::new()) };
+                    let plan = if devup::supported() {
+                        devup::plan().map_err(|e| format!("{e:#}"))
+                    } else {
+                        Err("restock only works on Pop!_OS".to_owned())
+                    };
                     if tell.send(Fact::Line(Box::new(line))).is_err()
-                        || tell.send(Fact::Plan(plan.unwrap_or_default())).is_err()
+                        || tell.send(Fact::Plan(plan)).is_err()
                     {
                         return;
                     }

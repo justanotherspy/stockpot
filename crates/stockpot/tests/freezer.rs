@@ -376,6 +376,79 @@ fn an_unreadable_file_is_named() {
     assert!(said.contains("without 1 unreadable"), "{said}");
 }
 
+#[test]
+fn a_name_that_is_not_utf8_does_not_stop_the_rest() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let world = furnished();
+    let odd = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    let skipped = std::ffi::OsStr::from_bytes(b"d\xe9p");
+    fs::write(world.home().join("Documents").join(odd), "odd").unwrap();
+    let project = world.home().join("repos").join(skipped);
+    fs::create_dir_all(project.join("node_modules/x")).unwrap();
+    fs::write(project.join("main.js"), "mine").unwrap();
+    world.freeze(&["--to", "~/safe"]).good();
+    let said = world.thaw(&["--to", "~/back"]).good();
+    assert!(said.contains("not UTF-8"), "{said}");
+    let back = world.home().join("back");
+    assert_eq!(fs::read_to_string(back.join("Documents").join(odd)).unwrap(), "odd");
+    assert!(back.join("repos").join(skipped).join("main.js").exists());
+    assert!(!back.join("repos").join(skipped).join("node_modules").exists());
+}
+
+#[test]
+fn a_backup_from_the_future_is_not_the_newest() {
+    let world = furnished();
+    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    let mut restic = Command::new("restic");
+    world.dress(&mut restic);
+    let program = restic.get_envs().find(|(k, _)| *k == "STOCKPOT_RESTIC").unwrap().1.unwrap();
+    let mut restic = Command::new(program);
+    let done = restic
+        .args([
+            "backup",
+            "--tag",
+            &format!("home={}", world.home().display()),
+            "--time",
+            "2099-01-01 00:00:00",
+            "--repo",
+        ])
+        .arg(world.home().join("safe/repo"))
+        .arg(world.home().join("Loose"))
+        .env("RESTIC_PASSWORD", PASS)
+        .env("HOME", world.home())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let said = world.thaw(&["--to", "~/back"]).good();
+    assert!(said.contains("in the future"), "{said}");
+    assert!(world.home().join("back/Documents/plan.txt").exists());
+    assert!(!world.home().join("back/Loose").exists());
+}
+
+#[test]
+fn nothing_to_back_up_leaves_no_folder_behind() {
+    let world = World::new();
+    let said = world.freeze(&["--to", "~/safe", "--groups", "documents"]).bad();
+    assert!(said.contains("nothing of that to back up"), "{said}");
+    assert!(!world.home().join("safe").exists());
+}
+
+/// A cargo or npm named by the checkout someone stands in must not run.
+#[test]
+fn package_lists_are_made_from_the_home_directory() {
+    let world = furnished();
+    world.tool("cargo", "pwd");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_stockpot"));
+    command.args(["freeze", "--yes", "--passphrase-stdin", "--to", "~/safe"]);
+    world.dress(&mut command);
+    command.current_dir(world.home().join("repos/tool"));
+    feed(command, PASS).good();
+    let list = world.home().join(".local/state/stockpot/packages/cargo.txt");
+    let list = fs::read_to_string(list).unwrap();
+    let home = world.home().canonicalize().unwrap();
+    assert_eq!(list.lines().last(), home.to_str(), "{list}");
+}
+
 const FWUPD: &str = r#"
 echo "$*" >> "$HOME/../fwupd.log"
 case "$*" in
@@ -435,7 +508,11 @@ fn firmware_waits_for_power_a_backup_and_a_yes() {
     assert!(world.typed("stove --apply reader", "").bad().contains("30%"));
     world.power(true, 90);
 
+    // One that leaves out something usual is not enough by itself.
     world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    let said = world.typed("stove --apply engine", "n\nn\n").bad();
+    assert!(said.contains("does not have your config"), "{said}");
+    world.freeze(&["--groups", "documents,config"]).good();
     // A backup on the same disk needs a copy elsewhere.
     let said = world.typed("stove --apply engine", "n\n").bad();
     assert!(said.contains("somewhere else"), "{said}");
@@ -489,6 +566,8 @@ fn restock_mentions_firmware_and_the_backup_and_touches_neither() {
     }
     assert!(!restock("ok").contains("firmware"));
     world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    assert!(restock("").contains("backup    checked just now, without config"));
+    world.freeze(&["--groups", "documents,config"]).good();
     let said = restock("");
     assert!(said.contains("backup    checked just now\n"), "{said}");
     assert!(installed(&world).is_empty());

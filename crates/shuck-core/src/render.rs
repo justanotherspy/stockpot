@@ -42,7 +42,9 @@ pub fn report_text(r: &Report) -> String {
     write_header(&mut out, r);
 
     if r.reviews_only {
-        if r.reviews.is_empty() {
+        if !r.reviews_error.is_empty() {
+            let _ = writeln!(out, "\n⚠ the reviews could not be read: {}", r.reviews_error);
+        } else if r.reviews.is_empty() {
             out.push_str("\n(no reviews)\n");
         } else {
             write_reviews(&mut out, &r.reviews);
@@ -52,10 +54,15 @@ pub fn report_text(r: &Report) -> String {
 
     write_summary(&mut out, r);
     if !r.has_failures() && r.cancelled_jobs.is_empty() {
-        if r.is_terminal() {
-            let _ = writeln!(out, "\n✓ {}", all_clear_label(r));
-        } else {
-            out.push_str("\n⏳ no failures yet — some checks are still running\n");
+        match r.verdict() {
+            "passing" => {
+                let _ = writeln!(out, "\n✓ {}", all_clear_label(r));
+            }
+            "running" => out.push_str("\n⏳ no failures yet — some checks are still running\n"),
+            _ if r.unverified.is_empty() => {
+                out.push_str("\n? nothing failed, but no check has passed on this commit either\n");
+            }
+            _ => out.push_str("\n? nothing failed, but not everything ran\n"),
         }
     } else {
         for job in &r.failed_jobs {
@@ -64,9 +71,18 @@ pub fn report_text(r: &Report) -> String {
         write_other(&mut out, &r.other_checks);
         write_cancelled(&mut out, &r.cancelled_jobs);
     }
+    if !r.unverified.is_empty() {
+        let _ = writeln!(out, "\nNot verified: {}", r.unverified.join(", "));
+    }
     write_running(&mut out, &r.running_jobs);
+    if !r.pending.is_empty() {
+        let _ = writeln!(out, "\nNot finished: {}", r.pending.join(", "));
+    }
     write_artifacts(&mut out, &r.artifacts);
     write_reviews(&mut out, &r.reviews);
+    if !r.reviews_error.is_empty() {
+        let _ = writeln!(out, "\n⚠ the reviews could not be read: {}", r.reviews_error);
+    }
     out
 }
 
@@ -77,6 +93,7 @@ fn write_summary(out: &mut String, r: &Report) {
         (r.cancelled_jobs.len(), "cancelled"),
         (r.other_checks.len(), "other failed"),
         (r.running_jobs.len(), "running"),
+        (r.pending.len(), "pending"),
     ]
     .iter()
     .filter(|(n, _)| *n > 0)

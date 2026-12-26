@@ -10,9 +10,7 @@ use shuck_core::{
     distil, golang, logs,
     model::{FailedStep, JobResult, Report, Review, is_cancelled_conclusion},
 };
-use shuck_gh::{cache, gh::Client, target::Target};
-
-use crate::token;
+use shuck_gh::{cache, gh::Client, target::Target, token};
 
 /// How long an untouched pull request entry stays in the cache.
 const PR_TTL: Duration = Duration::from_secs(3600);
@@ -117,9 +115,19 @@ pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
             );
         }
         let mut report = load_offline(tgt)?;
+        let what = format!("{}/{}#{}", tgt.owner, tgt.repo, tgt.number);
+        // Each half of the entry is written by a command of its own.
+        if !o.reviews_only && report.checks_sha != report.pr.head_sha {
+            bail!("the checks of {what} at its last known commit are not cached; run online first");
+        }
+        if o.reviews_only && !report.reviews_read {
+            bail!("the reviews of {what} are not cached; run online first");
+        }
         if o.ci_only {
             report.reviews.clear();
             report.reviews_fingerprint.clear();
+        } else if !report.reviews_read {
+            report.reviews_error = "not cached; run online first".to_owned();
         }
         if o.reviews_only {
             report.reviews_only = true;
@@ -186,7 +194,7 @@ impl App<'_> {
         if !self.o.reviews_only {
             let mut jobs = self.client.list_jobs(owner, repo, &pr.head_sha)?;
             let mut other = self.client.other_checks(owner, repo, &pr.head_sha)?;
-            other.append(&mut jobs.broken);
+            other.failed.append(&mut jobs.broken);
             // A finished job's log never changes: on the same commit the cached
             // one is parsed again under the current flags.
             let same = cached.as_ref().is_some_and(|c| c.pr.head_sha == pr.head_sha);
@@ -196,26 +204,47 @@ impl App<'_> {
             report.failed_jobs = jobs.failed;
             report.cancelled_jobs = jobs.cancelled;
             report.running_jobs = jobs.running;
-            report.other_checks = other;
+            report.other_checks = other.failed;
+            report.pending = other.pending;
+            report.unverified = jobs.unverified;
+            report.passed = jobs.passed.saturating_add(other.passed);
+            report.checks_sha.clone_from(&pr.head_sha);
         }
         report.pr = pr;
         if !self.o.ci_only {
-            self.attach_reviews(owner, repo, number, cached.as_ref(), &mut report);
+            match self.reviews(owner, repo, number, cached.as_ref()) {
+                Ok((fingerprint, reviews)) => {
+                    report.reviews = reviews;
+                    report.reviews_fingerprint = fingerprint;
+                    report.reviews_read = true;
+                }
+                // They are all that was asked for.
+                Err(e) if self.o.reviews_only => return Err(e.wrap_err("read the reviews")),
+                Err(e) => {
+                    warn("read the reviews", &e);
+                    report.reviews_error = format!("{e:#}");
+                }
+            }
         }
         if !self.o.no_cache {
             // `logs` and `reviews` each keep the other's half of the entry.
-            let mut keep = report.clone();
+            let mut keep = Report { reviews_error: String::new(), ..report.clone() };
             if let Some(c) = cached {
                 if self.o.reviews_only {
                     keep.failed_jobs = c.failed_jobs;
                     keep.cancelled_jobs = c.cancelled_jobs;
                     keep.running_jobs = c.running_jobs;
                     keep.other_checks = c.other_checks;
+                    keep.pending = c.pending;
+                    keep.unverified = c.unverified;
+                    keep.passed = c.passed;
+                    keep.checks_sha = c.checks_sha;
                     keep.run = c.run;
                 }
-                if self.o.ci_only {
+                if !report.reviews_read {
                     keep.reviews = c.reviews;
                     keep.reviews_fingerprint = c.reviews_fingerprint;
+                    keep.reviews_read = c.reviews_read;
                 }
             }
             if let Err(e) = cache::save(&keep) {
@@ -226,30 +255,23 @@ impl App<'_> {
     }
 
     /// Fetches the reviews, or reuses the cached ones while the cheap
-    /// fingerprint says nothing changed. A failure costs the reviews only.
-    fn attach_reviews(
+    /// fingerprint says nothing changed.
+    fn reviews(
         &self,
         owner: &str,
         repo: &str,
         number: u64,
         cached: Option<&Report>,
-        report: &mut Report,
-    ) {
-        let fingerprint = match self.client.reviews_fingerprint(owner, repo, number) {
-            Ok(f) => f,
-            Err(e) => return warn("check reviews", &e),
-        };
+    ) -> Result<(String, Vec<Review>)> {
+        let fingerprint = self.client.reviews_fingerprint(owner, repo, number)?;
         let kept: Option<&Vec<Review>> = cached
             .filter(|c| c.reviews_fingerprint == fingerprint && !c.reviews.is_empty())
             .map(|c| &c.reviews);
-        report.reviews = match kept {
+        let reviews = match kept {
             Some(reviews) => reviews.clone(),
-            None => match self.client.pr_reviews(owner, repo, number, self.comment_limit) {
-                Ok(reviews) => reviews,
-                Err(e) => return warn("fetch reviews", &e),
-            },
+            None => self.client.pr_reviews(owner, repo, number, self.comment_limit)?,
         };
-        report.reviews_fingerprint = fingerprint;
+        Ok((fingerprint, reviews))
     }
 
     fn run_report(&self, tgt: &Target) -> Result<Report> {
@@ -270,6 +292,9 @@ impl App<'_> {
             failed_jobs: jobs.failed,
             cancelled_jobs: jobs.cancelled,
             running_jobs: jobs.running,
+            other_checks: jobs.broken,
+            unverified: jobs.unverified,
+            passed: jobs.passed,
             checked_at: Some(Timestamp::now()),
             ..Report::default()
         })

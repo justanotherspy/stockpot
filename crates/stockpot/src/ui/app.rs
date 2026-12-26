@@ -20,6 +20,7 @@ use super::{
     catalog::{ENTRIES, Entry, How, Kind},
     facts::{self, Step},
     job::{Job, State},
+    screen::quoted,
     tools::{HOME, LAPTOP, LINE, SETUP, TOOLS},
 };
 use crate::{snapshot::Snapshot, theme};
@@ -239,10 +240,13 @@ pub struct App {
     pub snapshot: Option<(Snapshot, Instant)>,
     /// The snapshot is being taken again.
     pub looking: bool,
-    pub plan: Vec<devup::PlanItem>,
+    /// The plan, why there is none, or nothing yet.
+    pub plan: Option<Result<Vec<devup::PlanItem>, String>>,
     pub space: Option<Vec<devup::Space>>,
     /// Disk space is being measured.
     pub sizing: bool,
+    /// Which measurement counts: one from before a change is old news.
+    pub measure: u64,
     pub steps: Option<Vec<Step>>,
     /// garnish's config, for the status line's own page.
     pub line: Option<Box<garnish::config::Config>>,
@@ -308,9 +312,10 @@ impl App {
             toast: None,
             snapshot: None,
             looking: true,
-            plan: Vec::new(),
+            plan: None,
             space: None,
             sizing: false,
+            measure: 0,
             steps: None,
             line: None,
             preset: 0,
@@ -807,6 +812,11 @@ impl App {
         match self.nexts().get(next).map(|next| (next.entry, next.mark)) {
             Some((Some(entry), _)) => {
                 self.go_to(entry);
+                // What was set there on an earlier visit is not what this
+                // line offers.
+                if let (Some(form), Some(entry)) = (self.forms.get_mut(entry), ENTRIES.get(entry)) {
+                    *form = Form::new(entry);
+                }
                 self.run();
             }
             Some((None, Tone::Good)) => self.say("that one is ready", Tone::Good),
@@ -896,26 +906,37 @@ impl App {
 
     /// To the next row that has what was searched for, around the end.
     fn jump(&mut self, forward: bool) {
+        // From the last match while it is in sight. The first row in sight may
+        // be above it: the last page cannot scroll any further.
+        let height = usize::from(self.output.height).max(1);
+        let from = self.job().map_or(0, |job| {
+            job.found.filter(|at| (job.top..job.top + height).contains(at)).unwrap_or(job.top)
+        });
+        self.seek(from, forward, false);
+    }
+
+    /// To the first row with a match from `from` on, itself included if `here`.
+    fn seek(&mut self, from: usize, forward: bool, here: bool) {
         let needle = self.find.text.to_lowercase();
         let (width, height) = (usize::from(self.output.width), usize::from(self.output.height));
         let Some(job) = self.job() else { return };
         if needle.is_empty() {
             return;
         }
-        let top = job.top;
         let rows = job.rows(width);
         let last = rows.len().saturating_sub(height);
         let has = |at: &usize| {
             rows.get(*at).is_some_and(|row| row.to_string().to_lowercase().contains(&needle))
         };
         let found = if forward {
-            (top + 1..rows.len()).chain(0..=top).find(has)
+            (from + usize::from(!here)..rows.len()).chain(0..=from).find(has)
         } else {
-            (0..top).rev().chain((top..rows.len()).rev()).find(has)
+            (0..from).rev().chain((from..rows.len()).rev()).find(has)
         };
         match found {
             Some(at) => {
                 job.top = at.min(last);
+                job.found = Some(at);
                 job.follow = false;
             }
             None => self.say(format!("no {}", self.find.text), Tone::Plain),
@@ -930,12 +951,8 @@ impl App {
             }
             KeyCode::Enter => {
                 self.finding = false;
-                // From the row before the first one in sight, so that a match
-                // already on top counts.
-                if let Some(job) = self.job() {
-                    job.top = job.top.saturating_sub(1);
-                }
-                self.jump(true);
+                let top = self.job().map_or(0, |job| job.top);
+                self.seek(top, true, true);
             }
             _ => {
                 self.find.key(key);
@@ -1062,7 +1079,7 @@ impl App {
         let args = form.args(entry);
         let ask = |question: &str, yes, on_yes| Popup::Confirm {
             title: entry.name.to_lowercase(),
-            question: question.to_owned(),
+            question: format!("{question} This runs: stockpot {}", quoted(&args)),
             yes,
             run: Some(at),
             on_yes,
@@ -1387,5 +1404,43 @@ mod tests {
         press(&mut app, &[KeyCode::Down, KeyCode::Enter]);
         assert_eq!(app.entry().unwrap().1.words, ["link"]);
         assert!(matches!(app.popup, Some(Popup::Confirm { .. })));
+
+        // An option left on there does not come along.
+        press(&mut app, &[KeyCode::Esc]);
+        let (at, entry) = app.entry().unwrap();
+        for value in &mut app.forms[at].values {
+            if let Value::On(on) = value {
+                *on = true;
+            }
+        }
+        assert!(app.forms[at].args(entry).contains(&"--remove".to_owned()));
+        app.tab(SETUP);
+        app.go(0);
+        app.follow(1);
+        let Some(Popup::Confirm { question, .. }) = &app.popup else { panic!("no question") };
+        assert!(question.ends_with("This runs: stockpot link"), "{question}");
+    }
+
+    #[test]
+    fn a_search_goes_around_from_the_last_page() {
+        let mut app = app();
+        let at = place(&["doctor"]).unwrap();
+        app.go_to(at);
+        let mut job = Job::ended(Some(0), Duration::ZERO);
+        for n in 0..30 {
+            job.push(if [0, 26, 28].contains(&n) { b"match" } else { b"other" });
+        }
+        app.jobs.insert(at, job);
+        app.output = Rect::new(0, 0, 40, 10);
+        app.find.insert("match");
+        app.finding = true;
+        app.find_key(KeyEvent::from(KeyCode::Enter));
+        let mut seen = vec![app.job().unwrap().found];
+        for forward in [true, true, true, false, false] {
+            app.jump(forward);
+            seen.push(app.job().unwrap().found);
+        }
+        assert_eq!(seen, [0, 26, 28, 0, 28, 26].map(Some));
+        assert_eq!(app.job().unwrap().top, 20);
     }
 }

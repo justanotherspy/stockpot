@@ -33,6 +33,15 @@ pub struct Document {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<Artifact>,
     pub reviews: Vec<Review>,
+    /// Checks of other apps that have not finished.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_checks: Vec<String>,
+    /// Runs that ended without running a job.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unverified: Vec<String>,
+    /// Why `reviews` is empty when they could not be read.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reviews_error: String,
 }
 
 /// A workflow run or single job target.
@@ -73,6 +82,12 @@ pub struct Summary {
     pub running: usize,
     pub other_failed: usize,
     pub reviews: usize,
+    /// How many checks succeeded.
+    pub passed: usize,
+    /// `failing`, `running`, `passing` or `unknown`; left out when only the
+    /// reviews were asked for.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub verdict: &'static str,
 }
 
 /// A failed or cancelled job and its failing or interrupted steps.
@@ -226,7 +241,12 @@ pub fn new_document(r: &model::Report) -> Document {
             running: r.running_jobs.len(),
             other_failed: r.other_checks.len(),
             reviews: r.reviews.len(),
+            passed: r.passed,
+            verdict: if r.reviews_only { "" } else { r.verdict() },
         },
+        pending_checks: r.pending.clone(),
+        unverified: r.unverified.clone(),
+        reviews_error: r.reviews_error.clone(),
         failed_jobs: r.failed_jobs.iter().map(new_job).collect(),
         cancelled_jobs: r.cancelled_jobs.iter().map(new_job).collect(),
         other_checks: r

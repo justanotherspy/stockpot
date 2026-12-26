@@ -129,6 +129,8 @@ pub struct PrReviewComment {
     pub created_at: Option<Timestamp>,
     /// When it was last edited.
     pub updated_at: Option<Timestamp>,
+    /// What the author is to the repository, as in [`PrReview`].
+    pub association: String,
 }
 
 /// One pull request review's verdict.
@@ -144,6 +146,9 @@ pub struct PrReview {
     pub user_login: String,
     /// When it was submitted.
     pub submitted_at: Option<Timestamp>,
+    /// What the author is to the repository: `OWNER`, `MEMBER`,
+    /// `COLLABORATOR`, `CONTRIBUTOR`, `NONE` and others.
+    pub association: String,
 }
 
 /// The jobs of one commit or run, sorted into what shuck reports.
@@ -158,7 +163,20 @@ pub struct Jobs {
     /// Runs that ended badly without a job to show for it: a workflow file
     /// that does not parse, most often. They have no log.
     pub broken: Vec<OtherCheck>,
+    /// Runs that ended without running a job, and why: `CI (cancelled)`.
+    pub unverified: Vec<String>,
     /// How many jobs succeeded. Without one, "nothing failed" is not "passed".
+    pub passed: usize,
+}
+
+/// The checks of a commit that are not Actions jobs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Others {
+    /// The ones that failed.
+    pub failed: Vec<OtherCheck>,
+    /// The ones that have not finished, by name.
+    pub pending: Vec<String>,
+    /// How many succeeded.
     pub passed: usize,
 }
 
@@ -307,6 +325,51 @@ fn classify_jobs(run: &Value, jobs: &[Value], out: &mut Jobs) {
     }
 }
 
+/// Sorts a run by its jobs, and by its own state where those do not tell.
+fn classify_run(run: &Value, jobs: &[Value], out: &mut Jobs) {
+    let running = out.running.len();
+    classify_jobs(run, jobs, out);
+    let name = text(run, "/name");
+    let (status, conclusion) = (text(run, "/status"), text(run, "/conclusion"));
+    if !matches!(status.as_str(), "" | "completed") {
+        if out.running.len() == running {
+            // GitHub lists a job that `needs` another only once that one is
+            // done, so for a moment a run in flight has none in flight.
+            out.running.push(RunningJob {
+                name: name.clone(),
+                status,
+                workflow_name: name,
+                run_id: num(run, "/id"),
+                run_attempt: num(run, "/run_attempt"),
+                run_started_at: time(run, "/run_started_at"),
+            });
+        }
+    } else if jobs.is_empty() {
+        match conclusion.as_str() {
+            "failure" | "startup_failure" | "timed_out" => {
+                out.broken.push(OtherCheck { name, conclusion, url: text(run, "/html_url") });
+            }
+            "" | "success" | "neutral" | "skipped" => {}
+            "action_required" => out.unverified.push(format!("{name} (waits for approval)")),
+            other => out.unverified.push(format!("{name} ({other})")),
+        }
+    }
+}
+
+/// The newest run of each workflow and event: what a rerun or a newer run
+/// replaced no longer counts. A run that skipped everything replaces nothing.
+fn newest_runs(runs: &[Value]) -> Vec<&Value> {
+    let key = |r: &Value| (num(r, "/workflow_id"), text(r, "/event"));
+    let age = |r: &Value| (num(r, "/run_number"), num(r, "/run_attempt"));
+    let counts = |r: &Value| text(r, "/conclusion") != "skipped";
+    runs.iter()
+        .filter(|run| {
+            num(run, "/workflow_id") == 0
+                || !runs.iter().any(|o| key(o) == key(run) && counts(o) && age(o) > age(run))
+        })
+        .collect()
+}
+
 fn review_comment(rc: &Value) -> PrReviewComment {
     PrReviewComment {
         id: num(rc, "/id"),
@@ -322,6 +385,7 @@ fn review_comment(rc: &Value) -> PrReviewComment {
         user_login: text(rc, "/user/login"),
         created_at: time(rc, "/created_at"),
         updated_at: time(rc, "/updated_at"),
+        association: text(rc, "/author_association"),
     }
 }
 
@@ -365,6 +429,12 @@ impl Client {
         Ok(resp)
     }
 
+    /// Whether a link is on the API's own host, the only one that gets the
+    /// token.
+    fn is_ours(&self, link: &str) -> bool {
+        link.strip_prefix(&self.base).is_some_and(|path| path.starts_with('/'))
+    }
+
     /// GETs `path` (from the leading slash) as JSON.
     pub(crate) fn json(&self, path: &str) -> Result<Value> {
         let mut resp = self.get(&format!("{}{path}", self.base))?;
@@ -377,7 +447,7 @@ impl Client {
         let mut url = format!("{}{path}", self.base);
         loop {
             let mut resp = self.get(&url)?;
-            let next = next_link(&resp).filter(|n| n.starts_with(&self.base) && *n != url);
+            let next = next_link(&resp).filter(|n| self.is_ours(n) && *n != url);
             let mut v: Value = serde_json::from_slice(&body(&mut resp)?)?;
             if let Some(Value::Array(page)) = v.pointer_mut(list) {
                 out.append(page);
@@ -492,28 +562,9 @@ impl Client {
             )
             .wrap_err_with(|| format!("list workflow runs for {head_sha}"))?;
         let mut out = Jobs::default();
-        for run in &runs {
+        for run in newest_runs(&runs) {
             let jobs = self.run_jobs(owner, repo, num(run, "/id"), 0)?;
-            let running = out.running.len();
-            classify_jobs(run, &jobs, &mut out);
-            let (status, conclusion) = (text(run, "/status"), text(run, "/conclusion"));
-            if !matches!(status.as_str(), "" | "completed") && out.running.len() == running {
-                // GitHub lists a job that `needs` another only once that one is
-                // done, so for a moment a run in flight has none in flight.
-                out.running.push(RunningJob {
-                    name: text(run, "/name"),
-                    status,
-                    workflow_name: text(run, "/name"),
-                    run_id: num(run, "/id"),
-                    run_attempt: num(run, "/run_attempt"),
-                    run_started_at: time(run, "/run_started_at"),
-                });
-            } else if jobs.is_empty()
-                && matches!(conclusion.as_str(), "failure" | "startup_failure" | "timed_out")
-            {
-                let (name, url) = (text(run, "/name"), text(run, "/html_url"));
-                out.broken.push(OtherCheck { name, conclusion, url });
-            }
+            classify_run(run, &jobs, &mut out);
         }
         Ok(out)
     }
@@ -548,16 +599,15 @@ impl Client {
             head_branch: text(&run, "/head_branch"),
             workflow_name: text(&run, "/name"),
         };
-        let jobs = if job_id == 0 {
-            self.run_jobs(owner, repo, run_id, attempt)?
-        } else {
-            vec![
-                self.json(&format!("/repos/{owner}/{repo}/actions/jobs/{job_id}"))
-                    .wrap_err_with(|| format!("get job {job_id} for {owner}/{repo}"))?,
-            ]
-        };
         let mut out = Jobs::default();
-        classify_jobs(&run, &jobs, &mut out);
+        if job_id == 0 {
+            classify_run(&run, &self.run_jobs(owner, repo, run_id, attempt)?, &mut out);
+        } else {
+            let job = self
+                .json(&format!("/repos/{owner}/{repo}/actions/jobs/{job_id}"))
+                .wrap_err_with(|| format!("get job {job_id} for {owner}/{repo}"))?;
+            classify_jobs(&run, &[job], &mut out);
+        }
         Ok((info, out))
     }
 
@@ -619,7 +669,7 @@ impl Client {
                     found = Some(to);
                     break;
                 }
-                (301 | 307 | 308, Some(to)) if to.starts_with(&self.base) => url = to,
+                (301 | 307 | 308, Some(to)) if self.is_ours(&to) => url = to,
                 // A proxy in between followed the link itself: this is the log.
                 (200, _) => return log_text(&mut resp, job_id),
                 _ => {
@@ -702,12 +752,12 @@ impl Client {
             .collect())
     }
 
-    /// The failing checks that are not Actions jobs: other apps' check runs and
+    /// The checks that are not Actions jobs: other apps' check runs and
     /// old-style commit statuses. They have no logs.
     ///
     /// # Errors
     /// When a call fails.
-    pub fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Vec<OtherCheck>> {
+    pub fn other_checks(&self, owner: &str, repo: &str, sha: &str) -> Result<Others> {
         let commit = format!("/repos/{owner}/{repo}/commits/{}", enc(sha, true));
         let runs = self
             .pages(&format!("{commit}/check-runs?per_page=100"), "/check_runs")
@@ -715,26 +765,30 @@ impl Client {
         let statuses = self
             .pages(&format!("{commit}/status?per_page=100"), "/statuses")
             .wrap_err_with(|| format!("get combined status for {sha}"))?;
-        let checks = runs
-            .iter()
-            .filter(|r| {
-                text(r, "/app/slug") != "github-actions" && text(r, "/status") == "completed"
-            })
-            .filter(|r| is_failure_conclusion(&text(r, "/conclusion")))
-            .map(|r| OtherCheck {
-                name: text(r, "/name"),
-                conclusion: text(r, "/conclusion"),
-                url: text(r, "/details_url"),
-            });
-        let old = statuses
-            .iter()
-            .filter(|s| matches!(text(s, "/state").as_str(), "failure" | "error"))
-            .map(|s| OtherCheck {
-                name: text(s, "/context"),
-                conclusion: text(s, "/state"),
-                url: text(s, "/target_url"),
-            });
-        Ok(checks.chain(old).collect())
+        let mut out = Others::default();
+        for r in runs.iter().filter(|r| text(r, "/app/slug") != "github-actions") {
+            let (name, conclusion) = (text(r, "/name"), text(r, "/conclusion"));
+            if text(r, "/status") != "completed" {
+                out.pending.push(name);
+            } else if is_failure_conclusion(&conclusion) {
+                out.failed.push(OtherCheck { name, conclusion, url: text(r, "/details_url") });
+            } else if conclusion == "success" {
+                out.passed = out.passed.saturating_add(1);
+            }
+        }
+        for s in &statuses {
+            let (name, state) = (text(s, "/context"), text(s, "/state"));
+            match state.as_str() {
+                "failure" | "error" => {
+                    let url = text(s, "/target_url");
+                    out.failed.push(OtherCheck { name, conclusion: state, url });
+                }
+                "pending" => out.pending.push(name),
+                "success" => out.passed = out.passed.saturating_add(1),
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// The reviews submitted strictly after `since` (`None` keeps them all).
@@ -760,6 +814,7 @@ impl Client {
                 body: text(r, "/body"),
                 user_login: text(r, "/user/login"),
                 submitted_at: time(r, "/submitted_at"),
+                association: text(r, "/author_association"),
             })
             .filter(|r| r.submitted_at.is_some_and(|at| since.is_none_or(|s| at > s)))
             .collect())

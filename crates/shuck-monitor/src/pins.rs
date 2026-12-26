@@ -171,8 +171,14 @@ pub fn branch_touches_workflows(dir: &Path) -> bool {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
+            // The checkout may be somebody else's: nothing its configuration
+            // names is run, and nothing is fetched.
+            .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_ALLOW_PROTOCOL", "")
+            .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(std::process::Stdio::null())
             .output()
             .ok()?;
@@ -183,7 +189,7 @@ pub fn branch_touches_workflows(dir: &Path) -> bool {
     else {
         return false;
     };
-    git(&["diff", "--name-only", &format!("{base}...HEAD")])
+    git(&["diff", "--no-ext-diff", "--no-textconv", "--name-only", &format!("{base}...HEAD")])
         .is_some_and(|files| files.lines().any(is_workflow_file))
 }
 

@@ -62,6 +62,17 @@ pub fn checks() -> Vec<(Mark, &'static str, String)> {
     all.push(match setup::default_path().and_then(|p| Ok((setup::read(&p)?, p))) {
         Err(e) => (Mark::Bad, "settings", format!("{e:#}")),
         Ok((settings, path)) => match setup::wiring(&settings) {
+            (Some(line), 0)
+                if line.contains("stockpot") && !setup::hooks_from_plugin(&settings) =>
+            {
+                (
+                    Mark::Note,
+                    "settings",
+                    "the status line is wired, but no hooks are, so no time is counted (stockpot \
+                 setup wires them)"
+                        .into(),
+                )
+            }
             (Some(line), hooks) if line.contains("stockpot") => (
                 Mark::Good,
                 "settings",

@@ -13,13 +13,14 @@ use color_eyre::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
+use shuck_gh::token;
 
 use crate::{
     client::{Client, NotRunning},
     daemon::{self, Log, Options},
     event::{Event, format_feed},
     hook::run_hook,
-    protocol::{Request, Status, TargetStatus, millis},
+    protocol::{Op, Request, Status, TargetStatus, millis},
     server::AlreadyRunning,
     store::{MAX_WAIT, Paths, dir, ensure_dir, open_append},
     stream::{Stream, stream_identity},
@@ -215,12 +216,16 @@ fn say_json<T: Serialize>(body: T) -> Result<()> {
     say(&serde_json::to_string_pretty(&document(body))?)
 }
 
+/// Who reads the journal when nothing else is named: what is waiting is what
+/// `events` would show.
+const READER: &str = "cli";
+
 fn status(args: &[String]) -> Result<()> {
     let flags = Flags::parse(args, &["json", "no-start"], &[])?;
     let (json, no_start) = (flags.on("json"), flags.on("no-start"));
     let mut client = Client::new()?;
     client.auto_start = !no_start;
-    let fetched = if no_start { client.status("") } else { status_starting(&mut client) };
+    let fetched = if no_start { client.status(READER) } else { status_starting(&mut client) };
     match fetched {
         Ok(status) if json => say_json(status),
         Ok(status) => {
@@ -228,15 +233,20 @@ fn status(args: &[String]) -> Result<()> {
             Ok(())
         }
         // Not running is an answer, not a failure, in either format.
-        Err(_) if no_start && json => say_json(Status::default()),
-        Err(_) if no_start => say("shuck monitor: not running"),
+        Err(err) if no_start && err.downcast_ref::<NotRunning>().is_some() => {
+            if json {
+                say_json(Status::default())
+            } else {
+                say("shuck monitor: not running")
+            }
+        }
         Err(err) => Err(err),
     }
 }
 
 /// Asks for the status, starting a daemon with a token when there is none.
 fn status_starting(client: &mut Client) -> Result<Status> {
-    with_token(client, |c| c.status(""))
+    with_token(client, |c| c.status(READER))
 }
 
 /// Tries a call against a running daemon first and finds a token only when one
@@ -248,39 +258,11 @@ fn with_token<T>(client: &mut Client, call: impl Fn(&Client) -> Result<T>) -> Re
     client.auto_start = auto_start;
     match first {
         Err(err) if auto_start && err.downcast_ref::<NotRunning>().is_some() => {
-            client.token = resolve_token("")?;
+            client.token = token::resolve("")?;
             call(client)
         }
         answered => answered,
     }
-}
-
-/// The GitHub token: the flag, the environment, then `gh`.
-fn resolve_token(flag: &str) -> Result<String> {
-    if !flag.is_empty() {
-        return Ok(flag.to_owned());
-    }
-    for name in ["GITHUB_TOKEN", "GH_TOKEN"] {
-        if let Some(token) = std::env::var(name).ok().filter(|t| !t.is_empty()) {
-            return Ok(token);
-        }
-    }
-    let gh = std::process::Command::new("gh")
-        .args(["auth", "token"])
-        .stdin(std::process::Stdio::null())
-        .output();
-    let token = gh
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
-        .unwrap_or_default();
-    if token.is_empty() {
-        bail!(
-            "no GitHub token found: set GITHUB_TOKEN (or GH_TOKEN), run `gh auth login`, or pass \
-             --token"
-        );
-    }
-    Ok(token)
 }
 
 /// `1h2m3s`, the way Go prints a duration of whole seconds.
@@ -412,7 +394,7 @@ fn events(args: &[String]) -> Result<()> {
         raw.parse().map_err(|_| eyre!("invalid value \"{raw}\" for flag -limit: not a number"))
     })?;
     let request = Request {
-        consumer: flags.value("consumer").unwrap_or("cli").to_owned(),
+        consumer: flags.value("consumer").unwrap_or(READER).to_owned(),
         limit,
         all: flags.on("all"),
         ..Request::default()
@@ -562,7 +544,11 @@ fn run_daemon(args: &[String]) -> Result<()> {
         Log::to(Box::new(stderr()))
     };
     let run = || -> Result<()> {
-        let token = resolve_token(flags.value("token").unwrap_or(""))?;
+        // Before the token, which can take a moment: each session start asks.
+        if passive()?.call(&Request { op: Op::Ping, ..Request::default() }).is_ok() {
+            return Err(AlreadyRunning.into());
+        }
+        let token = token::resolve(flags.value("token").unwrap_or(""))?;
         let watch_ttl = match flags.duration("watch-ttl")? {
             // Zero on the command line means never, and never is negative below.
             Some(d) if d.is_zero() => SignedDuration::from_secs(-1),

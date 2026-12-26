@@ -268,6 +268,12 @@ fn audit_table() {
             format!("v5.0.0 was re-tagged — it now points at {SHA500}"),
         ),
         (
+            format!("actions/setup-go@{MOVED} # v5.1.0-rc.1"),
+            Pinned,
+            String::new(),
+            "ahead of the latest release v5.0.0".to_owned(),
+        ),
+        (
             format!("actions/checkout@{SHA422} # latest"),
             Pinned,
             String::new(),

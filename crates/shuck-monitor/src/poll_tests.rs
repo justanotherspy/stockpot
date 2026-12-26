@@ -188,7 +188,8 @@ fn a_cancelled_run_is_never_called_passing() {
     for event in &events {
         assert!(!event.title.contains("all checks passed"), "{}", event.title);
     }
-    assert!(events.iter().any(|e| e.title.contains("cancelled")), "{events:?}");
+    assert_eq!(of(&events, Kind::CiFinished).len(), 1, "{events:?}");
+    assert!(events[0].body.contains("build"), "{events:?}");
     let (_, again) = poll(&fake, st, at(420));
     assert!(again.is_empty(), "a verdict is said once: {again:?}");
 }
@@ -271,14 +272,87 @@ fn an_outside_check_that_goes_red_late_is_still_said() {
     let fake = fake();
     fake.set(|c| c.running = vec![running(99, "test")]);
     let (st, _) = poll(&fake, going(), at(60));
-    fake.set(|c| c.running.clear());
+    fake.set(|c| {
+        c.running.clear();
+        c.passed = 1;
+    });
     let (st, events) = poll(&fake, st, at(120));
     assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
     fake.set(|c| c.other = vec![vercel()]);
     let (st, events) = poll(&fake, st, at(240));
     assert_eq!(of(&events, Kind::CiFailed).len(), 1, "{events:?}");
     assert_eq!(st.verdict, "failed");
-    assert!(poll(&fake, st, at(360)).1.is_empty(), "once");
+    let (st, events) = poll(&fake, st, at(360));
+    assert!(events.is_empty(), "once");
+    // Another one is news of its own.
+    fake.set(|c| c.other.push(OtherCheck { name: "codecov".into(), ..vercel() }));
+    let (st, events) = poll(&fake, st, at(480));
+    assert_eq!(of(&events, Kind::CiFailed).len(), 1, "{events:?}");
+    assert!(events[0].body.contains("codecov") && !events[0].body.contains("vercel"));
+    assert!(poll(&fake, st, at(600)).1.is_empty(), "once");
+}
+
+#[test]
+fn a_run_that_never_ran_a_job_is_not_a_pass() {
+    let fake = fake();
+    fake.set(|c| {
+        c.passed = 1;
+        c.unverified = vec!["CI (waits for approval)".into()];
+    });
+    let (st, events) = poll(&fake, going(), at(60));
+    assert!(of(&events, Kind::CiPassed).is_empty(), "{events:?}");
+    assert_eq!(of(&events, Kind::CiFinished).len(), 1, "{events:?}");
+    assert!(events[0].body.contains("approval"), "{events:?}");
+    assert!(!st.green);
+}
+
+#[test]
+fn another_app_still_at_it_holds_the_verdict() {
+    let fake = fake();
+    fake.set(|c| {
+        c.passed = 1;
+        c.pending = vec!["vercel".into()];
+    });
+    let (st, events) = poll(&fake, going(), at(60));
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(crate::Standing::of(&st).verdict, "running");
+    fake.set(|c| c.pending.clear());
+    assert_eq!(of(&poll(&fake, st, at(120)).1, Kind::CiPassed).len(), 1);
+}
+
+#[test]
+fn checks_that_cannot_be_read_are_not_passing_nor_just_checked() {
+    let fake = fake();
+    fake.set(|c| c.passed = 1);
+    let (st, _) = poll(&fake, seen(), at(60));
+    assert_eq!(crate::Standing::of(&st).verdict, "passing");
+    fake.set(|c| c.jobs_err = Some("502".into()));
+    let (st, events) = poll(&fake, st, at(120));
+    assert!(events.is_empty(), "{events:?}");
+    let standing = crate::Standing::of(&st);
+    assert_eq!((standing.verdict.as_str(), standing.checked_at), ("unknown", Some(at(60))));
+    assert!(st.last_error.contains("502"), "{}", st.last_error);
+    fake.set(|c| c.jobs_err = None);
+    let (st, _) = poll(&fake, st, at(180));
+    assert_eq!((st.green, st.checked, st.last_error.as_str()), (true, Some(at(180)), ""));
+}
+
+#[test]
+fn checks_that_end_between_two_looks_after_a_push_are_said() {
+    let fake = fake();
+    fake.set(|c| c.pr.head_sha = "fff0000aaa".into());
+    let (st, events) = poll(&fake, seen(), now());
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(st.next_poll, Some(now() + ACTIVE_INTERVAL), "its checks start any moment");
+    fake.set(|c| c.passed = 1);
+    let (st, events) = poll(&fake, st, at(12));
+    assert!(events.is_empty(), "the next workflow may not be listed yet: {events:?}");
+    let (st, events) = poll(&fake, st, at(72));
+    assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
+    assert_eq!(st.next_poll, Some(at(72) + IDLE_INTERVAL));
+    // Without any checks the looking stops by itself.
+    let (st, _) = poll(&fake, PrState { verdict: String::new(), ..st }, at(400));
+    assert_eq!(st.next_poll, Some(at(400) + IDLE_INTERVAL));
 }
 
 #[test]
@@ -346,7 +420,10 @@ fn green_after_running_is_said_once() {
     let (st, events) = poll(&fake, going(), at(60));
     assert!(events.is_empty(), "{events:?}");
     assert_eq!(st.running, 1);
-    fake.set(|c| c.running.clear());
+    fake.set(|c| {
+        c.running.clear();
+        c.passed = 1;
+    });
     let (st, events) = poll(&fake, st, at(120));
     assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
     assert_eq!(st.verdict, "passed");
@@ -481,6 +558,7 @@ fn watermarks_come_from_github_and_not_from_this_clock() {
         body: "one blocker".into(),
         user_login: "bob".into(),
         submitted_at: Some(when),
+        association: "MEMBER".into(),
     };
     let yesterday = at(-86_400);
     fake.set(|c| c.reviews = vec![review(1, "APPROVED", yesterday)]);

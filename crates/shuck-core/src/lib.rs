@@ -12,6 +12,7 @@ pub mod jsonout;
 pub mod logs;
 pub mod model;
 pub mod pins;
+pub mod plain;
 pub mod render;
 pub mod security;
 pub mod semver;
