@@ -356,7 +356,8 @@ accounting and the nudge wording, and is sent with each request.
 - `commands.rs` — implementations of `status` (with `--week`/`--month` summaries), `statusline`, `set`, `reset`, `ignore`, `sync`, `setup`, `version`
 - `intervals.rs` — interval types (agent/user spans tagged by session) and the sweep-line that derives daily totals, the agent/user split, and concurrency
 - `config.rs` — loads/creates `~/.garlic/config.toml` with defaults
-- `state.rs` — reads/writes `~/.garlic/state.toml` under an advisory file lock, handles daily reset
+- `state.rs` — reads and changes `~/.garlic/state.toml` under an advisory file lock, handles daily reset
+- `files.rs` — replaces a file in one step, so a crash never leaves half of one
 - `engine.rs` — gap calculation, accumulation, threshold checking, and the live view that projects in-flight intervals up to now
 - `nudges.rs` — hardcoded gentle/firm/spicy message pools
 - `hooks.rs` — handlers for the `session-start`, `prompt`, `stop`, `session-end`, and `tick` hook subcommands, and the `--json` reply the plugin reads
@@ -366,7 +367,7 @@ accounting and the nudge wording, and is sent with each request.
 - `sync.rs` — local-first sync policy: pushes the day's intervals to the backend (`garlic sync`, or inline when `GARLIC_SYNC=blocking`)
 - `paths.rs` — resolves `~/.garlic` (overridable via `$GARLIC_DIR`) and `~/.claude`
 
-Runtime state lives in `~/.garlic/`: `config.toml` (settings) and `state.toml` (daily tracking, file-locked for concurrent sessions). Set `$GARLIC_DIR` to relocate it.
+Runtime state lives in `~/.garlic/`: `config.toml` (settings), `state.toml` (daily tracking) and `state.lock` (held while it is changed, for concurrent sessions). A settings or state file that cannot be parsed is moved to `<name>.damaged-<n>` and garlic starts over with a new one. Set `$GARLIC_DIR` to an absolute path to relocate the folder.
 
 The Claude Code plugin lives in [`plugins/garlic/`](plugins/garlic) and is published through [`justanotherspy/claude-plugins`](https://github.com/justanotherspy/claude-plugins), which references this repository as its source:
 
