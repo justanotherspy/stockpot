@@ -354,8 +354,10 @@ fn garlic_state_is_shared_by_token_and_survives_a_restart() {
     assert_eq!(server.request("GET", "/health", "", "").0, 200);
     assert_eq!(server.post("/drop", "", &json!({"message": "hi"})).0, 404);
     assert_eq!(server.request("GET", "/v1/state", &auth("three"), "").0, 401);
+    // Not before now, or part of it could be yesterday's.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
     let day = json!({"intervals": [
-        {"session_id": "a", "kind": "agent", "start": 1000.0, "end": 1300.0}]});
+        {"session_id": "a", "kind": "agent", "start": now, "end": now + 300.0}]});
     assert_eq!(server.post("/v1/intervals", &auth("one"), &day).0, 200);
     assert_eq!(server.stop("TERM"), 0);
 
