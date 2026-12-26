@@ -1240,7 +1240,10 @@ pub fn cmd_setup(
             );
         }
     }
-    if Remote::from_env().is_some() {
+    let remote = Remote::from_env();
+    if let Some(why) = remote.as_ref().and_then(Remote::refusal) {
+        let _ = writeln!(out, "garlic: the shared backend is not used: {why}");
+    } else if remote.is_some() {
         let _ = writeln!(
             out,
             "garlic: shared backend detected — hooks track locally and sync to it.\n\

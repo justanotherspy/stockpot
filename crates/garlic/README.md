@@ -293,6 +293,11 @@ export GARLIC_URL="https://garlic.example.com"
 export GARLIC_TOKEN="<a token configured on your backend>"
 ```
 
+The URL has to be `https://`: over plain `http://` anyone on the way could read
+the token, so garlic refuses it, keeps tracking locally, and `garlic sync` says
+why. `http://localhost` (or `127.0.0.1`, `[::1]`) is allowed, for a backend on the
+same machine or at the end of an SSH tunnel. Redirects are not followed.
+
 Every client using the same `GARLIC_TOKEN` shares one set of totals. The
 service is fully self-hostable (it just needs a Redis connection string) and
 ships with a Dockerfile and `docker-compose.yml`. See
