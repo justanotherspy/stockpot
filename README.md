@@ -9,6 +9,7 @@ stockpot shuck logs     # the failing step's log for this branch's pull request
 stockpot garlic status  # today in Claude Code
 stockpot garnish setup  # the status line's own screen
 stockpot restock --plan # what a toolchain update would do (Pop!_OS only)
+stockpot restock --clean # see what takes up space, choose what to remove
 stockpot freeze         # an encrypted, checked backup of what you choose
 stockpot thaw           # restore it, all or a part
 stockpot stove          # firmware updates, with a backup check before any goes in
