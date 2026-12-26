@@ -367,7 +367,11 @@ fn the_picker_writes_the_preset_and_offers_the_install_screen() {
     assert!(saved.contains("[[row]]"), "the preset's rows are written out: {saved}");
     let shot = snapshot(&mut app, 80, 24);
     assert!(shot.contains("Install into Claude Code"), "no statusLine yet: {shot}");
-    check("install", &mut app, 80, 24);
+    // The picture has the warning for a machine without garnish.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if !std::env::split_paths(&path).any(|dir| dir.join("garnish").exists()) {
+        check("install", &mut app, 80, 24);
+    }
     assert!(shot.contains(".claude/settings.json"), "{shot}");
     keys(&mut app, "<enter>");
     assert!(snapshot(&mut app, 80, 24).contains("statusLine block"), "asks once");

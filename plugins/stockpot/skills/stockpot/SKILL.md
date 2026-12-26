@@ -20,6 +20,8 @@ One binary with several tools inside. The first word picks the tool.
 | Which firmware updates are waiting? | `stockpot stove` |
 | What would the toolchain update do? | `stockpot restock --plan` (Pop!_OS only) |
 
+- `stockpot` alone opens a screen for people when it has a terminal. Use
+  `stockpot status`.
 - After a push, do not poll. The monitor reports the next CI failure on its own,
   with the failing step's log in it. A pull request this branch does not imply is
   added with `stockpot shuck monitor watch owner/repo 42`.

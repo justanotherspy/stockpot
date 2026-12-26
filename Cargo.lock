@@ -2623,6 +2623,7 @@ dependencies = [
  "shuck-core",
  "shuck-gh",
  "shuck-monitor",
+ "signal-hook",
  "tempfile",
  "unicode-width",
 ]
