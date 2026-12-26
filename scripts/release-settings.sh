@@ -7,8 +7,8 @@
 #   scripts/release-settings.sh
 #
 #   release environment  you approve, admins included, and only v* tags deploy
-#   rulesets             .github/rulesets: main takes pull requests with green
-#                        CI, only admins make v* tags, and those never move
+#   rulesets             .github/rulesets: main takes pull requests with signed
+#                        commits, only admins make v* tags, and those never move
 #   immutable releases   a published release's files and tag are frozen
 set -euo pipefail
 cd "$(dirname "$0")/.."

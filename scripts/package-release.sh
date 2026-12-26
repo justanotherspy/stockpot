@@ -3,7 +3,7 @@
 # stockpot-<target>.tar.gz with the binary, LICENSE and README.md, and beside
 # it stockpot-<target>.sha256 in sha256sum's format.
 #
-#   scripts/package-release.sh aarch64-apple-darwin dist
+#   scripts/package-release.sh x86_64-unknown-linux-musl dist
 #
 # The binary must already be at target/<target>/release/stockpot.
 set -euo pipefail

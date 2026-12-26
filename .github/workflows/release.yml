@@ -130,14 +130,14 @@ jobs:
       - name: Exactly the expected files, each matching its checksum
         run: |
           cd dist
-          want="$(for target in {x86_64,aarch64}-{unknown-linux-musl,apple-darwin}; do
+          want="$(for target in {x86_64,aarch64}-unknown-linux-musl; do
             printf 'stockpot-%s\n' "$target.sha256" "$target.tar.gz"
           done
           echo "stockpot-$VERSION.cdx.json")"
           diff <(LC_ALL=C sort <<< "$want") <(find . -type f -printf '%P\n' | LC_ALL=C sort)
           sha256sum --check --strict -- *.sha256
-          # Four files of one line, so every archive was in that check.
-          [ "$(cat -- *.sha256 | awk '{ print $2 }' | sort -u | wc -l)" = 4 ]
+          # Two files of one line, so every archive was in that check.
+          [ "$(cat -- *.sha256 | awk '{ print $2 }' | sort -u | wc -l)" = 2 ]
       - name: Provenance attestation
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -226,7 +226,7 @@ jobs:
   cask:
     name: render and fetch cask
     needs: [verify, publish]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read # check out the tag and the public tap
@@ -248,6 +248,8 @@ jobs:
       # this trusts the one.
       - name: Let Homebrew download and check it
         run: |
+          # The Linux image has Homebrew but not on PATH.
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           cp out/stockpot.rb homebrew-tap/Casks/stockpot.rb
           tap="$(brew --repository)/Library/Taps/justanotherspy/homebrew-tap"
           mkdir -p "$(dirname "$tap")"
