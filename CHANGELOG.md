@@ -25,7 +25,8 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 - `restock` offers to remove unused Flatpak runtimes.
 - `restock --clean` shows what apt, npm, uv, Go, old Node versions, stale Rust
   builds, logs and thumbnails take up, and asks about each before it removes
-  anything. `restock --clean --plan` only shows it.
+  anything. `restock --clean --plan` only shows it. When uv's cache is in use, it
+  names the apps to quit, and tries again or skips it.
 - `restock` only runs on Pop!_OS, the one system its modules are written for.
 - `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates

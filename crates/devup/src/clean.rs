@@ -16,6 +16,7 @@ use color_eyre::eyre::{Result, WrapErr as _, bail};
 use crate::{
     engine::{self, print},
     env::Env,
+    holders::{Holder, holders},
     me, plain,
 };
 
@@ -27,6 +28,10 @@ const KEEP_LOG: (&str, u64) = ("--vacuum-size=200M", 200 << 20);
 
 /// A build folder nobody built in for this long is left over.
 const STALE_BUILD: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+/// How many seconds uv may wait for its cache. Its own five minutes look like
+/// a hang.
+const UV_PATIENCE: &str = "10";
 
 /// Folders in the home directory that hold checkouts.
 const CODE: [&str; 5] = ["repos", "src", "code", "projects", "dev"];
@@ -63,6 +68,13 @@ impl Item {
     /// The room clearing it would give back.
     fn size(&self) -> u64 {
         size_of(&self.paths).saturating_sub(self.keeps)
+    }
+
+    /// The apps that have to go first. uv clears nothing while any uv runs,
+    /// and an MCP server started with uvx runs for as long as its app does.
+    fn users(&self) -> Vec<Holder> {
+        let cache = self.paths.first().filter(|_| self.name == "uv");
+        cache.map(|cache| holders(&cache.join(".lock"), Path::new("/proc"))).unwrap_or_default()
     }
 }
 
@@ -144,6 +156,10 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
         if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
             continue;
         }
+        if !wait_until_free(item, answers)? {
+            print("skipped\n");
+            continue;
+        }
         if let Err(error) = clear(item, env) {
             eprintln!("{}: {}: {error:#}", me(), item.name);
             failed = true;
@@ -152,6 +168,30 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
     }
     print(&format!("\nfreed {}\n", human(freed)));
     Ok(i32::from(failed))
+}
+
+/// Names the apps that use an item until they are closed. False to skip it.
+fn wait_until_free(item: &Item, answers: &mut dyn BufRead) -> Result<bool> {
+    loop {
+        let users = item.users();
+        if users.is_empty() {
+            return Ok(true);
+        }
+        print(&format!("\n{} is in use by:\n", item.what));
+        for user in &users {
+            print(&plain(&format!("  {}\n", user.line())));
+        }
+        print("Quit what is listed; closing its window may not be enough.\n");
+        print("Press Enter to try again, or s to skip: ");
+        let mut answer = String::new();
+        if answers.read_line(&mut answer)? == 0 {
+            print("\n");
+            return Ok(false);
+        }
+        if matches!(answer.trim().to_ascii_lowercase().as_str(), "s" | "skip" | "n" | "no") {
+            return Ok(false);
+        }
+    }
 }
 
 /// Clears one item.
@@ -163,6 +203,10 @@ fn clear(item: &Item, env: &Env) -> Result<()> {
             let mut command = Command::new(program);
             command.args(args);
             at_home(&mut command, env);
+            // For a uv that started since, or that `users` cannot see.
+            if *program == "uv" {
+                command.env("UV_LOCK_TIMEOUT", UV_PATIENCE);
+            }
             let status = command.status().wrap_err_with(|| format!("cannot run {program}"))?;
             if !status.success() {
                 bail!("{program} failed ({status})");
@@ -575,6 +619,51 @@ mod tests {
         assert!(find("npm", &env).is_none(), "npm is not installed here");
         tool(home.path(), "npm", "echo undefined");
         assert!(find("npm", &env).is_none(), "not a path");
+    }
+
+    /// Answers yes, then Enter for ever, and lets go of the file at the first.
+    struct Quits(Option<fs::File>, bool);
+
+    impl std::io::Read for Quits {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let answer: &[u8] = if self.1 { b"\n" } else { b"y\n" };
+            if self.1 {
+                self.0 = None;
+            }
+            self.1 = true;
+            buffer[..answer.len()].copy_from_slice(answer);
+            Ok(answer.len())
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_cache_in_use_is_skipped_or_waited_for() {
+        let (home, env) = home();
+        let (cache, next) = (home.path().join("uv"), home.path().join("next"));
+        file(&cache.join(".lock"), 5000);
+        file(&next.join("x"), 5000);
+        let open = fs::File::open(cache.join(".lock")).unwrap();
+        let found = [item("uv", vec![cache.clone()]), item("npm", vec![next.clone()])];
+        assert_eq!(ask(&found[..1], &mut "y\n".as_bytes(), &env).unwrap(), 0);
+        // Still in use after Enter, then skipped. The next one has its turn.
+        assert_eq!(ask(&found, &mut "y\n\ns\ny\n".as_bytes(), &env).unwrap(), 0);
+        assert!(cache.exists() && !next.exists());
+
+        let mut answers = std::io::BufReader::new(Quits(Some(open), false));
+        assert_eq!(ask(&found[..1], &mut answers, &env).unwrap(), 0);
+        assert!(!cache.exists());
+    }
+
+    #[test]
+    fn uv_does_not_wait_long() {
+        let (home, env) = home();
+        let said = home.path().join("said");
+        tool(home.path(), "uv", &format!("echo \"$UV_LOCK_TIMEOUT\" > '{}'", said.display()));
+        let how = How::Run(vec!["uv", "cache", "clean"]);
+        let item = Item { name: "uv", what: String::new(), paths: Vec::new(), keeps: 0, how };
+        clear(&item, &env).unwrap();
+        assert_eq!(fs::read_to_string(said).unwrap().trim(), UV_PATIENCE);
     }
 
     #[test]
