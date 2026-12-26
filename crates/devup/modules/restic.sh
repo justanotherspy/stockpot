@@ -28,7 +28,13 @@ section_restic() {
     mkdir -p "${dest%/*}" || return 1
     # Beside its place, so the last step is a rename.
     tmp="$(mktemp -d "${dest%/*}/.restic.XXXXXX")" || return 1
+    # It gets every file and the passphrase, so the maker's signature counts
+    # too, not only what GitHub says about the file.
     github_fetch restic/restic "$tag" "restic_${version}_linux_${arch}.bz2" "$tmp/restic.bz2" &&
+        github_fetch restic/restic "$tag" SHA256SUMS "$tmp/sums" &&
+        github_fetch restic/restic "$tag" SHA256SUMS.asc "$tmp/sums.asc" &&
+        verify_signed "$(dirname "$(readlink -f "$0")")/restic.asc" "$tmp/sums.asc" "$tmp/sums" &&
+        verify_sha256 "$tmp/restic.bz2" "$(awk -v f="restic_${version}_linux_${arch}.bz2" '$2==f {print $1}' "$tmp/sums")" &&
         bunzip2 "$tmp/restic.bz2" &&
         chmod 0755 "$tmp/restic" &&
         expect_version restic "$(restic_version "$tmp/restic")" "$version" &&

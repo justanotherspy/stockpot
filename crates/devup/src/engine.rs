@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -141,7 +142,7 @@ impl<'a> Engine<'a> {
                 }
                 self.run_script(script)
             }
-            None => Command::new("bash").arg("-c").arg(declarative(module)).arg("devup").status(),
+            None => self.start("bash").arg("-c").arg(declarative(module)).arg("devup").status(),
         };
         match status {
             Ok(status) if self.interrupt.stops_after(status) => Ended::Interrupted,
@@ -153,21 +154,31 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// A module's process. It starts in the home directory: a checkout someone
+    /// happens to stand in can name the cargo, and more, that would run there.
+    fn start(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        if let Some(home) = self.env.home.as_ref().filter(|home| home.is_dir()) {
+            command.current_dir(home);
+        }
+        command
+    }
+
     /// Runs a script module: a file on disk by itself, an embedded one through
     /// bash, which also works where the temp directory may not hold programs.
     fn run_script(&mut self, script: &str) -> io::Result<ExitStatus> {
         /// `ENOEXEC`: an executable without a `#!` line, which a shell runs.
         const NO_EXEC: i32 = 8;
         match self.manifest.script(script) {
-            Script::Disk(path) => match Command::new(&path).status() {
+            Script::Disk(path) => match self.start(&path).status() {
                 Err(error) if error.raw_os_error() == Some(NO_EXEC) => {
-                    Command::new("bash").arg(&path).status()
+                    self.start("bash").arg(&path).status()
                 }
                 result => result,
             },
             Script::Embedded(path, _) => {
                 let path = self.embedded_dir()?.join(path);
-                Command::new("bash").arg(path).status()
+                self.start("bash").arg(path).status()
             }
             Script::Missing(path) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -215,7 +226,12 @@ pub fn lock(state_dir: &Path) -> Result<File> {
 /// tool that is not there instead of skipping it.
 pub fn install(script: &str, variable: &str) -> io::Result<ExitStatus> {
     let scripts = write_scripts()?;
-    Command::new("bash").arg(scripts.path().join(script)).env(variable, "1").status()
+    let mut command = Command::new("bash");
+    command.arg(scripts.path().join(script)).env(variable, "1");
+    if let Some(home) = std::env::home_dir().filter(|home| home.is_dir()) {
+        command.current_dir(home);
+    }
+    command.status()
 }
 
 /// Writes every embedded script to a new directory only this user can enter.

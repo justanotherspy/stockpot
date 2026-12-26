@@ -114,8 +114,15 @@ pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
 fn backed_up(home: &Home, backup: Standing) -> Result<bool> {
     let mut backup = backup;
     if !backup.is_good() {
-        say("\nThere is no recent, checked backup. A firmware update rarely goes wrong, but when");
-        say("it does the laptop may not start again.");
+        match &backup {
+            Standing::Partial(_, without) => {
+                say(format_args!("\nThe last backup does not have your {without}."));
+            }
+            _ => say("\nThere is no recent, checked backup."),
+        }
+        say(
+            "A firmware update rarely goes wrong, but when it does the laptop may not start again.",
+        );
         if ask::yes("Make a backup now?", true)? {
             freeze::run(&Freeze::default(), home)?;
             backup = standing(home);
@@ -135,6 +142,8 @@ fn backed_up(home: &Home, backup: Standing) -> Result<bool> {
             say("\nThe backup folder is no longer where it was written.");
             ask::yes("Is it safe somewhere else?", false)
         }
+        // They were just shown what goes in and left something out.
+        Standing::Partial(..) => ask::yes("Go on with what is in that backup?", false),
         backup => Ok(backup.is_good()),
     }
 }

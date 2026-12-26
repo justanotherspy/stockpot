@@ -29,9 +29,22 @@ pub(crate) fn run(args: &Thaw, home: &Home) -> Result<()> {
     let restic = unlock(restic::find(home, args.yes)?, repo, args.passphrase_stdin)?;
     let mut snapshots = restic.snapshots()?;
     snapshots.retain(|snapshot| snapshot.home().is_some());
+    let now = jiff::Timestamp::now();
     let snapshot = match &args.snapshot {
         Some(id) => snapshots.iter().find(|s| !id.is_empty() && s.id.starts_with(id.as_str())),
-        None => snapshots.last(),
+        // restic goes by the time, and one from the future would stay the
+        // newest for good.
+        None => {
+            let ahead = snapshots.iter().rev().take_while(|s| s.is_ahead(now)).count();
+            let past = snapshots.len() - ahead;
+            if ahead > 0 && past > 0 {
+                say(format_args!(
+                    "{ahead} backup(s) have a date in the future, so a clock was wrong. This uses \
+                     the newest of the others. --list shows all, --snapshot ID takes one."
+                ));
+            }
+            snapshots.iter().take(if past > 0 { past } else { ahead }).next_back()
+        }
     }
     .ok_or_else(|| eyre!("there is no such backup in {}", from.display()))?;
     let nodes = restic.list(snapshot)?;
@@ -98,14 +111,21 @@ pub(crate) fn run(args: &Thaw, home: &Home) -> Result<()> {
     let includes = pattern_file(&includes)?;
     say("Decrypting...");
     restic.restore(snapshot, includes.path(), &to, overwrite)?;
-    // restic checked what it wrote. This is that nothing was left out.
+    // restic checked what it wrote. This is that nothing was left out. Its
+    // list does not say how a name that is not UTF-8 was really written.
+    let odd = |node: &&&Node| node.rel.to_string_lossy().contains(char::REPLACEMENT_CHARACTER);
     let missing = wanted
         .iter()
+        .filter(|node| !odd(node))
         .filter(|node| node.rel.ancestors().any(|up| covered.contains(up)))
         .filter(|node| to.join(&node.rel).symlink_metadata().is_err())
         .count();
     if missing > 0 {
         bail!("{missing} files or folders did not come back");
+    }
+    let unsure = wanted.iter().filter(odd).count();
+    if unsure > 0 {
+        say(format_args!("{unsure} name(s) are not UTF-8: look for those files yourself."));
     }
     let kept = if overwrite { 0 } else { clash.taken.len() };
     say(format_args!("Restored and checked, in {}.", home.show(&to)));

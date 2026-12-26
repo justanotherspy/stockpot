@@ -20,7 +20,7 @@ section_helm() {
         (cd "$tmp" && sha256sum --check --quiet <<<"$(awk '{print $1}' helm.sha256sum)  helm.tar.gz") &&
         tar -C "$tmp" -xzf "$tmp/helm.tar.gz" linux-amd64/helm &&
         sudo install -m 0755 "$tmp/linux-amd64/helm" /usr/local/bin/helm &&
-        helm version --short || rc=$?
+        expect_version helm "$(helm version --short 2>/dev/null)" "$latest" || rc=$?
     rm -rf "$tmp"
     return "$rc"
 }

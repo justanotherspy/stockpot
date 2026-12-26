@@ -48,6 +48,18 @@ fn is_pop(os_release: &str) -> bool {
     os_release.lines().any(|line| matches!(line.trim(), "ID=pop" | "ID=\"pop\""))
 }
 
+/// `text` for a terminal: lines and tabs stay, but nothing that colours, moves
+/// the cursor, writes the clipboard or turns the reading direction.
+/// The names of files and folders can hold anything.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    let steers = |c: char| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    text.chars().filter(|c| !steers(*c)).collect()
+}
+
 /// Runs the command line and returns the process exit code. `args[0]` is the
 /// program name, `devup` or `restock`.
 ///
@@ -98,6 +110,13 @@ pub fn install_restic() -> color_eyre::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_cannot_steer_the_terminal() {
+        assert_eq!(plain("a\tb\n"), "a\tb\n");
+        assert_eq!(plain("x\u{1b}[2J\u{1b}]52;c;eA==\u{7}y\r"), "x[2J]52;c;eA==y");
+        assert_eq!(plain("a\u{9b}2Jb\u{202e}c\u{2066}é"), "a2Jbcé");
+    }
 
     #[test]
     fn only_pop_os_is_supported() {
