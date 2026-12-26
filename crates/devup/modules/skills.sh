@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# devup module: skills — body extracted verbatim from the original section_skills.
+# devup module: skills — symlinks to skills kept in a git checkout.
 set -u
 
 section_skills() {
@@ -17,9 +17,14 @@ section_skills() {
     branch="${branch#origin/}"
     [ -n "$branch" ] || branch="$(git -C "$repo" rev-parse --abbrev-ref HEAD)"
     git -C "$repo" fetch --quiet --prune origin || return 1
-    git -C "$repo" checkout --quiet "$branch" || return 1
-    git -C "$repo" merge --ff-only "origin/$branch" || return 1
-    echo "sprites-agent-plugin: $branch @ $(git -C "$repo" rev-parse --short HEAD)"
+    # Same rule as devup's self-update: work in progress is never disturbed.
+    if [ "$(git -C "$repo" rev-parse --abbrev-ref HEAD)" != "$branch" ] ||
+        [ -n "$(git -C "$repo" status --porcelain)" ]; then
+        echo "  not on a clean $branch, linking what is checked out" >&2
+    else
+        git -C "$repo" merge --quiet --ff-only "origin/$branch" || return 1
+    fi
+    echo "sprites-agent-plugin: $(git -C "$repo" rev-parse --abbrev-ref HEAD) @ $(git -C "$repo" rev-parse --short HEAD)"
 
     mkdir -p "$dest"
     local src name d linked=0 skipped=0 pruned=0

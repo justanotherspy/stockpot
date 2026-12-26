@@ -6,14 +6,14 @@
 
 use std::{
     collections::HashMap,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     time::{Instant, SystemTime},
 };
 
-use color_eyre::eyre::Result;
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use tempfile::TempDir;
 
 use crate::{
@@ -38,9 +38,9 @@ install_completions() { # install_completions <module> <generate command>
     local gen="$2" dest
     [ -n "$gen" ] || return 0
     dest="${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/$1"
-    [ -e "$dest" ] && return 0
     mkdir -p "${dest%/*}"
     if eval "$gen" > "$dest.tmp" 2>/dev/null && [ -s "$dest.tmp" ]; then
+        if cmp -s "$dest.tmp" "$dest"; then rm -f "$dest.tmp"; return 0; fi
         mv "$dest.tmp" "$dest"
         echo "bash completions installed -> $dest"
     else
@@ -82,17 +82,21 @@ pub struct Engine<'a> {
     forced: bool,
     /// The embedded scripts, written out when the first one is needed.
     scripts: Option<TempDir>,
+    /// Held for as long as the engine lives. Modules do not inherit it.
+    _lock: File,
 }
 
 impl<'a> Engine<'a> {
-    /// Prepares a run.
+    /// Prepares a run. Fails when another one is under way.
     pub fn new(
         manifest: &'a Manifest,
         env: &'a Env,
         interrupt: &'a Interrupt,
         forced: bool,
     ) -> Result<Self> {
-        Ok(Self { manifest, env, state_dir: env.state_dir()?, interrupt, forced, scripts: None })
+        let state_dir = env.state_dir()?;
+        let lock = lock(&state_dir)?;
+        Ok(Self { manifest, env, state_dir, interrupt, forced, scripts: None, _lock: lock })
     }
 
     /// Runs `selected` in order and prints the summary. Returns the number of
@@ -187,6 +191,23 @@ impl<'a> Engine<'a> {
         fs::create_dir_all(&self.state_dir)?;
         let file = OpenOptions::new().create(true).append(true).open(self.state_dir.join(name))?;
         file.set_modified(SystemTime::now())
+    }
+}
+
+/// Takes the lock that allows one run at a time: two would race on the same
+/// trees in /usr/local and /opt. The original takes the same one.
+fn lock(state_dir: &Path) -> Result<File> {
+    let cannot = || format!("cannot write to {}", state_dir.display());
+    fs::create_dir_all(state_dir).wrap_err_with(cannot)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir.join(".lock"))
+        .wrap_err_with(cannot)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(eyre!("another devup is already running")),
+        Err(TryLockError::Error(error)) => Err(error).wrap_err_with(cannot),
     }
 }
 

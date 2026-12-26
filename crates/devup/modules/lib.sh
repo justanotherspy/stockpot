@@ -22,3 +22,80 @@ ver_norm() { # ver_norm <version-string>
     local v="${1#v}"
     printf '%s\n' "${v%%+*}"
 }
+
+# Download an installer completely, then run it with sh. Never `curl | sh`:
+# without pipefail a failed download feeds sh an empty script, which exits 0
+# and gets the module recorded as a success.
+run_installer() { # run_installer <url> [args...]
+    local url="$1" tmp rc=0
+    shift
+    tmp="$(mktemp)" || return 1
+    if curl -fsSL "$url" -o "$tmp" && [ -s "$tmp" ]; then
+        sh "$tmp" "$@" || rc=$?
+    else
+        echo "could not download installer: $url" >&2
+        rc=1
+    fi
+    rm -f "$tmp"
+    return "$rc"
+}
+
+verify_sha256() { # verify_sha256 <file> <hex digest>
+    if [ -z "$2" ] || ! sha256sum --check --status <<<"$2  $1"; then
+        echo "checksum verification failed: ${1##*/}" >&2
+        return 1
+    fi
+}
+
+# Download a release asset and check it against the sha256 GitHub publishes
+# for it. Fails closed: no digest, no install. gh is used when it works
+# because the anonymous API allows only 60 requests an hour.
+github_fetch() { # github_fetch <owner/repo> <tag> <asset> <dest>
+    local api="repos/$1/releases/tags/$2" json digest
+    json="$(gh api "$api" 2>/dev/null)" ||
+        json="$(curl -fsSL "https://api.github.com/$api")" || return 1
+    # Asset names are matched ignoring case, as GitHub's download URLs are:
+    # projects do rename Linux to linux between releases.
+    digest="$(jq -r --arg n "$3" '.assets[]
+        | select((.name | ascii_downcase) == ($n | ascii_downcase))
+        | .digest // empty' <<<"$json")"
+    case "$digest" in
+        sha256:?*) ;;
+        *) echo "no published sha256 for $3 in $1 $2" >&2; return 1 ;;
+    esac
+    curl -fsSL "https://github.com/$1/releases/download/${2//\//%2F}/$3" -o "$4" &&
+        verify_sha256 "$4" "${digest#sha256:}"
+}
+
+# Fail when a tool does not report the version just installed: a success
+# must mean the update took, not merely that no command complained.
+expect_version() { # expect_version <name> <reported> <wanted>
+    if [ "$(ver_norm "$2")" = "$(ver_norm "$3")" ]; then
+        echo "$1 updated to $2"
+    else
+        echo "$1 still reports '${2:-nothing}' after installing $3" >&2
+        return 1
+    fi
+}
+
+# Replace a root-owned tree with one from a tarball. The new tree is fully
+# unpacked beside the old one first, so a bad archive, a full disk or Ctrl-C
+# cannot leave the host without the tool.
+swap_tree() { # swap_tree <tarball> <top dir in tarball> <dest>
+    local stage="$3.devup-new" old="$3.devup-old"
+    if ! { sudo rm -rf "$stage" "$old" &&
+        sudo mkdir -p "$stage" &&
+        sudo tar -C "$stage" --no-same-owner -xzf "$1" &&
+        sudo test -d "$stage/$2"; }; then
+        sudo rm -rf "$stage"
+        return 1
+    fi
+    if [ -e "$3" ]; then
+        sudo mv "$3" "$old" || return 1
+    fi
+    if ! sudo mv "$stage/$2" "$3"; then
+        [ ! -e "$old" ] || sudo mv "$old" "$3"
+        return 1
+    fi
+    sudo rm -rf "$stage" "$old"
+}

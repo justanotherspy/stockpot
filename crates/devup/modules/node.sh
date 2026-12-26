@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# devup module: node — body extracted verbatim from the original section_node.
+# devup module: node — nvm, Node LTS and the ~/.local/bin links.
 set -u
 
 section_node() {
@@ -37,8 +37,14 @@ section_node() {
     # corepack provides the pnpm/yarn shims inside each node version's bin;
     # without this a fresh LTS has neither, and the symlink refresh below
     # would leave ~/.local/bin/pnpm and yarn pointing at the old version.
-    "$bin/corepack" enable --install-directory "$bin" 2>/dev/null ||
-        echo "corepack enable failed (pnpm/yarn shims not refreshed)" >&2
+    # Node stopped bundling corepack in 25, so there it comes from npm.
+    # PATH, because npm's own shebang has to find this node.
+    if [ "$(cut -d. -f1 <<<"${ver#v}")" -ge 25 ]; then
+        PATH="$bin:$PATH" npm install --global --silent corepack@latest ||
+            { echo "could not install corepack for $ver" >&2; return 1; }
+    fi
+    PATH="$bin:$PATH" corepack enable --install-directory "$bin" ||
+        { echo "corepack enable failed (pnpm/yarn shims not refreshed)" >&2; return 1; }
     mkdir -p "$HOME/.local/bin"
     for t in node npm npx corepack pnpm yarn; do
         [ -e "$bin/$t" ] && ln -sf "$bin/$t" "$HOME/.local/bin/$t"

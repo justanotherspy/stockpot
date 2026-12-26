@@ -128,6 +128,7 @@ fn a_bare_run() {
     for expected in [
         "== stdin ==\u{1b}[0m\n+ read -r x; echo \"read: $x\"\nread: typed\n",
         "+ echo \"$X $PWD\"\nit's /\n+ echo a\na\n+ echo b\nb\n",
+        "ran future\n",
         "hello lib\n",
         "no shebang\n",
         "bash completions installed -> $HOME/.local/share/bash-completion/completions/comp\n",
@@ -136,7 +137,7 @@ fn a_bare_run() {
     ] {
         assert!(first.stdout.contains(expected), "{expected:?} is not in\n{}", first.stdout);
     }
-    for unexpected in ["ran fresh\n", "ran future\n", "never\n", "+ echo never"] {
+    for unexpected in ["ran fresh\n", "never\n", "+ echo never"] {
         assert!(!first.stdout.contains(unexpected), "{unexpected:?} is in\n{}", first.stdout);
     }
     // The second run finds the stamps and completions of the first.
@@ -179,11 +180,35 @@ fn usage() {
         assert_eq!((rust.code, bash.code), (Some(0), Some(0)));
         // The port says more, but still has every usage line.
         let usage = bash.stdout.split("Usage:\n").nth(1).unwrap().split("\n\n").next().unwrap();
-        assert_eq!(usage.lines().count(), 4);
-        for line in usage.lines() {
+        assert_eq!(usage.lines().count(), 7);
+        // `--doctor` (two lines) checks the laptop devup was written for and
+        // is not part of the port.
+        let ported = usage
+            .lines()
+            .filter(|line| !line.contains("--doctor") && !line.contains("broken commands"));
+        for line in ported {
             assert!(rust.stdout.contains(line), "{line}");
         }
     }
+}
+
+/// One run at a time, whichever of the two is running.
+#[test]
+fn a_second_run_is_refused() {
+    let Some(world) = world() else { return };
+    let mut locks = Vec::new();
+    for home in ["bash", "rust"] {
+        let path = world.home(home).join(".local/state/devup/.lock");
+        let file = std::fs::File::create(path).unwrap();
+        file.lock().unwrap();
+        locks.push(file);
+    }
+    let (bash, rust) = both(&world, &["ok"], "");
+    assert_eq!(rust, bash);
+    assert_eq!(rust.code, Some(1));
+    assert_eq!(rust.stderr, "devup: another devup is already running\n");
+    // A plan runs nothing, so it does not wait for anyone.
+    assert_eq!(both(&world, &["--plan"], "").1.code, Some(0));
 }
 
 /// The manifest that ships: the names, in order.
@@ -195,5 +220,5 @@ fn the_real_list() {
     let (bash, _) = both(&world, &["--list"], "");
     let embedded = world.command(Path::new(common::PORT), "rust", &["--list"]).output().unwrap();
     assert_eq!(world.read("rust", &embedded), bash);
-    assert_eq!(bash.stdout.lines().count(), 26);
+    assert_eq!(bash.stdout.lines().count(), 30);
 }

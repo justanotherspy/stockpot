@@ -69,12 +69,13 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
 }
 
 /// The age in seconds of a module's last success and its cadence, when a bare
-/// run would skip it for that.
+/// run would skip it for that. A stamp from the future does not count: the
+/// clock was wrong when it was written.
 pub fn fresh<'m>(module: &'m Module, state_dir: &Path) -> Option<(i64, &'m str)> {
     let cadence = module.cadence.as_deref()?;
     let window = format::cadence_seconds(cadence)?;
     let age = age(module, state_dir)?;
-    (age < window).then_some((age, cadence))
+    (0..window).contains(&age).then_some((age, cadence))
 }
 
 /// Seconds since a module's last success. Negative when the clock went back.
@@ -153,6 +154,7 @@ mod tests {
                 "modules/blesh.sh",
                 "modules/claude.sh",
                 "modules/lib.sh",
+                "modules/nerd-fonts.sh",
                 "modules/node.sh",
                 "modules/skills.sh"
             ]

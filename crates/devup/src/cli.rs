@@ -24,7 +24,7 @@ Usage:
   devup                    self-update, then run every module
   devup go node            run only the named modules
   devup --list             show available modules
-  devup --plan             show what a run would do, without running anything
+  devup --plan [names]     show what a run would do, without running it
   devup --no-self-update   skip the repo pull (for testing local changes)
 
 Options:

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # devup module: awscli — official installer with --update.
 set -u
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+aws_version() { aws --version 2>/dev/null | sed -n 's|^aws-cli/\([^ ]*\).*|\1|p'; }
 
 section_awscli() {
     # AWS releases near-daily; the latest version is the top entry of the
@@ -10,7 +14,7 @@ section_awscli() {
     command -v aws >/dev/null || return 90
     command -v unzip >/dev/null || { echo "unzip is required (sudo apt install unzip)" >&2; return 1; }
     local current latest tmp rc=0
-    current="$(aws --version 2>/dev/null | sed -n 's|^aws-cli/\([^ ]*\).*|\1|p')"
+    current="$(aws_version)"
     # grep -m1 closes the pipe early, making curl print a spurious "(23)
     # Failure writing output" — hence the 2>/dev/null on curl only.
     latest="$(curl -fsSL https://raw.githubusercontent.com/aws/aws-cli/v2/CHANGELOG.rst 2>/dev/null | grep -m1 -oE '^2\.[0-9]+\.[0-9]+')"
@@ -27,7 +31,7 @@ section_awscli() {
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$tmp/awscliv2.zip" &&
         unzip -q "$tmp/awscliv2.zip" -d "$tmp" &&
         sudo "$tmp/aws/install" --update &&
-        aws --version || rc=$?
+        expect_version aws-cli "$(aws_version)" "$latest" || rc=$?
     rm -rf "$tmp"
     return "$rc"
 }

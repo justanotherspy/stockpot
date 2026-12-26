@@ -19,6 +19,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/claude.sh", include_str!("../modules/claude.sh")),
     ("modules/go.sh", include_str!("../modules/go.sh")),
     ("modules/gobin.sh", include_str!("../modules/gobin.sh")),
+    ("modules/gocryptfs.sh", include_str!("../modules/gocryptfs.sh")),
     ("modules/golangci-lint.sh", include_str!("../modules/golangci-lint.sh")),
     ("modules/hadolint.sh", include_str!("../modules/hadolint.sh")),
     ("modules/helm.sh", include_str!("../modules/helm.sh")),
@@ -27,6 +28,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/kustomize.sh", include_str!("../modules/kustomize.sh")),
     ("modules/lazygit.sh", include_str!("../modules/lazygit.sh")),
     ("modules/lib.sh", include_str!("../modules/lib.sh")),
+    ("modules/nerd-fonts.sh", include_str!("../modules/nerd-fonts.sh")),
     ("modules/node.sh", include_str!("../modules/node.sh")),
     ("modules/nvim.sh", include_str!("../modules/nvim.sh")),
     ("modules/ollama.sh", include_str!("../modules/ollama.sh")),
@@ -268,7 +270,7 @@ mod tests {
         let manifest = embedded();
         let parsed: Vec<&str> = manifest.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(parsed, names);
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 30);
         for (name, entry) in raw {
             let entry = entry.as_object().unwrap();
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
@@ -290,7 +292,7 @@ mod tests {
         let manifest = embedded();
         let scripts: Vec<&str> =
             manifest.modules.iter().filter_map(|m| m.script.as_deref()).collect();
-        assert_eq!(scripts.len(), 19);
+        assert_eq!(scripts.len(), 21);
         for script in &scripts {
             let Script::Embedded(_, text) = manifest.script(script) else {
                 panic!("{script} is not embedded");

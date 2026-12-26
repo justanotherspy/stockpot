@@ -26,6 +26,10 @@
     "description": "Every go-installed binary in GOPATH/bin (gopls, yq, kind, ...)",
     "script": "modules/gobin.sh"
   },
+  "gocryptfs": {
+    "description": "gocryptfs built from source into /usr/local/bin",
+    "script": "modules/gocryptfs.sh"
+  },
   "golangci-lint": {
     "description": "golangci-lint via its official install script",
     "script": "modules/golangci-lint.sh"
@@ -87,6 +91,15 @@
     "description": "ble.sh line editor from its git clone",
     "script": "modules/blesh.sh"
   },
+  "nerd-fonts": {
+    "description": "JetBrainsMono Nerd Font in ~/.local/share/fonts",
+    "script": "modules/nerd-fonts.sh"
+  },
+  "gh-extensions": {
+    "description": "gh CLI extensions (gh itself comes from apt)",
+    "requires": "gh",
+    "update": ["gh extension list | grep -q . || exit 90", "gh extension upgrade --all"]
+  },
   "shuck": {
     "description": "shuck PR/CI triage CLI",
     "update": ["shuck upgrade"]
@@ -106,5 +119,9 @@
   "claude": {
     "description": "Claude Code CLI",
     "script": "modules/claude.sh"
+  },
+  "grok": {
+    "description": "Grok CLI",
+    "update": ["grok update"]
   }
 }
