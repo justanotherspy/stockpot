@@ -27,11 +27,13 @@ const STOP_LIMIT: Duration = Duration::from_secs(1);
 pub fn pull(dir: &Path, interrupt: &Interrupt) -> Option<String> {
     match try_pull(dir, interrupt) {
         Ok(None) => None,
-        Ok(Some((before, after))) => Some(format!("devup: self-updated {before} -> {after}\n")),
+        Ok(Some((before, after))) => {
+            Some(format!("{}: self-updated {before} -> {after}\n", crate::me()))
+        }
         Err(why) => {
             // Ctrl-C ends the run, which says so itself.
             if !interrupt.seen() {
-                eprintln!("devup: self-update skipped ({why})");
+                eprintln!("{}: self-update skipped ({why})", crate::me());
             }
             None
         }

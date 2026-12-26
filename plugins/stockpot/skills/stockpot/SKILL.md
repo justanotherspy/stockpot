@@ -16,11 +16,11 @@ One binary with several tools inside. The first word picks the tool.
 | What is the SHA pin for an action? | `stockpot shuck action actions/checkout` |
 | Open security alerts? | `stockpot shuck security owner/repo` |
 | How long today? | `stockpot garlic status` |
-| What would the toolchain update do? | `stockpot devup --plan` |
+| What would the toolchain update do? | `stockpot restock --plan` (Pop!_OS only) |
 
 - After a push, do not poll. The monitor reports the next CI failure on its own,
   with the failing step's log in it. A pull request this branch does not imply is
   added with `stockpot shuck monitor watch owner/repo 42`.
-- `stockpot devup` without `--plan` installs software and may ask for sudo. It is
+- `stockpot restock` without `--plan` installs software and may ask for sudo. It is
   the user's to run, not yours.
 - `stockpot garlic reset` throws away today's time. Only when asked.

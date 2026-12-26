@@ -13,7 +13,7 @@ workspace = true
 doctest = false
 
 # A thin binary so the integration tests can drive `devup::run` as a process.
-# Users get it as `stockpot devup`.
+# Users get it as `stockpot restock`.
 [[bin]]
 name = "devup"
 path = "src/main.rs"

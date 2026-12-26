@@ -69,6 +69,7 @@ impl World {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.home(home))
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("RESTOCK_ANY_OS", "1")
             .current_dir(self.root.path())
             .stdin(Stdio::null());
         command

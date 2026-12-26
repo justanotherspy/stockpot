@@ -8,7 +8,7 @@ use crate::{
     env::Env,
     interrupt::{self, Interrupt},
     manifest::{Manifest, Module, Source},
-    plan, selfupdate,
+    me, plan, selfupdate,
 };
 
 /// A run in which a module failed, or that could not start.
@@ -16,16 +16,16 @@ const FAILED: i32 = 1;
 /// A command line that makes no sense.
 const USAGE: i32 = 2;
 
-/// What `--help` prints.
+/// What `--help` prints, with `{me}` for the name it was called by.
 const HELP: &str = "\
-devup \u{2014} keep this machine's dev toolchain up to date.
+{me} \u{2014} keep this machine's dev toolchain up to date.
 
 Usage:
-  devup                    self-update, then run every module
-  devup go node            run only the named modules
-  devup --list             show available modules
-  devup --plan [names]     show what a run would do, without running it
-  devup --no-self-update   skip the repo pull (for testing local changes)
+  {me}                    self-update, then run every module
+  {me} go node            run only the named modules
+  {me} --list             show available modules
+  {me} --plan [names]     show what a run would do, without running it
+  {me} --no-self-update   skip the repo pull (for testing local changes)
 
 Options:
   -l, --list               print the module names in run order
@@ -77,6 +77,10 @@ pub fn run(args: &[String], env: &Env) -> i32 {
         Ok(options) => options,
         Err(code) => return code,
     };
+    if !crate::supported() {
+        eprintln!("{}: only for Pop!_OS, so there is nothing to do here", me());
+        return FAILED;
+    }
     let result = if options.plan { show_plan(&options, env) } else { update(&options, env) };
     result.unwrap_or_else(|error| fail(&error))
 }
@@ -95,18 +99,18 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
                 return Err(list(json, env).map_or_else(|error| fail(&error), |()| 0));
             }
             "--help" | "-h" => {
-                engine::print(HELP);
+                engine::print(&HELP.replace("{me}", me()));
                 return Err(0);
             }
             flag if flag.starts_with('-') => {
-                eprintln!("devup: unknown flag '{flag}' (see devup --help)");
+                eprintln!("{0}: unknown flag '{flag}' (see {0} --help)", me());
                 return Err(USAGE);
             }
             name => options.names.push(name.to_owned()),
         }
     }
     if options.json && !options.plan {
-        eprintln!("devup: --json needs --list or --plan (see devup --help)");
+        eprintln!("{0}: --json needs --list or --plan (see {0} --help)", me());
         return Err(USAGE);
     }
     Ok(options)
@@ -114,7 +118,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
 
 /// Says why nothing could be done.
 fn fail(error: &color_eyre::Report) -> i32 {
-    eprintln!("devup: {error:#}");
+    eprintln!("{}: {error:#}", me());
     FAILED
 }
 
@@ -143,7 +147,7 @@ fn list(json: bool, env: &Env) -> Result<()> {
 /// The first of `names` that `manifest` does not have, reported.
 fn unknown(names: &[String], manifest: &Manifest) -> Option<i32> {
     let name = names.iter().find(|name| manifest.get(name).is_none())?;
-    eprintln!("devup: unknown module '{name}' (see devup --list)");
+    eprintln!("{0}: unknown module '{name}' (see {0} --list)", me());
     Some(USAGE)
 }
 
@@ -201,6 +205,6 @@ fn update(options: &Options, env: &Env) -> Result<i32> {
 
 /// Says that Ctrl-C stopped the run.
 fn interrupted() -> i32 {
-    eprintln!("\ndevup: interrupted");
+    eprintln!("\n{}: interrupted", me());
     interrupt::EXIT
 }

@@ -16,7 +16,7 @@ if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
 fi
 dist="$(cd "$1" && pwd)"
 bin="$(brew --prefix)/bin"
-for name in stockpot garlic garnish shuck devup; do
+for name in stockpot garlic garnish shuck restock devup; do
   if [ -e "$bin/$name" ] || [ -L "$bin/$name" ]; then
     echo "try-cask: $bin/$name exists; run this where stockpot was never installed" >&2
     exit 1
@@ -73,7 +73,7 @@ brew upgrade --cask stockpot/try/stockpot
 [ ! -e "$(brew --prefix)/Caskroom/stockpot/$version" ] || fail "$version was left behind"
 # `shuck --help` exits 2, as it always has, so these ask each for something it
 # answers with 0.
-for ask in "garlic --version" "garnish --version" "shuck --version" "devup --help"; do
+for ask in "garlic --version" "garnish --version" "shuck --version" "restock --help" "devup --help"; do
   # shellcheck disable=SC2086 # a name and one flag
   HOME="$home" "$bin/"$ask >/dev/null || fail "'$ask' does not run after the upgrade"
 done
@@ -82,7 +82,7 @@ step "take it out"
 pot setup --remove
 pot link --remove
 brew uninstall --cask stockpot/try/stockpot
-for name in stockpot garlic garnish shuck devup; do
+for name in stockpot garlic garnish shuck restock devup; do
   [ ! -L "$bin/$name" ] || fail "$bin/$name was left behind"
 done
 

@@ -1,4 +1,4 @@
-//! stockpot: garlic, garnish, shuck, devup and dead-drop in one binary.
+//! stockpot: garlic, garnish, shuck, restock and dead-drop in one binary.
 //!
 //! `main` only decides which tool a command line is for. Called through a
 //! link named after one of the tools it is that tool, so plugins, hooks and
@@ -19,21 +19,22 @@ use std::{ffi::OsString, io::Write as _, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
 
-/// The tools this binary answers to by name.
-pub(crate) const TOOLS: [&str; 4] = ["garlic", "garnish", "shuck", "devup"];
+/// The tools this binary answers to by name. `devup` is what restock was
+/// called before, and still works.
+pub(crate) const TOOLS: [&str; 5] = ["garlic", "garnish", "shuck", "restock", "devup"];
 
-const ABOUT: &str = "garlic, garnish, shuck, devup and dead-drop in one pot";
+const ABOUT: &str = "garlic, garnish, shuck, restock and dead-drop in one pot";
 
 const TOOL_HELP: &str = "\
 Tools (each takes its own --help):
   garlic    time spent in Claude Code today, and break nudges
   garnish   the status line, its themes, presets and setup screen
   shuck     failing CI step logs, reviews, action pins, the background monitor
-  devup     keep this machine's dev toolchain up to date
+  restock   keep a Pop!_OS laptop's dev toolchain up to date (devup works too)
   serve     the self-hosted half: dead-drop ingest and garlic's shared state
   drop      send a dead drop, or look at the queue
 
-Run through a link named garlic, garnish, shuck or devup (stockpot link), it is that tool.";
+Run through a link named garlic, garnish, shuck or restock (stockpot link), it is that tool.";
 
 /// The shared commands. The tools' own words never reach clap.
 #[derive(Debug, Parser)]
@@ -82,7 +83,7 @@ enum Shared {
     },
     /// Serve the read-only tools to Claude over MCP (stdio)
     Mcp,
-    /// Link garlic, garnish, shuck and devup to this binary
+    /// Link garlic, garnish, shuck, restock and devup to this binary
     Link {
         /// Where the links go (default: the directory this binary is in)
         #[arg(long, value_name = "DIR")]
@@ -162,7 +163,7 @@ fn route(args: &[OsString]) -> Route {
     let Some(word) = args.get(1).and_then(|w| w.to_str()) else { return Route::Shared };
     let rest = || args.iter().skip(1).cloned().collect::<Vec<_>>();
     match word {
-        "garlic" | "garnish" | "shuck" | "devup" | "serve" | "drop" => {
+        "garlic" | "garnish" | "shuck" | "restock" | "devup" | "serve" | "drop" => {
             Route::Tool(word.to_owned(), rest())
         }
         // garnish respawns its own binary as `<exe> [--config FILE] refresh ...`
@@ -177,7 +178,7 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
     match tool {
         "garlic" => code(garlic::cli::run_from(args)),
         "shuck" => code(shuck::run(args)),
-        "devup" => code(devup::run(args)),
+        "restock" | "devup" => code(devup::run(args)),
         "serve" => code(serve::run(args)),
         "drop" => code(serve::drop_cli(args)),
         _ => garnish::cli::run_from(args).unwrap_or_else(|e| {
@@ -261,6 +262,12 @@ mod tests {
             route(&words("stockpot shuck logs 42")),
             Route::Tool("shuck".into(), words("shuck logs 42"))
         );
+        for name in ["restock", "devup"] {
+            assert_eq!(
+                route(&words(&format!("stockpot {name} --plan"))),
+                Route::Tool(name.into(), words(&format!("{name} --plan")))
+            );
+        }
         assert_eq!(route(&words("stockpot board")), Route::Shared);
         assert_eq!(route(&words("stockpot")), Route::Shared);
     }

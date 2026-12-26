@@ -78,7 +78,7 @@ pub struct Pins {
     pub unpinned: usize,
 }
 
-/// What `devup` would do.
+/// What `restock` would do.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Toolchain {
     pub due: Vec<String>,
@@ -270,6 +270,10 @@ fn pins(dir: &Path) -> Pins {
 }
 
 fn toolchain() -> Toolchain {
+    if !devup::supported() {
+        let note = Some("restock is only for Pop!_OS".to_owned());
+        return Toolchain { note, ..Toolchain::default() };
+    }
     match devup::plan() {
         Ok(items) => {
             let count = |state| items.iter().filter(|i| i.state == state).count();
