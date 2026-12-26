@@ -120,7 +120,7 @@ impl<'a> Engine<'a> {
             if outcome == Outcome::Ok
                 && let Err(error) = self.stamp(&module.name)
             {
-                eprintln!("devup: cannot record the run of {}: {error}", module.name);
+                eprintln!("{}: cannot record the run of {}: {error}", crate::me(), module.name);
             }
             results.insert(&module.name, (outcome, start.elapsed().as_secs()));
         }
@@ -147,7 +147,7 @@ impl<'a> Engine<'a> {
             Ok(status) if self.interrupt.stops_after(status) => Ended::Interrupted,
             Ok(status) => Ended::With(outcome(status)),
             Err(error) => {
-                eprintln!("devup: cannot run {}: {error}", module.name);
+                eprintln!("{}: cannot run {}: {error}", crate::me(), module.name);
                 Ended::With(Outcome::Failed)
             }
         }
@@ -206,7 +206,7 @@ fn lock(state_dir: &Path) -> Result<File> {
         .wrap_err_with(cannot)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(eyre!("another devup is already running")),
+        Err(TryLockError::WouldBlock) => Err(eyre!("another {} is already running", crate::me())),
         Err(TryLockError::Error(error)) => Err(error).wrap_err_with(cannot),
     }
 }

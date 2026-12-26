@@ -99,6 +99,7 @@ fn checks() -> Vec<(Mark, &'static str, String)> {
         None => (Mark::Note, "mail", "hey is not installed, so the Imbox count is left out".into()),
     });
     all.push(match devup::plan() {
+        _ if !devup::supported() => (Mark::Note, "toolchain", "restock is only for Pop!_OS".into()),
         Ok(items) => (Mark::Good, "toolchain", format!("{} modules in the manifest", items.len())),
         Err(e) => (Mark::Bad, "toolchain", format!("{e:#}")),
     });

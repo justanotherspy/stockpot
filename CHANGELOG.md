@@ -5,14 +5,17 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 ## Unreleased
 
-- `devup` no longer counts a failed installer download as a success, verifies
+- `devup` is now `restock`. The old name still works, as `stockpot devup` and as
+  a link. Run `stockpot link` again to get the new one.
+- `restock` only runs on Pop!_OS, the one system its modules are written for.
+- `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates
   took.
-- `devup` keeps pnpm and yarn on the current Node LTS, which no longer bundles
+- `restock` keeps pnpm and yarn on the current Node LTS, which no longer bundles
   corepack.
-- `devup` also updates gocryptfs, the JetBrainsMono Nerd Font, gh extensions and
+- `restock` also updates gocryptfs, the JetBrainsMono Nerd Font, gh extensions and
   the Grok CLI.
-- `devup` refuses to run twice at once, refreshes completions after an upgrade,
+- `restock` refuses to run twice at once, refreshes completions after an upgrade,
   and is not fooled by a last run dated in the future.
 
 ## 0.1.0 (2026-12-25)

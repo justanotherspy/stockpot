@@ -376,3 +376,17 @@ fn stdin_reaches_the_commands() {
     assert!(run.stdout.contains("got yes\n"), "{}", run.stdout);
     assert!(run.stdout.contains("+ head -n1\nno\n"), "{}", run.stdout);
 }
+
+#[test]
+fn it_goes_by_the_name_it_was_called_by() {
+    let world = World::new("[]", &[]);
+    let restock = world.home("bin").join("restock");
+    std::os::unix::fs::symlink(PORT, &restock).unwrap();
+    for (program, name) in [(Path::new(PORT), "devup"), (restock.as_path(), "restock")] {
+        let help = world.command(program, "home", &["--help"]).output().unwrap();
+        assert!(String::from_utf8_lossy(&help.stdout).starts_with(&format!("{name} \u{2014} ")));
+        let bad = world.command(program, "home", &["--nope"]).output().unwrap();
+        let want = format!("{name}: unknown flag '--nope' (see {name} --help)\n");
+        assert_eq!(String::from_utf8_lossy(&bad.stderr), want);
+    }
+}

@@ -1,6 +1,6 @@
 # stockpot
 
-garlic, garnish, shuck, devup and dead-drop as one Rust binary.
+garlic, garnish, shuck, restock and dead-drop as one Rust binary.
 
 ```
 stockpot                # everything at a glance: time, CI, pins, toolchain, mail, drops
@@ -8,14 +8,18 @@ stockpot board          # the same, live in the terminal
 stockpot shuck logs     # the failing step's log for this branch's pull request
 stockpot garlic status  # today in Claude Code
 stockpot garnish setup  # the status line's own screen
-stockpot devup --plan   # what a toolchain update would do
+stockpot restock --plan # what a toolchain update would do (Pop!_OS only)
 stockpot serve          # dead-drop's ingest and garlic's shared state, one server
 stockpot drop "hello"   # send a dead drop
 ```
 
 The first word picks the tool, and each tool keeps its own `--help`. Run through
-a link named `garlic`, `garnish`, `shuck` or `devup`, the binary is that tool, so
+a link named `garlic`, `garnish`, `shuck` or `restock`, the binary is that tool, so
 the plugins and scripts that already call them keep working.
+
+`restock` is a personal tool: it updates the toolchain of one Pop!_OS laptop,
+and refuses to run anywhere else. It used to be called devup, and still answers
+to that name.
 
 ## What is shared
 
@@ -43,7 +47,7 @@ nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpo
 builds the same thing. Then:
 
 ```sh
-stockpot link      # garlic, garnish, shuck and devup become links to it
+stockpot link      # garlic, garnish, shuck, restock and devup become links to it
 stockpot setup     # wire the status line and hooks into Claude Code (--dry-run to look first)
 stockpot doctor    # what is wired, what is missing, what to do about it
 ```
@@ -62,7 +66,7 @@ otherwise trip over the replaced links at their next upgrade.
 settings follow. Before `brew uninstall`, run `stockpot setup --remove` and
 `stockpot link --remove`.
 
-garlic, garnish and devup keep their state where they keep it today, so nothing
+garlic, garnish and restock keep their state where they keep it today, so nothing
 has to be migrated and going back is a matter of removing the links. The shuck
 half has a cache of its own (`~/.cache/stockpot/shuck`), so the Go version can
 run beside it.
@@ -94,7 +98,7 @@ What the ports do differently, on purpose:
   closes a connection 60 s after its last answer. A drop that grows past Slack's
   block limit is split. It has no limit on connections per address: keep it behind
   a proxy.
-- **devup** refuses a manifest with an entry that is not an object, where the bash
+- **restock** (devup) refuses a manifest with an entry that is not an object, where the bash
   one skipped it, and a module that exits 130 stops the run.
 
 Left out on purpose:

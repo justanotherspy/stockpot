@@ -1,4 +1,6 @@
-//! Keeps a machine's dev toolchain up to date from a module manifest.
+//! `restock`: keeps one Pop!_OS laptop's dev toolchain up to date from a module
+//! manifest. The crate, its variables and its state keep the name of the bash
+//! original, devup, whose stamps and lock it shares.
 //!
 //! The manifest and its module scripts are built into the binary, so there is
 //! nothing to clone. A manifest on disk wins over the embedded one, see
@@ -15,17 +17,42 @@ pub mod manifest;
 mod plan;
 mod selfupdate;
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::Path, sync::OnceLock};
 
 pub use plan::{PlanItem, PlanState};
 
+/// The name this process was called by, see [`me`].
+static NAME: OnceLock<&'static str> = OnceLock::new();
+
+/// The name to use in messages: `devup` for someone who still calls it that,
+/// else `restock`.
+pub(crate) fn me() -> &'static str {
+    NAME.get().copied().unwrap_or("restock")
+}
+
+/// Whether this is the system the modules are written for. They install apt
+/// packages and Linux builds, so anywhere else a run would do harm.
+/// `RESTOCK_ANY_OS=1` skips the question, for the tests.
+#[must_use]
+pub fn supported() -> bool {
+    std::env::var_os("RESTOCK_ANY_OS").is_some_and(|value| value == "1")
+        || std::fs::read_to_string("/etc/os-release").is_ok_and(|text| is_pop(&text))
+}
+
+/// Whether an `os-release` file is Pop!_OS's.
+fn is_pop(os_release: &str) -> bool {
+    os_release.lines().any(|line| matches!(line.trim(), "ID=pop" | "ID=\"pop\""))
+}
+
 /// Runs the command line and returns the process exit code. `args[0]` is the
-/// program name.
+/// program name, `devup` or `restock`.
 ///
 /// A run that starts modules installs a SIGINT handler for the rest of the
 /// process, so that Ctrl-C stops the run after the child has had its say.
 #[must_use]
 pub fn run(args: Vec<OsString>) -> i32 {
+    let called = args.first().and_then(|name| Path::new(name).file_stem());
+    let _ = NAME.set(if called.is_some_and(|name| name == "devup") { "devup" } else { "restock" });
     let args: Vec<String> =
         args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     cli::run(&args, &env::Env::from_process())
@@ -41,4 +68,18 @@ pub fn plan() -> color_eyre::Result<Vec<PlanItem>> {
     let env = env::Env::from_process();
     let manifest = manifest::Manifest::load(&env)?;
     plan::plan(&manifest, &env, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pop_os_is_supported() {
+        assert!(is_pop("NAME=\"Pop!_OS\"\nID=pop\nID_LIKE=\"ubuntu debian\"\n"));
+        assert!(is_pop("ID=\"pop\"\n"));
+        assert!(!is_pop("NAME=\"Ubuntu\"\nID=ubuntu\n"));
+        assert!(!is_pop("ID=arch\nVARIANT_ID=pop\n"));
+        assert!(!is_pop(""));
+    }
 }

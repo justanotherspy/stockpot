@@ -132,7 +132,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "toolchain_plan",
-            "What devup would update on this machine, without running anything.",
+            "What restock would update on this Pop!_OS laptop, without running anything.",
             json!({}),
             &[],
         ),
@@ -159,6 +159,7 @@ fn call(name: &str, args: &Value) -> Option<Result<String>> {
         "pin_action" => {
             text("action").ok_or_else(|| eyre!("`action` is missing")).and_then(shuck::action_pin)
         }
+        "toolchain_plan" if !devup::supported() => Err(eyre!("restock is only for Pop!_OS")),
         "toolchain_plan" => devup::plan().map(|items| {
             items
                 .iter()
