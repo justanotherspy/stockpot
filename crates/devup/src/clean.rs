@@ -35,7 +35,7 @@ const CODE: [&str; 5] = ["repos", "src", "code", "projects", "dev"];
 const CODE_DEPTH: usize = 7;
 
 /// The names `--clean` takes, in the order it asks.
-const NAMES: [&str; 9] =
+pub const NAMES: [&str; 9] =
     ["apt", "npm", "uv", "go-build", "go-modules", "node", "rust-builds", "logs", "thumbnails"];
 
 /// How to clear an item.
@@ -66,13 +66,30 @@ impl Item {
     }
 }
 
-/// Runs `--clean` for `names`, or for everything. `look` only shows.
-pub fn run(names: &[String], look: bool, env: &Env) -> Result<i32> {
-    if let Some(name) = names.iter().find(|name| !NAMES.contains(&name.as_str())) {
-        eprintln!("{}: cannot clean '{name}' (one of: {})", me(), NAMES.join(", "));
-        return Ok(2);
-    }
-    let found: Vec<(Item, u64)> = NAMES
+/// Room that something takes up and could give back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Space {
+    /// What `--clean` calls it.
+    pub name: &'static str,
+    /// What it is.
+    pub what: String,
+    /// How much, in bytes.
+    pub bytes: u64,
+}
+
+/// Everything worth cleaning on this machine. Removes nothing.
+#[must_use]
+pub fn space() -> Vec<Space> {
+    let found = look(&[], &Env::from_process());
+    found
+        .into_iter()
+        .map(|(item, bytes)| Space { name: item.name, what: item.what, bytes })
+        .collect()
+}
+
+/// What there is of `names`, or of everything, and its size.
+fn look(names: &[String], env: &Env) -> Vec<(Item, u64)> {
+    NAMES
         .into_iter()
         .filter(|name| names.is_empty() || names.iter().any(|n| n == name))
         .filter_map(|name| find(name, env))
@@ -81,13 +98,22 @@ pub fn run(names: &[String], look: bool, env: &Env) -> Result<i32> {
             (item, size)
         })
         .filter(|(_, size)| *size >= WORTH_ASKING)
-        .collect();
+        .collect()
+}
+
+/// Runs `--clean` for `names`, or for everything. `only_look` only shows.
+pub fn run(names: &[String], only_look: bool, env: &Env) -> Result<i32> {
+    if let Some(name) = names.iter().find(|name| !NAMES.contains(&name.as_str())) {
+        eprintln!("{}: cannot clean '{name}' (one of: {})", me(), NAMES.join(", "));
+        return Ok(2);
+    }
+    let found = look(names, env);
     if found.is_empty() {
         print("nothing worth cleaning\n");
         return Ok(0);
     }
     print(&table(&found));
-    if look {
+    if only_look {
         return Ok(0);
     }
     let stdin = std::io::stdin();
@@ -356,7 +382,8 @@ fn table(found: &[(Item, u64)]) -> String {
 }
 
 /// Bytes as `1.2 GB` or `340 MB`.
-fn human(bytes: u64) -> String {
+#[must_use]
+pub fn human(bytes: u64) -> String {
     let tenths = bytes / 100_000_000;
     if tenths >= 10 {
         format!("{}.{} GB", tenths / 10, tenths % 10)

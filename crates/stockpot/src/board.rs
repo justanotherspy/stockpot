@@ -26,14 +26,8 @@ use ratatui::{
 use crate::{
     snapshot::{self, Snapshot},
     summary::{directory, minutes},
+    theme,
 };
-
-/// The site's dark palette: one accent, the stamp red.
-const ACCENT: Color = Color::Rgb(0xf0, 0x62, 0x5d);
-const MUTED: Color = Color::Rgb(0x9a, 0xa3, 0xa6);
-const FAINT: Color = Color::Rgb(0x4a, 0x52, 0x55);
-const GOOD: Color = Color::Rgb(0x7f, 0xb8, 0x8a);
-const WAIT: Color = Color::Rgb(0xd9, 0xa4, 0x5b);
 
 /// One look costs around ten GitHub calls, of 5000 an hour.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
@@ -53,6 +47,15 @@ pub fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<(
         return Ok(());
     }
 
+    let (ask, told) = look(dir, offline);
+    let mut terminal = ratatui::try_init()?;
+    let done = watch(&mut terminal, &ask, &told);
+    ratatui::try_restore()?;
+    done
+}
+
+/// Looks at once, then every minute and whenever asked, on a thread of its own.
+pub fn look(dir: PathBuf, offline: bool) -> (mpsc::Sender<()>, mpsc::Receiver<Snapshot>) {
     let (ask, asked) = mpsc::channel::<()>();
     let (tell, told) = mpsc::channel::<Snapshot>();
     std::thread::spawn(move || {
@@ -62,11 +65,7 @@ pub fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<(
             }
         }
     });
-
-    let mut terminal = ratatui::try_init()?;
-    let done = watch(&mut terminal, &ask, &told);
-    ratatui::try_restore()?;
-    done
+    (ask, told)
 }
 
 fn watch(
@@ -82,7 +81,7 @@ fn watch(
         terminal.draw(|f| match &seen {
             Some((snapshot, at)) => draw(f, snapshot, Some(at.elapsed())),
             None => f.render_widget(
-                Paragraph::new("looking...").style(Style::new().fg(MUTED)),
+                Paragraph::new("looking...").style(Style::new().fg(theme::muted())),
                 f.area(),
             ),
         })?;
@@ -111,19 +110,19 @@ fn still(snapshot: &Snapshot, width: u16, height: u16) -> Result<Buffer> {
     Ok(terminal.backend().buffer().clone())
 }
 
-fn panel(title: &str) -> Block<'_> {
+pub fn panel(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(FAINT))
-        .title(Span::styled(format!(" {title} "), Style::new().fg(ACCENT)))
+        .border_style(Style::new().fg(theme::faint()))
+        .title(Span::styled(format!(" {title} "), Style::new().fg(theme::accent())))
         .padding(Padding::horizontal(1))
 }
 
-fn muted(text: impl Into<String>) -> Span<'static> {
-    Span::styled(text.into(), Style::new().fg(MUTED))
+pub fn muted(text: impl Into<String>) -> Span<'static> {
+    Span::styled(text.into(), Style::new().fg(theme::muted()))
 }
 
-fn strong(text: impl Into<String>) -> Span<'static> {
+pub fn strong(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::BOLD))
 }
 
@@ -134,14 +133,21 @@ fn draw(f: &mut Frame<'_>, s: &Snapshot, age: Option<Duration>) {
     let name = s.dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
     f.render_widget(
         Line::from(vec![
-            Span::styled(" stockpot ", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " stockpot ",
+                Style::new().fg(theme::accent()).add_modifier(Modifier::BOLD),
+            ),
             muted(name),
         ]),
         head,
     );
     let looked = age.map_or(String::new(), |a| format!("  looked {}s ago", a.as_secs()));
     f.render_widget(Line::from(muted(format!(" q quit  r look again{looked}"))), foot);
+    panels(f, body, s);
+}
 
+/// The snapshot itself, in as many columns as fit.
+pub fn panels(f: &mut Frame<'_>, body: Rect, s: &Snapshot) {
     if body.width >= 90 {
         let [left, right] =
             Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
@@ -163,7 +169,7 @@ fn draw(f: &mut Frame<'_>, s: &Snapshot, age: Option<Duration>) {
     }
 }
 
-fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let t = &s.time;
     let block = panel("time today");
     let inner = block.inner(area);
@@ -183,9 +189,9 @@ fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
         Line::from(head),
         bar(t, inner.width),
         Line::default(),
-        legend("█", ACCENT, "only you", t.only_you),
-        legend("█", WAIT, "you and agents", t.both),
-        legend("█", MUTED, "only agents", t.only_agents),
+        legend("█", theme::accent(), "only you", t.only_you),
+        legend("█", theme::hue(5), "you and agents", t.both),
+        legend("█", theme::muted(), "only agents", t.only_agents),
         Line::from(muted(nudge)),
     ];
     f.render_widget(Paragraph::new(lines).block(block), area);
@@ -210,16 +216,22 @@ fn bar(t: &snapshot::Time, width: u16) -> Line<'static> {
     let both = cells(t.only_you + t.both).clamp(you, width);
     let all = cells(t.only_you + t.both + t.only_agents).clamp(both, width);
     Line::from(vec![
-        Span::styled("█".repeat(you), Style::new().fg(ACCENT)),
-        Span::styled("█".repeat(both - you), Style::new().fg(WAIT)),
-        Span::styled("█".repeat(all - both), Style::new().fg(MUTED)),
-        Span::styled("░".repeat(width - all), Style::new().fg(FAINT)),
+        Span::styled("█".repeat(you), Style::new().fg(theme::accent())),
+        Span::styled("█".repeat(both - you), Style::new().fg(theme::hue(5))),
+        Span::styled("█".repeat(all - both), Style::new().fg(theme::muted())),
+        Span::styled("░".repeat(width - all), Style::new().fg(theme::faint())),
     ])
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let block = panel("seven days");
+    if s.time.week.iter().all(|day| day.minutes < 1.0) {
+        let text = "Nothing yet. Time counts once Claude Code is connected: stockpot setup.";
+        let text = Paragraph::new(muted(text)).wrap(Wrap { trim: true });
+        f.render_widget(text.block(block), area);
+        return;
+    }
     let inner = block.inner(area);
     let days = u16::try_from(s.time.week.len().max(1)).unwrap_or(7);
     let width = (inner.width / days).saturating_sub(1).clamp(1, 9);
@@ -234,12 +246,12 @@ fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
                 .date
                 .parse::<jiff::civil::Date>()
                 .map_or_else(|_| day.date.clone(), |d| d.strftime("%a").to_string());
-            let colour = if i == last { ACCENT } else { FAINT };
+            let colour = if i == last { theme::accent() } else { theme::faint() };
             let text = if day.minutes < 1.0 { String::new() } else { short(day.minutes) };
             Bar::with_label(muted(label), day.minutes.round() as u64)
                 .text_value(text)
                 .style(Style::new().fg(colour))
-                .value_style(Style::new().fg(Color::White).bg(colour))
+                .value_style(Style::new().fg(theme::text()).bg(colour))
         })
         .collect();
     // An hour at least, so a quiet week does not fill the chart.
@@ -253,13 +265,13 @@ fn short(m: f64) -> String {
     if m < 60.0 { format!("{m:.0}m") } else { format!("{:.1}h", m / 60.0) }
 }
 
-fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let ci = &s.ci;
     let (mark, colour) = match ci.verdict.as_str() {
-        "failing" => (format!("✗ {} failing", ci.failed.len()), ACCENT),
-        "running" => (format!("… {} running", ci.running), WAIT),
-        "passing" => ("✓ passing".to_owned(), GOOD),
-        _ => ("? unknown".to_owned(), MUTED),
+        "failing" => (format!("✗ {} failing", ci.failed.len()), theme::bad()),
+        "running" => (format!("… {} running", ci.running), theme::wait()),
+        "passing" => ("✓ passing".to_owned(), theme::good()),
+        _ => ("? unknown".to_owned(), theme::muted()),
     };
     let mut lines = vec![Line::from(vec![
         Span::styled(mark, Style::new().fg(colour).add_modifier(Modifier::BOLD)),
@@ -270,7 +282,7 @@ fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     for job in &ci.failed {
         lines.push(Line::default());
         lines.push(Line::from(vec![
-            Span::styled("✗ ", Style::new().fg(ACCENT)),
+            Span::styled("✗ ", Style::new().fg(theme::bad())),
             strong(job.name.clone()),
             muted(if job.steps.is_empty() {
                 String::new()
@@ -286,7 +298,7 @@ fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     );
 }
 
-fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let row = |label: &str, value: Vec<Span<'static>>| {
         let mut spans = vec![muted(format!("{label:<11}"))];
         spans.extend(value);
@@ -295,11 +307,11 @@ fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let pins = match (s.pins.total, s.pins.unpinned) {
         (0, _) => vec![muted("no workflow actions here")],
         (n, 0) => vec![
-            Span::styled("✓ ", Style::new().fg(GOOD)),
+            Span::styled("✓ ", Style::new().fg(theme::good())),
             Span::raw(format!("all {n} actions pinned")),
         ],
         (n, bad) => vec![
-            Span::styled("✗ ", Style::new().fg(ACCENT)),
+            Span::styled("✗ ", Style::new().fg(theme::bad())),
             Span::raw(format!("{bad} of {n} actions not pinned")),
         ],
     };
@@ -314,8 +326,10 @@ fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     );
     let mut drops = vec![Span::raw(format!("{} waiting", s.drops.queued))];
     if s.drops.dead > 0 {
-        drops
-            .push(Span::styled(format!("  {} undelivered", s.drops.dead), Style::new().fg(ACCENT)));
+        drops.push(Span::styled(
+            format!("  {} undelivered", s.drops.dead),
+            Style::new().fg(theme::bad()),
+        ));
     }
     let lines = vec![
         row("pins", pins),

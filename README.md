@@ -3,8 +3,8 @@
 garlic, garnish, shuck, restock and dead-drop as one Rust binary.
 
 ```
-stockpot                # everything at a glance: time, CI, pins, toolchain, mail, drops
-stockpot board          # the same, live in the terminal
+stockpot                # every tool on one screen, a tab for each
+stockpot status         # everything at a glance: time, CI, pins, toolchain, mail, drops
 stockpot shuck logs     # the failing step's log for this branch's pull request
 stockpot garlic status  # today in Claude Code
 stockpot garnish setup  # the status line's own screen
@@ -25,6 +25,29 @@ the plugins and scripts that already call them keep working.
 and refuses to run anywhere else. Installed with `cargo install --git`, stockpot
 is one of the things it updates. It used to be called devup, and still answers
 to that name.
+
+## The screen
+
+`stockpot` in a terminal opens a screen with a tab for each tool. The first visit
+starts with a short welcome that says what each one is for; `w` shows it again.
+
+- **Home** lists what needs you, most pressing first. Enter does it.
+- **Laptop, GitHub, Time, Status line and Drops** each say what the tool does,
+  where to start, and how things stand. Beside that are all its commands, with
+  their options to fill in and the command line they make.
+- **Setup** shows what is connected to Claude Code and your shell, and does what
+  is missing.
+
+Every command is one `/` away. A command that needs a password or draws a screen
+of its own gets the whole terminal and brings you back after. Anything that
+changes or removes something asks first.
+
+`t` goes through eight themes and `a` turns the animations off; both are
+remembered. It draws up to sixty frames a second, fewer when you have not
+touched it for a while, and stands still when another window has the keyboard.
+`stockpot ui github` opens at a tab, and `?` lists the keys.
+
+In a pipe or a script, `stockpot` alone is `stockpot status`.
 
 ## What is shared
 
@@ -143,7 +166,7 @@ run beside it.
 | `crates/devup` | [devup](https://github.com/justanotherspy/devup) `4c710f7ac18b` (bash) | the engine, plus a plan; the module manifest and scripts began as the originals and are kept here now, built in |
 | `crates/serve` | [dead-drop](https://github.com/justanotherspy/dead-drop) `ccd2f012f602` (TypeScript, Cloudflare Workers) and garlic's `backend/` (axum and Redis) | one server, with a queue and state on disk in place of Cloudflare Queues, KV and Redis |
 | `crates/freezer` | new | `freeze`, `thaw` and `stove`, on top of restic and fwupd |
-| `crates/stockpot` | new | the binary: dispatch, status, board, line, hook, mcp, link, setup, doctor |
+| `crates/stockpot` | new | the binary: dispatch, the screen, status, board, line, hook, mcp, link, setup, doctor |
 
 What the ports do differently, on purpose:
 

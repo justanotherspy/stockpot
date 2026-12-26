@@ -21,6 +21,8 @@ mod selfupdate;
 
 use std::{ffi::OsString, path::Path, sync::OnceLock};
 
+#[cfg(unix)]
+pub use clean::{NAMES as CLEANABLE, Space, human, space};
 pub use plan::{PlanItem, PlanState};
 
 /// The name this process was called by, see [`me`].
@@ -70,6 +72,16 @@ pub fn plan() -> color_eyre::Result<Vec<PlanItem>> {
     let env = env::Env::from_process();
     let manifest = manifest::Manifest::load(&env)?;
     plan::plan(&manifest, &env, None)
+}
+
+/// The modules' names, in run order.
+///
+/// # Errors
+///
+/// As for [`plan`].
+pub fn modules() -> color_eyre::Result<Vec<String>> {
+    let manifest = manifest::Manifest::load(&env::Env::from_process())?;
+    Ok(manifest.modules.into_iter().map(|module| module.name).collect())
 }
 
 /// Fetches restic for `stockpot freeze`, with the module that keeps it up to

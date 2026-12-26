@@ -5,6 +5,10 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 ## Unreleased
 
+- `stockpot` in a terminal opens a screen with a tab for each tool: what it is
+  for, how things stand, and every command with its options. A welcome explains
+  it all on the first visit. There are eight themes (`t`), and a small
+  animated scene for each tool; `a` turns the animations off. In a pipe it still prints `stockpot status`.
 - `stockpot freeze` backs up what you choose into an encrypted folder and checks it,
   and `stockpot thaw` restores all or part of it. restic does the work. stockpot
   fetches it, and `restock` keeps it current.

@@ -4,7 +4,8 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 
 use crate::{TOOLS, setup, snapshot, summary::Paint};
 
-enum Mark {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
     Good,
     /// Works, but something is left out.
     Note,
@@ -31,7 +32,8 @@ pub fn run() -> ExitCode {
     ExitCode::from(u8::from(broken))
 }
 
-fn checks() -> Vec<(Mark, &'static str, String)> {
+/// Every check: how it went, what of, and the details.
+pub fn checks() -> Vec<(Mark, &'static str, String)> {
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default();
     let mut all = vec![(
         Mark::Good,

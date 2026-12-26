@@ -14,8 +14,15 @@ mod mcp;
 mod setup;
 mod snapshot;
 mod summary;
+mod theme;
+mod ui;
 
-use std::{ffi::OsString, io::Write as _, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::OsString,
+    io::{IsTerminal as _, Write as _},
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use clap::{Parser, Subcommand};
 
@@ -46,7 +53,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Shared {
-    /// Everything at a glance: time, CI, pins, toolchain, mail, drops (the default)
+    /// Everything at a glance: time, CI, pins, toolchain, mail, drops (the default in a pipe)
     Status {
         /// Print one JSON object
         #[arg(long)]
@@ -69,6 +76,20 @@ enum Shared {
         /// Draw one frame of this size (COLUMNSxROWS) to stdout and exit
         #[arg(long, value_name = "SIZE")]
         frame: Option<String>,
+    },
+    /// Every command on one screen (the default in a terminal)
+    Ui {
+        /// The tab to open: laptop, github, time, status-line, drops or setup
+        tool: Option<String>,
+        /// Only what is already known on this machine: no network
+        #[arg(long)]
+        offline: bool,
+        /// The checkout to work in (default: this directory)
+        #[arg(long, value_name = "DIR")]
+        dir: Option<PathBuf>,
+        /// List the commands and flags it offers
+        #[arg(long, hide = true)]
+        catalog: bool,
     },
     /// Claude Code's status line: garnish's rows, then time and CI
     Line {
@@ -224,10 +245,24 @@ fn whole_restock(args: &[OsString]) -> bool {
 }
 
 fn shared(cli: Cli) -> ExitCode {
-    let command = cli.command.unwrap_or(Shared::Status { json: false, offline: false, dir: None });
+    let command = cli.command.unwrap_or_else(|| {
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            Shared::Ui { tool: None, offline: false, dir: None, catalog: false }
+        } else {
+            Shared::Status { json: false, offline: false, dir: None }
+        }
+    });
     let done = match command {
         Shared::Status { json, offline, dir } => summary::run(json, offline, dir),
         Shared::Board { offline, dir, frame } => board::run(offline, dir, frame.as_deref()),
+        Shared::Ui { tool, offline, dir, catalog } => {
+            if catalog {
+                print!("{}", ui::listing());
+                Ok(())
+            } else {
+                ui::run(tool.as_deref(), offline, dir)
+            }
+        }
         Shared::Line { config } => {
             line::run(config.as_deref());
             Ok(())

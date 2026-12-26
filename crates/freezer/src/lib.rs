@@ -90,6 +90,12 @@ pub struct Stove {
     pub plan: bool,
 }
 
+/// What `--groups` takes.
+#[must_use]
+pub fn group_names() -> Vec<String> {
+    groups::GROUPS.iter().map(|group| group.name.to_owned()).collect()
+}
+
 /// Makes a backup.
 ///
 /// # Errors
