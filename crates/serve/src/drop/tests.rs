@@ -1,6 +1,9 @@
 //! The original's ingest tests, driven through the router.
 
-use axum::http::Method;
+use axum::{
+    body::{Body, to_bytes},
+    http::Method,
+};
 use tower::ServiceExt;
 
 use super::*;
@@ -15,12 +18,16 @@ struct Harness {
 
 impl Harness {
     fn new(trust_proxy: Option<&'static str>) -> Self {
+        Self::with_ceiling(trust_proxy, 400)
+    }
+
+    fn with_ceiling(trust_proxy: Option<&'static str>, ceiling: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let queue = Arc::new(Queue::open(dir.path()).unwrap());
         let app = router(Arc::new(Ingest {
             queue: Arc::clone(&queue),
             wake: Arc::default(),
-            limiter: RateLimiter::new(400),
+            limiter: RateLimiter::new(ceiling),
             allowed_origin: HeaderValue::from_static(DEFAULT_ALLOWED_ORIGIN),
             trust_proxy: trust_proxy.map(HeaderName::from_static),
         }));
@@ -197,6 +204,24 @@ async fn the_fourth_in_a_minute_is_429() {
     assert_eq!((status.as_u16(), body.as_str()), (429, LIMITED));
     assert_eq!(headers["retry-after"], "60");
     assert_eq!(h.queued().len(), 3);
+}
+
+#[tokio::test]
+async fn only_accepted_drops_use_up_the_hour_for_everybody() {
+    let h = Harness::with_ceiling(Some("cf-connecting-ip"), 1);
+    let mut statuses = Vec::new();
+    let honeypot = r#"{"message":"hi","company":"Acme"}"#;
+    for (i, body) in
+        ["{", r#"{"message":""}"#, honeypot, r#"{"message":"hi"}"#, r#"{"message":"hi"}"#]
+            .into_iter()
+            .enumerate()
+    {
+        let mut r = request(Method::POST, "/", body);
+        r.headers_mut().insert("cf-connecting-ip", format!("9.9.9.{i}").parse().unwrap());
+        statuses.push(h.send(r).await.0.as_u16());
+    }
+    assert_eq!(statuses, [400, 400, 202, 202, 429]);
+    assert_eq!(h.queued().len(), 1);
 }
 
 #[tokio::test]

@@ -17,7 +17,7 @@ use crate::format::format_duration;
 use crate::nudges::{get_bedtime_nudge, get_nudge};
 use crate::paths::Paths;
 use crate::remote::Remote;
-use crate::state::{load_state, save_state, State};
+use crate::state::{load_state, update_state, State};
 use crate::sync::{flush, hooks_block_on_sync};
 
 /// A break nudge about to be shown: the hardcoded message plus what fired it.
@@ -125,7 +125,7 @@ fn sync_if_blocking(
     remote: Option<&Remote>,
     paths: &Paths,
     config: &Config,
-    state: &mut State,
+    state: &State,
     event: &str,
     debug: bool,
 ) {
@@ -148,17 +148,17 @@ pub fn hook_session_start(
     out: &mut (impl Write + ?Sized),
 ) -> io::Result<()> {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
     if debug {
         eprintln!("[garlic debug] session-start ({session_id}): recording timestamp");
     }
-    handle_session_start(&mut state, session_id, now);
-    save_state(paths, &state)?;
+    let (state, ()) = update_state(paths, config.reset_hour, |state| {
+        handle_session_start(state, session_id, now);
+    })?;
 
     // The banner shows the shared total when we flush synchronously and the
     // backend is reachable, else the local total (identical on one machine).
     let accumulated = match remote {
-        Some(r) if hooks_block_on_sync() => match flush(r, paths, &config, &mut state, false) {
+        Some(r) if hooks_block_on_sync() => match flush(r, paths, &config, &state, false) {
             Ok(resp) => resp.state.accumulated_minutes,
             Err(e) => {
                 degrade(debug, "session-start", &e);
@@ -201,17 +201,18 @@ pub fn prompt_core(
     debug: bool,
 ) -> io::Result<Option<Nudge>> {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    let local_crossed = handle_prompt(&mut state, &config, session_id, now, debug);
-
-    // Only consider the bedtime window when no threshold fired and nudging
-    // isn't paused — check_bedtime sets a once-per-night flag as a side effect.
-    let local_bedtime =
-        local_crossed.is_none() && !state.ignored && check_bedtime(&mut state, &config, now_local);
-    save_state(paths, &state)?;
+    let (state, (local_crossed, local_bedtime)) =
+        update_state(paths, config.reset_hour, |state| {
+            let crossed = handle_prompt(state, &config, session_id, now, debug);
+            // Only consider the bedtime window when no threshold fired and nudging
+            // isn't paused — check_bedtime sets a once-per-night flag as a side effect.
+            let bedtime =
+                crossed.is_none() && !state.ignored && check_bedtime(state, &config, now_local);
+            (crossed, bedtime)
+        })?;
 
     let (accumulated, ignored, crossed, bedtime) = match remote {
-        Some(r) if hooks_block_on_sync() => match flush(r, paths, &config, &mut state, true) {
+        Some(r) if hooks_block_on_sync() => match flush(r, paths, &config, &state, true) {
             Ok(resp) => (
                 resp.state.accumulated_minutes,
                 resp.state.ignored,
@@ -239,10 +240,9 @@ pub fn prompt_core(
     let nudge = nudge_for(&config, accumulated, ignored, crossed, bedtime);
     if nudge.is_some() {
         // Flag the fresh nudge so the next `statusline` render flashes the garlic
-        // icon, then re-persist (the earlier save predates this decision, which in
-        // blocking mode also depends on the merged remote total).
-        state.nudge_pending = true;
-        save_state(paths, &state)?;
+        // icon. A change of its own: the earlier one predates this decision, which
+        // in blocking mode also depends on the merged remote total.
+        update_state(paths, config.reset_hour, |s| s.nudge_pending = true)?;
     }
     Ok(nudge)
 }
@@ -253,24 +253,21 @@ pub fn prompt_core(
 ///
 /// Only verifiable time is projected ([`Project::AgentOnly`]): a reading gap is
 /// not counted until the next prompt confirms the user was there. The state
-/// file is written only when a nudge flag actually changed, so a tick a minute
+/// file is written only when something changed, so a tick a minute
 /// from every open session costs one read.
 pub fn hook_tick(paths: &Paths, now: f64, now_local: NaiveDateTime) -> io::Result<Option<Nudge>> {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    let live = live_view(&state, &config, now, Project::AgentOnly);
-
-    let given_before = state.nudges_given.len();
-    let crossed = check_thresholds_at(&mut state, &config, live.total);
-    let bedtime =
-        crossed.is_none() && !state.ignored && check_bedtime(&mut state, &config, now_local);
-    let nudge = nudge_for(&config, live.total, state.ignored, crossed, bedtime);
-    if nudge.is_some() {
-        state.nudge_pending = true;
-    }
-    if nudge.is_some() || bedtime || state.nudges_given.len() != given_before {
-        save_state(paths, &state)?;
-    }
+    let (_, nudge) = update_state(paths, config.reset_hour, |state| {
+        let live = live_view(state, &config, now, Project::AgentOnly);
+        let crossed = check_thresholds_at(state, &config, live.total);
+        let bedtime =
+            crossed.is_none() && !state.ignored && check_bedtime(state, &config, now_local);
+        let nudge = nudge_for(&config, live.total, state.ignored, crossed, bedtime);
+        if nudge.is_some() {
+            state.nudge_pending = true;
+        }
+        nudge
+    })?;
     Ok(nudge)
 }
 
@@ -313,10 +310,10 @@ pub fn hook_stop(
     debug: bool,
 ) -> io::Result<()> {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    handle_stop(&mut state, &config, session_id, now, debug);
-    save_state(paths, &state)?;
-    sync_if_blocking(remote, paths, &config, &mut state, "stop", debug);
+    let (state, ()) = update_state(paths, config.reset_hour, |state| {
+        handle_stop(state, &config, session_id, now, debug);
+    })?;
+    sync_if_blocking(remote, paths, &config, &state, "stop", debug);
     Ok(())
 }
 
@@ -330,10 +327,10 @@ pub fn hook_session_end(
     debug: bool,
 ) -> io::Result<()> {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    handle_session_end(&mut state, &config, session_id, now, debug);
-    save_state(paths, &state)?;
-    sync_if_blocking(remote, paths, &config, &mut state, "session-end", debug);
+    let (state, ()) = update_state(paths, config.reset_hour, |state| {
+        handle_session_end(state, &config, session_id, now, debug);
+    })?;
+    sync_if_blocking(remote, paths, &config, &state, "session-end", debug);
     Ok(())
 }
 
@@ -341,7 +338,7 @@ pub fn hook_session_end(
 mod tests {
     use super::*;
     use crate::intervals::{Kind, OpenCursor};
-    use crate::state::{current_date, load_state, State};
+    use crate::state::{current_date, load_state, save_state, State};
     use chrono::NaiveDate;
     use tempfile::TempDir;
 

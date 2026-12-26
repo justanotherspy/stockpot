@@ -8,7 +8,7 @@ use chrono::{NaiveDateTime, Timelike};
 
 use crate::config::Config;
 use crate::intervals::{breakdown, push_interval, Interval, Kind, OpenCursor};
-use crate::state::State;
+use crate::state::{HistoryEntry, State, HISTORY_MAX};
 
 /// Remove and return the open cursor for `session_id`, if one exists.
 fn take_cursor(state: &mut State, session_id: &str) -> Option<OpenCursor> {
@@ -119,36 +119,78 @@ pub struct LiveView {
 fn projected(state: &State, config: &Config, now: f64, which: Project) -> Vec<Interval> {
     let mut all = state.intervals.clone();
     for cursor in &state.open {
-        let end = match cursor.kind {
-            Kind::Agent => {
-                if !is_running(cursor, config, now) {
-                    continue;
-                }
-                now
-            }
-            Kind::User => {
-                let gap = (now - cursor.start) / 60.0;
-                if which == Project::AgentOnly || gap > config.max_prompt_gap_minutes as f64 {
-                    continue;
-                }
-                now
-            }
-        };
-        if end > cursor.start {
+        let counted =
+            is_live(cursor, config, now) && (cursor.kind == Kind::Agent || which == Project::All);
+        if counted && now > cursor.start {
             all.push(Interval {
                 session_id: cursor.session_id.clone(),
                 kind: cursor.kind,
                 start: cursor.start,
-                end,
+                end: now,
             });
         }
     }
     all
 }
 
+/// Whether `cursor` is still inside the limit for its kind at `now`. Past it,
+/// the agent most likely crashed or the user stepped away.
+pub fn is_live(cursor: &OpenCursor, config: &Config, now: f64) -> bool {
+    let limit = match cursor.kind {
+        Kind::Agent => config.max_generation_minutes,
+        Kind::User => config.max_prompt_gap_minutes,
+    };
+    now - cursor.start <= limit as f64 * 60.0
+}
+
 /// Whether `cursor` is an agent generation still inside its cap at `now`.
 fn is_running(cursor: &OpenCursor, config: &Config, now: f64) -> bool {
-    cursor.kind == Kind::Agent && now - cursor.start <= config.max_generation_minutes as f64 * 60.0
+    cursor.kind == Kind::Agent && is_live(cursor, config, now)
+}
+
+/// Close the stored day into the history and start `today`, which began at
+/// `start` (Unix seconds).
+///
+/// A turn or gap that runs across `start` is split there: the part before it
+/// belongs to the old day and the rest to the new one. One past its limit is
+/// dropped, as nothing says when it ended.
+pub fn roll_over(state: &mut State, config: &Config, today: &str, start: f64, now: f64) {
+    let mut open = std::mem::take(&mut state.open);
+    open.retain(|c| c.start <= now && is_live(c, config, now));
+    for cursor in open.iter_mut().filter(|c| c.start < start) {
+        seed_baseline(state, cursor.start);
+        push_interval(
+            &mut state.intervals,
+            Interval {
+                session_id: cursor.session_id.clone(),
+                kind: cursor.kind,
+                start: cursor.start,
+                end: start,
+            },
+        );
+        cursor.start = start;
+    }
+    recompute_total(state);
+
+    let mut history = std::mem::take(&mut state.history);
+    if !state.date.is_empty() && state.accumulated_minutes > 0.0 {
+        // A date can end twice, after the clock went back by more than a day.
+        match history.iter_mut().find(|entry| entry.date == state.date) {
+            Some(entry) => entry.minutes += state.accumulated_minutes,
+            None => history.push(HistoryEntry {
+                date: std::mem::take(&mut state.date),
+                minutes: state.accumulated_minutes,
+            }),
+        }
+        let excess = history.len().saturating_sub(HISTORY_MAX);
+        history.drain(..excess);
+    }
+    *state = State {
+        date: today.to_string(),
+        history,
+        open,
+        ..State::default()
+    };
 }
 
 /// The day's totals as of `now`, counting in-flight intervals.

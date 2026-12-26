@@ -1,6 +1,7 @@
-//! Rate limits, checked cheapest first and counted before the body is read:
-//! 3 a minute and 20 an hour per address, and a global hourly ceiling as the
-//! backstop against a distributed flood. All in memory: a restart forgets.
+//! Rate limits: 3 a minute and 5 an hour per address, counted before the body
+//! is read, and a global hourly ceiling as the backstop against a distributed
+//! flood. Only drops about to be queued count towards the ceiling, or anyone
+//! could use it up with rubbish. All in memory: a restart forgets.
 
 use std::{
     collections::HashMap,
@@ -10,8 +11,9 @@ use std::{
 
 /// Requests one address may make in a minute.
 pub const PER_IP_MINUTE_LIMIT: u64 = 3;
-/// Requests one address may make in a clock hour.
-pub const PER_IP_HOURLY_LIMIT: u64 = 20;
+/// Requests one address may make in a clock hour. Well below the global
+/// ceiling, or one sender could use that up alone.
+pub const PER_IP_HOURLY_LIMIT: u64 = 5;
 /// The default global hourly ceiling (`GLOBAL_HOURLY_CEILING`).
 pub const DEFAULT_GLOBAL_CEILING: u64 = 20;
 
@@ -103,7 +105,7 @@ struct Counters {
     pruned: u64,
 }
 
-/// The three limits together.
+/// The limits together.
 #[derive(Debug)]
 pub struct RateLimiter {
     ceiling: u64,
@@ -117,7 +119,7 @@ impl RateLimiter {
         Self { ceiling, counters: Mutex::new(Counters::default()) }
     }
 
-    /// Count a request from `ip` at `now` (Unix seconds).
+    /// Count a request from `ip` at `now` (Unix seconds) against its own limits.
     ///
     /// # Errors
     /// The seconds to wait, for `Retry-After`, when a limit is exceeded.
@@ -128,15 +130,26 @@ impl RateLimiter {
         // The original's per-minute limit always says 60, not the time left.
         count(&mut counters.minute, ip, minute, now).map_err(|_| MINUTE)?;
         let hour = Limit { limit: PER_IP_HOURLY_LIMIT, period: HOUR, anchor: Anchor::Clock };
-        count(&mut counters.hour, ip, hour, now)?;
-        if self.ceiling > 0 {
-            let global = Limit { limit: self.ceiling, period: HOUR, anchor: Anchor::Clock };
-            match evaluate(counters.global, global, now) {
-                Decision::Allowed(window) => counters.global = Some(window),
-                Decision::Refused(wait) => return Err(wait),
-            }
+        count(&mut counters.hour, ip, hour, now)
+    }
+
+    /// Count a drop that is about to be queued at `now` against the ceiling.
+    ///
+    /// # Errors
+    /// The seconds to wait, for `Retry-After`, when the hour is full.
+    pub fn check_global(&self, now: u64) -> Result<(), u64> {
+        if self.ceiling == 0 {
+            return Ok(());
         }
-        Ok(())
+        let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
+        let global = Limit { limit: self.ceiling, period: HOUR, anchor: Anchor::Clock };
+        match evaluate(counters.global, global, now) {
+            Decision::Allowed(window) => {
+                counters.global = Some(window);
+                Ok(())
+            }
+            Decision::Refused(wait) => Err(wait),
+        }
     }
 }
 
@@ -242,9 +255,9 @@ mod tests {
     }
 
     #[test]
-    fn the_twenty_first_in_an_hour_waits_for_the_next() {
+    fn the_sixth_in_an_hour_waits_for_the_next() {
         let limiter = RateLimiter::new(400);
-        for i in 0..20 {
+        for i in 0..5 {
             assert_eq!(limiter.check("1.2.3.4", START + i * 60), Ok(()));
         }
         assert_eq!(limiter.check("1.2.3.4", START + 1200), Err(HOUR - 1200));
@@ -252,18 +265,23 @@ mod tests {
     }
 
     #[test]
-    fn the_global_ceiling_counts_every_address() {
+    fn the_global_ceiling_counts_only_drops() {
         let limiter = RateLimiter::new(2);
-        assert_eq!(limiter.check("a", NOW), Ok(()));
-        assert_eq!(limiter.check("b", NOW), Ok(()));
-        assert_eq!(limiter.check("c", NOW), Err(START + HOUR - NOW));
+        // Requests alone do not count towards it.
+        for i in 0..9 {
+            assert_eq!(limiter.check(&format!("ip{i}"), NOW), Ok(()));
+        }
+        assert_eq!(limiter.check_global(NOW), Ok(()));
+        assert_eq!(limiter.check_global(NOW), Ok(()));
+        assert_eq!(limiter.check_global(NOW), Err(START + HOUR - NOW));
+        assert_eq!(limiter.check_global(START + HOUR), Ok(()));
     }
 
     #[test]
     fn a_ceiling_of_zero_is_off() {
         let limiter = RateLimiter::new(0);
-        for i in 0..100 {
-            assert_eq!(limiter.check(&format!("ip{i}"), NOW), Ok(()));
+        for _ in 0..100 {
+            assert_eq!(limiter.check_global(NOW), Ok(()));
         }
     }
 

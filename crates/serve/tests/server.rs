@@ -354,8 +354,10 @@ fn garlic_state_is_shared_by_token_and_survives_a_restart() {
     assert_eq!(server.request("GET", "/health", "", "").0, 200);
     assert_eq!(server.post("/drop", "", &json!({"message": "hi"})).0, 404);
     assert_eq!(server.request("GET", "/v1/state", &auth("three"), "").0, 401);
+    // Not before now, or part of it could be yesterday's.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
     let day = json!({"intervals": [
-        {"session_id": "a", "kind": "agent", "start": 1000.0, "end": 1300.0}]});
+        {"session_id": "a", "kind": "agent", "start": now, "end": now + 300.0}]});
     assert_eq!(server.post("/v1/intervals", &auth("one"), &day).0, 200);
     assert_eq!(server.stop("TERM"), 0);
 
@@ -387,4 +389,65 @@ fn the_client_reports_what_the_server_said() {
     assert_eq!(ids[0].payload.alias.as_deref(), Some("Spy"));
     let nobody = ["drop", "--endpoint", "http://127.0.0.1:9/drop", "hi"];
     assert_eq!(serve::drop_cli(nobody.iter().map(Into::into).collect()), 1);
+}
+
+/// Answers every request with `answer`; gives its address.
+fn web_page(answer: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut reader = BufReader::new(stream.unwrap());
+            let mut line = String::new();
+            let mut length = 0;
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let _ = reader.get_mut().write_all(answer.as_bytes());
+        }
+    });
+    format!("http://{addr}/")
+}
+
+#[test]
+fn only_a_drop_that_was_taken_is_reported_as_dropped() {
+    let send = |url: &str| {
+        let args = ["drop", "--endpoint", url, "hi"];
+        serve::drop_cli(args.iter().map(Into::into).collect())
+    };
+    let page = web_page("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n<h1>hello</h1>");
+    assert_eq!(send(&page), 1);
+    let taken = web_page("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{\"ok\":true}");
+    assert_eq!(send(&taken), 0);
+    // A page that takes anything is where a redirect would lead.
+    let moved = "HTTP/1.1 301 Moved\r\nconnection: close\r\ncontent-length: 0\r\nlocation: ";
+    let moved: &str = Box::leak(format!("{moved}{taken}\r\n\r\n").into_boxed_str());
+    assert_eq!(send(&web_page(moved)), 1);
+}
+
+#[test]
+fn a_data_directory_that_is_not_there_is_an_error() {
+    let data = tempfile::tempdir().unwrap();
+    let typo = data.path().join("typo");
+    for action in ["queue", "retry"] {
+        let args = ["drop", action, "--data-dir", typo.to_str().unwrap()];
+        assert_eq!(serve::drop_cli(args.iter().map(Into::into).collect()), 2);
+    }
+    assert!(!typo.exists());
+}
+
+#[test]
+fn a_badly_encoded_body_is_invalid_not_too_large() {
+    let data = tempfile::tempdir().unwrap();
+    let server = Server::start(data.path(), &[], &[]);
+    let mut stream = TcpStream::connect(&server.addr).unwrap();
+    write!(stream, "POST / HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n")
+        .unwrap();
+    let mut head = [0_u8; 12];
+    stream.read_exact(&mut head).unwrap();
+    assert_eq!(&head, b"HTTP/1.1 400");
 }

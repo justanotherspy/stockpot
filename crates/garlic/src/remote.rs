@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use ureq::http::Uri;
 
 use crate::config::Config;
 use crate::intervals::Interval;
@@ -26,6 +27,8 @@ pub struct Remote {
     base_url: String,
     token: String,
     agent: ureq::Agent,
+    /// Why nothing may be sent to `base_url`, if so.
+    refusal: Option<String>,
 }
 
 /// The envelope every backend state endpoint returns. `state` deserializes
@@ -51,20 +54,41 @@ impl Remote {
 
     /// Build a client for an explicit URL and token (used by tests). Returns
     /// `None` if either is empty.
+    ///
+    /// With a URL that would put the token on the network in the clear, every
+    /// request fails with the reason and nothing is sent.
     pub fn new(base_url: &str, token: &str) -> Option<Remote> {
         let base_url = base_url.trim_end_matches('/').to_string();
         if base_url.is_empty() || token.is_empty() {
             return None;
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
-            .build()
-            .into();
+            // A redirect could lead to plain http, or to someone else.
+            .max_redirects(0);
+        let loopback = is_loopback(&base_url);
+        // A proxy's loopback is another machine's.
+        let config = if loopback { config.proxy(None) } else { config };
+        let refusal = (!loopback && !is_https(&base_url)).then(|| {
+            "GARLIC_URL must start with https://, or anyone on the way can read the token \
+             (plain http is only for localhost)"
+                .to_string()
+        });
         Some(Remote {
             base_url,
             token: token.to_string(),
-            agent,
+            agent: config.build().into(),
+            refusal,
         })
+    }
+
+    /// Why this backend is never contacted, if it is not.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    fn allowed(&self) -> Result<(), String> {
+        self.refusal.clone().map_or(Ok(()), Err)
     }
 
     /// The subset of config the backend understands, as a JSON body.
@@ -83,17 +107,14 @@ impl Remote {
 
     /// `GET /v1/state` — current state, applying any daily rollover server-side.
     pub fn get_state(&self, reset_hour: i64) -> Result<RemoteResponse, String> {
+        self.allowed()?;
         let url = format!("{}/v1/state?reset_hour={reset_hour}", self.base_url);
-        let text = self
+        let answer = self
             .agent
             .get(&url)
             .header("Authorization", &self.auth())
-            .call()
-            .map_err(|e| format!("{url}: {e}"))?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("{url}: {e}"))?;
-        parse_body(&url, &text)
+            .call();
+        read_answer(&url, answer)
     }
 
     /// `POST /v1/intervals` — merge this client's locally-accounted closed
@@ -130,23 +151,63 @@ impl Remote {
     }
 
     fn post(&self, path: &str, body: serde_json::Value) -> Result<RemoteResponse, String> {
+        self.allowed()?;
         let url = format!("{}{path}", self.base_url);
-        let text = self
+        let answer = self
             .agent
             .post(&url)
             .header("Authorization", &self.auth())
             .header("Content-Type", "application/json")
-            .send(body.to_string())
-            .map_err(|e| format!("{url}: {e}"))?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("{url}: {e}"))?;
-        parse_body(&url, &text)
+            .send(body.to_string());
+        read_answer(&url, answer)
     }
 }
 
+type Answer = Result<ureq::http::Response<ureq::Body>, ureq::Error>;
+
+fn read_answer(url: &str, answer: Answer) -> Result<RemoteResponse, String> {
+    let mut answer = answer.map_err(|e| format!("{url}: {e}"))?;
+    if answer.status().is_redirection() {
+        return Err(format!(
+            "{url}: answered {} with a redirect; set GARLIC_URL to where the backend is",
+            answer.status().as_u16()
+        ));
+    }
+    let text = answer
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("{url}: {e}"))?;
+    parse_body(url, &text)
+}
+
+/// Serde's own message quotes the body, which can be anything, control
+/// characters included, and would end up in a terminal. So only say where.
 fn parse_body(url: &str, text: &str) -> Result<RemoteResponse, String> {
-    serde_json::from_str(text).map_err(|e| format!("{url}: malformed response: {e}"))
+    serde_json::from_str(text).map_err(|e| {
+        format!(
+            "{url}: malformed response ({:?} error at line {} column {})",
+            e.classify(),
+            e.line(),
+            e.column()
+        )
+    })
+}
+
+fn is_https(url: &str) -> bool {
+    url.parse::<Uri>()
+        .is_ok_and(|uri| uri.scheme_str() == Some("https"))
+}
+
+fn is_loopback(url: &str) -> bool {
+    let Ok(uri) = url.parse::<Uri>() else {
+        return false;
+    };
+    let host = uri.host().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[cfg(test)]
@@ -233,6 +294,63 @@ mod tests {
         let remote = Remote::new(&server.base_url(), "tok").unwrap();
         let err = remote.push_intervals(&config(), &[], false).unwrap_err();
         assert!(err.contains("/v1/intervals"), "got: {err}");
+    }
+
+    #[test]
+    fn plain_http_is_only_for_this_machine() {
+        for url in [
+            "http://garlic.example.com",
+            "http://10.0.0.1:8787",
+            "http://localhost.example.com",
+            "http://localhost@example.com",
+            "garlic.example.com",
+        ] {
+            let remote = Remote::new(url, "tok").unwrap();
+            assert!(remote.refusal().is_some(), "{url}");
+            for answer in [remote.get_state(2), remote.reset(&config())] {
+                assert!(answer.unwrap_err().contains("https://"), "{url}");
+            }
+        }
+        for url in [
+            "https://garlic.example.com",
+            "HTTPS://garlic.example.com",
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "http://[::1]:8787",
+        ] {
+            assert_eq!(Remote::new(url, "tok").unwrap().refusal(), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_not_followed() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/v1/state");
+            then.status(302)
+                .header("Location", server.url("/elsewhere"));
+        });
+        let elsewhere = server.mock(|when, then| {
+            when.path("/elsewhere");
+            then.status(200).body(state_body(1.0));
+        });
+        let remote = Remote::new(&server.base_url(), "tok").unwrap();
+        let err = remote.get_state(2).unwrap_err();
+        assert!(err.contains("redirect"), "got: {err}");
+        elsewhere.assert_calls(0);
+    }
+
+    #[test]
+    fn a_malformed_answer_is_not_repeated() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.path("/v1/state");
+            then.status(200).body(r#"{"state":"\u001b]0;owned\u0007"}"#);
+        });
+        let remote = Remote::new(&server.base_url(), "tok").unwrap();
+        let err = remote.get_state(2).unwrap_err();
+        assert!(err.contains("line 1"), "got: {err}");
+        assert!(!err.contains("owned") && !err.contains('\u{1b}'), "{err}");
     }
 
     fn state_body(minutes: f64) -> String {

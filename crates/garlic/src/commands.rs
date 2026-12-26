@@ -6,16 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, Timelike};
 
 use crate::cli::unix_now;
 use crate::config::{load_config, save_config, Config, CONFIG_KEYS, VALID_NUDGE_STYLES};
-use crate::engine::{live_view, Project};
+use crate::engine::{is_live, live_view, Project};
 use crate::format::format_duration;
 use crate::paths::{ClaudePaths, Paths};
 use crate::remote::Remote;
 use crate::setup::{install_hooks, plugin_enabled, plugin_install_lines, remove_hooks, PLUGIN_ID};
-use crate::state::{load_state, load_state_for_date, save_state, State};
+use crate::state::{load_state, load_state_at, update_state, State};
 use crate::sync::flush;
 use crate::version::{check_latest_version, parse_version, CRATES_API_URL};
 
@@ -191,8 +191,15 @@ pub fn cmd_status(
     // "today" view below consults the backend for the merged cross-machine
     // total.
     if week || month {
-        let today = shift(now_local, config.reset_hour).date();
-        let state = load_state_for_date(paths, &today.format("%Y-%m-%d").to_string());
+        let now = now_local
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap_or_else(Local::now);
+        let state = load_state_at(paths, config.reset_hour, now);
+        // The state's own day, which can be one ahead of the clock's after a
+        // flight west.
+        let today = NaiveDate::parse_from_str(&state.date, "%Y-%m-%d")
+            .unwrap_or_else(|_| shift(now_local, config.reset_hour).date());
         return if week {
             week_core(&state, &config, today, out)
         } else {
@@ -204,10 +211,11 @@ pub fn cmd_status(
     // and read back the merged (shared) total in one round trip. If it's
     // unreachable, fall back to local state with a note — we always have data,
     // so an offline backend never blocks a status check.
-    let mut local = load_state(paths, config.reset_hour);
+    let now = unix_now();
+    let local = load_state(paths, config.reset_hour);
     let state = match remote {
-        Some(r) => match flush(r, paths, &config, &mut local, false) {
-            Ok(resp) => resp.state,
+        Some(r) => match flush(r, paths, &config, &local, false) {
+            Ok(resp) => with_local(resp.state, &local, &config, now),
             Err(e) => {
                 let _ = writeln!(
                     err,
@@ -218,7 +226,24 @@ pub fn cmd_status(
         },
         None => local,
     };
-    status_core(&state, &config, json, unix_now(), out)
+    status_core(&state, &config, json, now, out)
+}
+
+/// The shared state with what only this machine knows: the turns in flight
+/// here, which are sent once they end, and the nudges given here. The server
+/// hears of neither, so a threshold the total has passed counts as given.
+fn with_local(mut shared: State, local: &State, config: &Config, now: f64) -> State {
+    for cursor in &local.open {
+        shared.open.retain(|c| c.session_id != cursor.session_id);
+        shared.open.push(cursor.clone());
+    }
+    let total = live_view(&shared, config, now, Project::All).total;
+    for &threshold in &config.nudge_thresholds_minutes {
+        if total >= threshold as f64 && !shared.nudges_given.contains(&threshold) {
+            shared.nudges_given.push(threshold);
+        }
+    }
+    shared
 }
 
 /// The machine-readable status object: what `garlic status --json` prints and
@@ -382,16 +407,9 @@ pub fn cmd_statusline(paths: &Paths, out: &mut dyn Write) -> i32 {
     let state = load_state(paths, config.reset_hour);
     let code = statusline_core(&state, &config, unix_now(), out);
     // A fresh nudge flashes the garlic icon for a single render; clear the flag
-    // so the next refresh flips back to the vampire (working) icon. Re-read
-    // first: a concurrent hook may have written new intervals between our load
-    // and now, and garlic supports parallel sessions — saving the stale `state`
-    // would clobber that. Flip only the flag we own.
+    // so the next refresh flips back to the vampire (working) icon.
     if state.nudge_pending {
-        let mut fresh = load_state(paths, config.reset_hour);
-        if fresh.nudge_pending {
-            fresh.nudge_pending = false;
-            let _ = save_state(paths, &fresh);
-        }
+        let _ = update_state(paths, config.reset_hour, |s| s.nudge_pending = false);
     }
     code
 }
@@ -652,9 +670,10 @@ pub fn cmd_ignore(
     err: &mut dyn Write,
 ) -> i32 {
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    state.ignored = !state.ignored;
-    let _ = save_state(paths, &state);
+    let state = match update_state(paths, config.reset_hour, |s| s.ignored = !s.ignored) {
+        Ok((state, ())) => state,
+        Err(e) => return not_saved(&e, err),
+    };
     // Mirror the new flag to the shared backend so other machines agree; the
     // local toggle has already taken effect regardless of reachability.
     if let Some(r) = remote {
@@ -667,6 +686,15 @@ pub fn cmd_ignore(
     }
     write_ignore_state(out, state.ignored);
     0
+}
+
+/// Report that a change did not reach the state file, and the exit code.
+fn not_saved(error: &std::io::Error, err: &mut dyn Write) -> i32 {
+    let _ = writeln!(
+        err,
+        "garlic: nothing changed, the state could not be saved: {error}"
+    );
+    1
 }
 
 /// Report whether nudging is now paused or resumed.
@@ -864,33 +892,44 @@ pub fn cmd_reset(
     }
 
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    state.accumulated_minutes = 0.0;
-    state.nudges_given.clear();
-    state.ignored = false;
-    state.last_event_time = 0.0;
-    state.bedtime_nudge_given = false;
-    state.nudge_pending = false;
-    // Clear the intervals too, otherwise the next sync would re-push them and
-    // resurrect the total we just zeroed.
-    state.intervals.clear();
-    state.open.clear();
+    let now = unix_now();
+    let zeroed = update_state(paths, config.reset_hour, |state| {
+        state.accumulated_minutes = 0.0;
+        state.nudges_given.clear();
+        state.ignored = false;
+        state.last_event_time = 0.0;
+        state.bedtime_nudge_given = false;
+        state.nudge_pending = false;
+        // Clear the intervals too, otherwise the next sync would re-push them and
+        // resurrect the total we just zeroed.
+        state.intervals.clear();
+        // What is in flight counts from now on.
+        state.open.retain(|c| is_live(c, &config, now));
+        for cursor in &mut state.open {
+            cursor.start = now;
+        }
+        // Zero the shared backend too. The reset stays pending until the backend
+        // has it, so the next sync zeroes it before pushing — otherwise the stale
+        // pre-reset intervals would survive the union merge on the server.
+        state.reset_pending = remote.is_some();
+    });
+    if let Err(e) = zeroed {
+        return not_saved(&e, err);
+    }
 
-    // Zero the shared backend too. If it's unreachable, mark the reset pending
-    // so the next sync zeroes it before pushing — otherwise the stale pre-reset
-    // intervals would survive the union merge on the server.
-    let mut reset_synced = true;
     if let Some(r) = remote {
-        if let Err(e) = r.reset(&config) {
-            reset_synced = false;
-            let _ = writeln!(
-                err,
-                "garlic: shared backend unavailable ({e}); reset locally, will sync on next run"
-            );
+        match r.reset(&config) {
+            Ok(_) => {
+                let _ = update_state(paths, config.reset_hour, |s| s.reset_pending = false);
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    err,
+                    "garlic: shared backend unavailable ({e}); reset locally, will sync on next run"
+                );
+            }
         }
     }
-    state.reset_pending = !reset_synced;
-    let _ = save_state(paths, &state);
     let _ = writeln!(out, "garlic: timer reset for today");
     0
 }
@@ -913,8 +952,8 @@ pub fn cmd_sync(
         return 1;
     };
     let config = load_config(paths);
-    let mut state = load_state(paths, config.reset_hour);
-    match flush(r, paths, &config, &mut state, false) {
+    let state = load_state(paths, config.reset_hour);
+    match flush(r, paths, &config, &state, false) {
         Ok(resp) => {
             let _ = writeln!(
                 out,
@@ -1240,7 +1279,10 @@ pub fn cmd_setup(
             );
         }
     }
-    if Remote::from_env().is_some() {
+    let remote = Remote::from_env();
+    if let Some(why) = remote.as_ref().and_then(Remote::refusal) {
+        let _ = writeln!(out, "garlic: the shared backend is not used: {why}");
+    } else if remote.is_some() {
         let _ = writeln!(
             out,
             "garlic: shared backend detected — hooks track locally and sync to it.\n\
@@ -1254,6 +1296,7 @@ pub fn cmd_setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::intervals::{Interval, Kind, OpenCursor};
     use crate::state::{save_state, State};
     use tempfile::TempDir;
 
@@ -2302,5 +2345,86 @@ mod tests {
             .abs()
                 < 1e-6
         );
+    }
+
+    // --- what a backend cannot know, and saves that fail ---
+
+    fn running(start: f64) -> OpenCursor {
+        OpenCursor {
+            session_id: "s1".to_string(),
+            kind: Kind::Agent,
+            start,
+        }
+    }
+
+    #[test]
+    fn the_shared_status_has_the_local_turn_and_nudges() {
+        let now = 1_710_567_900.0;
+        let config = Config::default();
+        let local = State {
+            open: vec![running(now - 1800.0)],
+            ..State::default()
+        };
+        let shared = State {
+            intervals: vec![Interval {
+                session_id: "elsewhere".to_string(),
+                kind: Kind::Agent,
+                start: now - 7800.0,
+                end: now - 1800.0,
+            }],
+            accumulated_minutes: 100.0,
+            ..State::default()
+        };
+        let state = with_local(shared, &local, &config, now);
+        let live = live_view(&state, &config, now, Project::All);
+        assert_eq!(live.total, 130.0);
+        assert_eq!(state.nudges_given, vec![30, 60, 90, 120]);
+        assert_eq!(state.open, local.open);
+    }
+
+    #[test]
+    fn reset_keeps_counting_what_is_in_flight() {
+        let (_tmp, paths) = env();
+        load_config(&paths);
+        let start = unix_now() - 600.0;
+        let state = State {
+            open: vec![running(start)],
+            ..load_state(&paths, 2)
+        };
+        save_state(&paths, &state).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            cmd_reset(
+                None,
+                &paths,
+                true,
+                &mut ScriptedConfirm::new(vec![]),
+                &mut out,
+                &mut err
+            ),
+            0
+        );
+        let open = load_state(&paths, 2).open;
+        assert_eq!(open.len(), 1);
+        assert!(open[0].start >= start + 600.0);
+    }
+
+    #[test]
+    fn a_change_that_is_not_saved_is_an_error() {
+        let (_tmp, paths) = env();
+        // Nothing can be written over a directory, whoever runs the tests.
+        std::fs::create_dir(paths.state()).unwrap();
+        for reset in [true, false] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = if reset {
+                let mut confirm = ScriptedConfirm::new(vec![]);
+                cmd_reset(None, &paths, true, &mut confirm, &mut out, &mut err)
+            } else {
+                cmd_ignore(None, &paths, &mut out, &mut err)
+            };
+            assert_eq!(code, 1);
+            assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+            assert!(String::from_utf8(err).unwrap().contains("nothing changed"));
+        }
     }
 }

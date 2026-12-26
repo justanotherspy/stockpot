@@ -434,6 +434,44 @@ fn status_flushes_and_shows_shared_total() {
 }
 
 #[test]
+fn shared_status_counts_the_turn_running_here() {
+    let server = MockServer::start();
+    server.mock(|when, then| {
+        when.method(POST).path("/v1/intervals");
+        then.status(200)
+            .body(intervals_response(100.0, "[]", "null"));
+    });
+    let tmp = seeded(State {
+        date: current_date(2),
+        open: vec![OpenCursor {
+            session_id: "s1".to_string(),
+            kind: Kind::Agent,
+            start: unix_now() - 60.0,
+        }],
+        ..State::default()
+    });
+    garlic(&gdir(&tmp))
+        .env("GARLIC_URL", server.base_url())
+        .env("GARLIC_TOKEN", "tok")
+        .args(["status", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"agents_running\":1"));
+}
+
+#[test]
+fn sync_refuses_plain_http_and_says_why() {
+    let tmp = seeded(State::default());
+    garlic(&gdir(&tmp))
+        .env("GARLIC_URL", "http://garlic.example.com")
+        .env("GARLIC_TOKEN", "tok")
+        .arg("sync")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("must start with https://"));
+}
+
+#[test]
 fn sync_pushes_local_intervals_to_backend() {
     let server = MockServer::start();
     let m = server.mock(|when, then| {

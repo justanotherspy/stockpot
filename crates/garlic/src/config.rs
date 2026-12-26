@@ -1,9 +1,11 @@
 //! Load and create `config.toml` with defaults.
 
 use std::fs;
+use std::io::ErrorKind;
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::{create_private_dir, set_aside, write_atomic};
 use crate::paths::Paths;
 
 pub const VALID_NUDGE_STYLES: [&str; 3] = ["gentle", "firm", "spicy"];
@@ -88,45 +90,53 @@ impl Config {
 
 /// Write config to disk, creating the garlic directory if needed.
 pub fn save_config(paths: &Paths, config: &Config) -> std::io::Result<()> {
-    fs::create_dir_all(paths.dir())?;
-    fs::write(paths.config(), config.to_toml())
+    create_private_dir(paths.dir())?;
+    write_atomic(&paths.config(), config.to_toml().as_bytes())
 }
 
-/// Load config from disk, creating it with defaults if missing.
-///
-/// If the config file is corrupt or has invalid TOML syntax, overwrite it with
-/// defaults and continue. This ensures hooks don't break after upgrades that
-/// change the config format. Missing keys are filled from defaults.
+/// The config in `text`, `None` when it is not TOML. A missing key, or one
+/// with a value of the wrong type, gets its default and costs no other key.
+fn parse(text: &str) -> Option<Config> {
+    let mut table: toml::Table = text.parse().ok()?;
+    table.retain(|key, value| {
+        let alone = toml::Table::from_iter([(key.to_string(), value.clone())]);
+        alone.try_into::<Config>().is_ok()
+    });
+    table.try_into().ok()
+}
+
 /// The config as it is, or the defaults when it is missing or does not
 /// parse. Writes nothing, for a reader that promises not to.
 pub fn read_config(paths: &Paths) -> Config {
     fs::read_to_string(paths.config())
         .ok()
-        .and_then(|text| toml::from_str(&text).ok())
+        .and_then(|text| parse(&text))
         .unwrap_or_default()
 }
 
+/// Load config from disk, creating it with defaults if missing.
+///
+/// A file that is not TOML is moved aside for one with the defaults, so hooks
+/// don't break after upgrades that change the config format.
 pub fn load_config(paths: &Paths) -> Config {
     let path = paths.config();
-    let contents = match fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(_) => {
-            // Missing (or unreadable) — write defaults and return them.
-            let config = Config::default();
-            let _ = save_config(paths, &config);
-            return config;
+    let config = match fs::read_to_string(&path) {
+        Ok(text) => parse(&text),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let _ = save_config(paths, &Config::default());
+            return Config::default();
         }
+        // Not text.
+        Err(e) if e.kind() == ErrorKind::InvalidData => None,
+        // There may be nothing wrong with it, so leave it.
+        Err(_) => return Config::default(),
     };
-
-    match toml::from_str::<Config>(&contents) {
-        Ok(config) => config,
-        Err(_) => {
-            // Corrupt or old syntax — overwrite with defaults.
-            let config = Config::default();
-            let _ = save_config(paths, &config);
-            config
+    config.unwrap_or_else(|| {
+        if set_aside(&path).is_ok() {
+            let _ = save_config(paths, &Config::default());
         }
-    }
+        Config::default()
+    })
 }
 
 #[cfg(test)]
@@ -206,6 +216,25 @@ mod tests {
         let on_disk: Config =
             toml::from_str(&std::fs::read_to_string(paths.config()).unwrap()).unwrap();
         assert_eq!(on_disk, Config::default());
+        // What was in it is kept.
+        let aside = paths.dir().join("config.toml.damaged-1");
+        assert!(fs::read_to_string(aside).unwrap().contains("spicy"));
+    }
+
+    #[test]
+    fn a_wrong_type_costs_only_its_own_key() {
+        let (_tmp, paths) = paths();
+        let text = "nudge_style = \"spicy\"\n\
+                    max_prompt_gap_minutes = \"60\"\n\
+                    reset_hour = 4\n";
+        std::fs::write(paths.config(), text).unwrap();
+        for config in [load_config(&paths), read_config(&paths)] {
+            assert_eq!(config.nudge_style, "spicy");
+            assert_eq!(config.reset_hour, 4);
+            assert_eq!(config.max_prompt_gap_minutes, 40);
+        }
+        // Reading it does not change it.
+        assert_eq!(std::fs::read_to_string(paths.config()).unwrap(), text);
     }
 
     #[test]
