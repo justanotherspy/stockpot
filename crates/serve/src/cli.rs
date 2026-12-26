@@ -28,6 +28,8 @@ use crate::{
 
 /// Where `stockpot drop` sends when nothing says otherwise.
 pub const DEFAULT_DROP_URL: &str = "http://127.0.0.1:8787/drop";
+/// Largest answer to a drop that is read.
+const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 
 /// Run the dead-drop ingest API and garlic's shared state backend
 ///
@@ -235,7 +237,7 @@ fn send(endpoint: &str, message: String, alias: Option<String>) -> Result<()> {
     if let Some(alias) = alias {
         body.insert("alias".to_owned(), Value::String(alias));
     }
-    let answer = agent_for(endpoint)
+    let mut answer = agent_for(endpoint)
         .post(endpoint)
         .send_json(Value::Object(body))
         .wrap_err_with(|| format!("{endpoint} could not be reached"))?;
@@ -244,10 +246,20 @@ fn send(endpoint: &str, message: String, alias: Option<String>) -> Result<()> {
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.trim().parse::<u64>().ok());
-    match answer.status().as_u16() {
-        200..=299 => Ok(()),
-        status => bail!("{}", explain(status, retry_after)),
+    let status = answer.status().as_u16();
+    // Any web page answers 200, so that alone is not a drop taken.
+    let taken = status == 202
+        || (status == 200
+            && answer
+                .body_mut()
+                .with_config()
+                .limit(MAX_ANSWER_BYTES)
+                .read_json::<Value>()
+                .is_ok_and(|body| body.get("ok") == Some(&Value::Bool(true))));
+    if !taken {
+        bail!("{}", explain(status, retry_after));
     }
+    Ok(())
 }
 
 /// One line for a refused drop.
@@ -259,6 +271,13 @@ fn explain(status: u16, retry_after: Option<u64>) -> String {
         (400, _) => format!(
             "the drop was not accepted: a message needs some text, an alias is {MAX_ALIAS_CHARS} characters at most"
         ),
+        (408, _) => "the server gave up waiting for the drop: try again".to_owned(),
+        (200..=299, _) => {
+            format!("the server answered {status} but took no drop: check the endpoint")
+        }
+        (300..=399, _) => {
+            format!("the server answered {status}, a redirect: use the address it leads to")
+        }
         (404 | 405, _) => format!("no dead drop there ({status}): check the endpoint"),
         _ => format!("the server answered {status}"),
     }
@@ -269,6 +288,10 @@ fn wait(seconds: u64) -> String {
 }
 
 fn queue_main(args: &QueueArgs) -> i32 {
+    // A mistyped one would look like an empty queue.
+    if let Some(dir) = args.data_dir.as_deref().filter(|dir| !dir.is_dir()) {
+        return fail("drop", &eyre!("there is no directory {}", dir.display()), 2);
+    }
     let queue = match data_dir(args.data_dir.clone()) {
         Ok(dir) => Queue::at(&dir),
         Err(e) => return fail("drop", &e, 2),
@@ -300,7 +323,7 @@ mod tests {
         assert_eq!(explain(429, Some(60)), "too many drops: try again in 60 s");
         assert_eq!(explain(429, Some(3541)), "too many drops: try again in 60 min");
         assert!(explain(413, None).contains("2000"));
-        for status in [400, 404, 413, 429, 500] {
+        for status in [200, 301, 400, 404, 408, 413, 429, 500] {
             assert!(!explain(status, None).contains('\n'));
         }
     }

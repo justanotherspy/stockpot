@@ -1,7 +1,7 @@
 //! Dead Drop: an anonymous message box whose messages end up in Slack.
 //!
-//! `POST /` (and `/drop`) counts the request against the rate limits, reads,
-//! validates and sanitizes it, writes it to the queue and answers 202. The
+//! `POST /` (and `/drop`) counts the request against its sender's limits,
+//! reads, validates and sanitizes it, checks the global limit, writes it to the queue and answers 202. The
 //! [`consumer`] posts it later. No answer ever repeats the message, and no
 //! log line carries a message or an address.
 
@@ -20,8 +20,8 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
-    extract::{ConnectInfo, Request, State},
+    body::Bytes,
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequest, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
@@ -88,6 +88,7 @@ async fn ingest_drop(State(ingest): State<Arc<Ingest>>, request: Request) -> Res
         Outcome::Accepted => (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response(),
         Outcome::Refused(Refusal::Invalid) => refuse(StatusCode::BAD_REQUEST, "invalid_request"),
         Outcome::Refused(Refusal::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+        Outcome::TimedOut => refuse(StatusCode::REQUEST_TIMEOUT, "timeout"),
         Outcome::RateLimited(wait) => {
             let mut response = refuse(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
             response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));
@@ -109,23 +110,25 @@ enum Outcome {
     /// Queued, or silently dropped: a bot is not told which.
     Accepted,
     Refused(Refusal),
+    /// The body did not arrive in time.
+    TimedOut,
     RateLimited(u64),
     /// The queue could not store it.
     Failed,
 }
 
 async fn accept(ingest: &Ingest, request: Request) -> Outcome {
-    let (parts, body) = request.into_parts();
-    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
-    let ip = client_ip(&parts.headers, ingest.trust_proxy.as_ref(), peer);
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let ip = client_ip(request.headers(), ingest.trust_proxy.as_ref(), peer);
     let now = Timestamp::now();
-    // Counted before the body is read, so a flood cannot fill the queue.
-    if let Err(wait) = ingest.limiter.check(&ip, u64::try_from(now.as_second()).unwrap_or(0)) {
+    let seconds = u64::try_from(now.as_second()).unwrap_or(0);
+    // Before the body is read, so that a flood costs little.
+    if let Err(wait) = ingest.limiter.check(&ip, seconds) {
         return Outcome::RateLimited(wait);
     }
-    let raw = match read_text(body).await {
+    let raw = match read_text(request).await {
         Ok(raw) => raw,
-        Err(refusal) => return Outcome::Refused(refusal),
+        Err(outcome) => return outcome,
     };
     let Ok(body) = serde_json::from_str::<Value>(&repair_lone_surrogates(&raw)) else {
         return Outcome::Refused(Refusal::Invalid);
@@ -139,6 +142,9 @@ async fn accept(ingest: &Ingest, request: Request) -> Outcome {
     // A message of nothing but control characters is empty by now.
     if message.is_empty() {
         return Outcome::Refused(Refusal::Invalid);
+    }
+    if let Err(wait) = ingest.limiter.check_global(seconds) {
+        return Outcome::RateLimited(wait);
     }
     let entry = Entry::new(Payload {
         id: uuid::Uuid::new_v4().to_string(),
@@ -163,16 +169,22 @@ async fn accept(ingest: &Ingest, request: Request) -> Outcome {
 
 /// The body as the Worker's `Request.text()` gives it: lossy UTF-8 without a
 /// byte order mark, capped at [`MAX_BODY_BYTES`].
-async fn read_text(body: Body) -> Result<String, Refusal> {
-    let bytes = match tokio::time::timeout(BODY_TIMEOUT, to_bytes(body, DRAIN_BYTES)).await {
+async fn read_text(mut request: Request) -> Result<String, Outcome> {
+    DefaultBodyLimit::max(DRAIN_BYTES).apply(&mut request);
+    let read = Bytes::from_request(request, &());
+    let bytes = match tokio::time::timeout(BODY_TIMEOUT, read).await {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(_)) => return Err(Refusal::TooLarge),
-        Err(_) => return Err(Refusal::Invalid),
+        Ok(Err(e)) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Err(Outcome::Refused(Refusal::TooLarge));
+        }
+        // Broken off, or badly encoded.
+        Ok(Err(_)) => return Err(Outcome::Refused(Refusal::Invalid)),
+        Err(_) => return Err(Outcome::TimedOut),
     };
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
     if text.len() > MAX_BODY_BYTES {
-        return Err(Refusal::TooLarge);
+        return Err(Outcome::Refused(Refusal::TooLarge));
     }
     Ok(text.to_owned())
 }
