@@ -14,6 +14,8 @@ mod cli;
 mod engine;
 pub mod env;
 mod format;
+#[cfg(unix)]
+mod holders;
 mod interrupt;
 pub mod manifest;
 mod plan;
