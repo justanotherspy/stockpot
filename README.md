@@ -175,6 +175,11 @@ What the ports do differently, on purpose:
   be read, or when a run has no job to show for it. It notices a new pull request
   on a branch name that was used before, and a re-run that turned green between
   two looks. A pull request that was green before anyone watched shows as passing.
+  A commit passes only when a check did, and none was cancelled, waits for an
+  approval or is still going. A run that a newer one replaced does not count.
+- **Comments from others.** Anyone can comment on a public pull request, so only a
+  review from somebody who may push asks Claude for anything. What the monitor
+  quotes cannot end the block it is in, and nothing from GitHub steers the terminal.
 - **Reviews** fall back to REST when GraphQL is refused, and say so. **`shuck pins`**
   takes flags after the directory. Dependabot alerts follow every page.
   `--download-artifacts` is gone.

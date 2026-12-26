@@ -57,6 +57,23 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   accepted drops use up the hourly limit for everybody. It has at most 512
   connections open, and answers 400 to a broken body and 408 to a slow one.
 - `stockpot serve` keeps time from before its day began out of garlic's shared total.
+- `stockpot status` and `shuck` say that CI passes only when a check passed and none
+  was cancelled, waits for an approval or is still going. A failure that a newer
+  run replaced no longer counts. `shuck reviews` fails when the reviews cannot be
+  read, and `--offline` no longer mixes one commit's checks with another's.
+- The shuck monitor asks Claude to act only on reviews by people who may push to the
+  repository. It notices checks that finish between two looks, says when it could
+  not read them, and names each outside check that fails once.
+- Text from GitHub and from programs `stockpot` runs can no longer move the cursor or
+  change the terminal.
+- `restock` checks the AWS CLI and restic against their makers' signing keys.
+- `stockpot stove` says what the last backup leaves out before it installs firmware.
+- The screen ends what it started when it is closed, says why it has nothing to show,
+  and starts each form empty.
+- `stockpot setup` leaves your own part of a hook that also runs garlic or shuck.
+- `stockpot garnish install` keeps a `stockpot line` status line. garnish's optional
+  fetch runs no program that the repository's own settings name, and gets five
+  minutes for a slow link. Half an emoji no longer blanks the status line.
 - `stockpot drop` only says "dropped" when the server took the message.
   `drop queue` and `drop retry` fail for a `--data-dir` that is not there.
 
