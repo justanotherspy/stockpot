@@ -70,6 +70,17 @@ pub fn plan() -> color_eyre::Result<Vec<PlanItem>> {
     plan::plan(&manifest, &env, None)
 }
 
+/// Fetches restic for `stockpot freeze`, with the module that keeps it up to
+/// date from then on. It goes in the home directory, so it needs no sudo and
+/// works on any Linux. Returns whether it worked, the module says why not.
+///
+/// # Errors
+///
+/// When the module cannot be run.
+pub fn install_restic() -> color_eyre::Result<bool> {
+    Ok(engine::install("modules/restic.sh", "RESTIC_INSTALL")?.success())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

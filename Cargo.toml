@@ -17,6 +17,7 @@ shuck-gh = { path = "crates/shuck-gh" }
 shuck-monitor = { path = "crates/shuck-monitor" }
 shuck = { path = "crates/shuck" }
 devup = { path = "crates/devup" }
+freezer = { path = "crates/freezer" }
 serve = { path = "crates/serve" }
 axum = "0.8"
 clap = { version = "4.6", features = ["derive", "env"] }

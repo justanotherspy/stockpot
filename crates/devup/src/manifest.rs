@@ -33,6 +33,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/node.sh", include_str!("../modules/node.sh")),
     ("modules/nvim.sh", include_str!("../modules/nvim.sh")),
     ("modules/ollama.sh", include_str!("../modules/ollama.sh")),
+    ("modules/restic.sh", include_str!("../modules/restic.sh")),
     ("modules/shellcheck.sh", include_str!("../modules/shellcheck.sh")),
     ("modules/skills.sh", include_str!("../modules/skills.sh")),
     ("modules/starship.sh", include_str!("../modules/starship.sh")),
@@ -271,7 +272,7 @@ mod tests {
         let manifest = embedded();
         let parsed: Vec<&str> = manifest.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(parsed, names);
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 31);
         for (name, entry) in raw {
             let entry = entry.as_object().unwrap();
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
@@ -293,7 +294,7 @@ mod tests {
         let manifest = embedded();
         let scripts: Vec<&str> =
             manifest.modules.iter().filter_map(|m| m.script.as_deref()).collect();
-        assert_eq!(scripts.len(), 22);
+        assert_eq!(scripts.len(), 23);
         for script in &scripts {
             let Script::Embedded(_, text) = manifest.script(script) else {
                 panic!("{script} is not embedded");

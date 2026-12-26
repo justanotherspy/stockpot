@@ -16,6 +16,8 @@ One binary with several tools inside. The first word picks the tool.
 | What is the SHA pin for an action? | `stockpot shuck action actions/checkout` |
 | Open security alerts? | `stockpot shuck security owner/repo` |
 | How long today? | `stockpot garlic status` |
+| Is there a recent backup? | `stockpot doctor` |
+| Which firmware updates are waiting? | `stockpot stove` |
 | What would the toolchain update do? | `stockpot restock --plan` (Pop!_OS only) |
 
 - After a push, do not poll. The monitor reports the next CI failure on its own,
@@ -23,4 +25,6 @@ One binary with several tools inside. The first word picks the tool.
   added with `stockpot shuck monitor watch owner/repo 42`.
 - `stockpot restock` without `--plan` installs software and may ask for sudo. It is
   the user's to run, not yours.
+- `stockpot freeze`, `stockpot thaw` and `stockpot stove --apply` are the user's to run:
+  they need a passphrase, or change firmware. Never ask for the passphrase.
 - `stockpot garlic reset` throws away today's time. Only when asked.

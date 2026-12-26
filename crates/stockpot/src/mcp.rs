@@ -63,7 +63,7 @@ fn answer(line: &str) -> Option<Value> {
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "stockpot", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": "Read-only facts about this machine and checkout: today's time \
-                    in Claude Code, why CI is red, action pins, toolchain updates, dead drops.",
+                    in Claude Code, why CI is red, action pins, toolchain and firmware updates, the last backup, dead drops.",
             })
         }
         "ping" => json!({}),
@@ -102,7 +102,7 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "status",
-            "Everything at a glance as JSON: time today, CI, action pins, toolchain, mail count, dead drops.",
+            "Everything at a glance as JSON: time today, CI, action pins, toolchain, firmware, last backup, mail count, dead drops.",
             json!({"dir": dir, "offline": {"type": "boolean", "description": "Skip the network"}}),
             &[],
         ),

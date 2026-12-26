@@ -220,5 +220,5 @@ fn the_real_list() {
     let (bash, _) = both(&world, &["--list"], "");
     let embedded = world.command(Path::new(common::PORT), "rust", &["--list"]).output().unwrap();
     assert_eq!(world.read("rust", &embedded), bash);
-    assert_eq!(bash.stdout.lines().count(), 30);
+    assert_eq!(bash.stdout.lines().count(), 31);
 }

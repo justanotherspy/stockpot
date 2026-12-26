@@ -211,6 +211,13 @@ fn lock(state_dir: &Path) -> Result<File> {
     }
 }
 
+/// Runs one embedded script with `variable=1`, which tells it to install a
+/// tool that is not there instead of skipping it.
+pub fn install(script: &str, variable: &str) -> io::Result<ExitStatus> {
+    let scripts = write_scripts()?;
+    Command::new("bash").arg(scripts.path().join(script)).env(variable, "1").status()
+}
+
 /// Writes every embedded script to a new directory only this user can enter.
 fn write_scripts() -> io::Result<TempDir> {
     let mut builder = tempfile::Builder::new();
