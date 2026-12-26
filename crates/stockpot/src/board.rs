@@ -321,6 +321,8 @@ fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
         row("pins", pins),
         row("toolchain", tools),
         row("", vec![muted(listed(&k.due, usize::from(area.width).saturating_sub(15)))]),
+        row("firmware", vec![Span::raw(s.laptop.firmware_line())]),
+        row("backup", vec![Span::raw(s.laptop.backup.brief.clone())]),
         row("mail", mail),
         row("drops", drops),
     ];
@@ -408,6 +410,13 @@ mod tests {
                 ..Ci::default()
             },
             toolchain: Toolchain { due: vec!["rust".into(), "uv".into()], ..Toolchain::default() },
+            laptop: freezer::Laptop {
+                backup: freezer::Backup {
+                    brief: "checked 2 days ago".into(),
+                    ..freezer::Backup::default()
+                },
+                ..freezer::Laptop::default()
+            },
             ..Snapshot::default()
         }
     }
@@ -431,6 +440,9 @@ mod tests {
             "linux  cargo clippy",
             "error: this could be a const fn",
             "rust, uv",
+            "firmware   nothing waiting",
+            "backup     checked 2 days ago",
+            "drops      0 waiting",
             "Fri",
             "next break nudge at 2h 30m",
         ] {

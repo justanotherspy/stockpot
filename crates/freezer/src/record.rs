@@ -67,22 +67,47 @@ pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// A backup in words.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct What {
+    ago: String,
+    /// Where it is and what is in it.
+    rest: String,
+}
+
+impl fmt::Display for What {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "checked {} in {}", self.ago, self.rest)
+    }
+}
+
 /// How the last backup stands.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
     None,
     Damaged(String),
     /// Made, but too long ago.
-    Old(String),
+    Old(What),
     /// Recent, but its folder is not where it was written.
-    Moved(String),
+    Moved(What),
     /// Recent and there. The flag: on the same disk as the home directory.
-    Good(String, bool),
+    Good(What, bool),
 }
 
 impl Standing {
     pub fn is_good(&self) -> bool {
         matches!(self, Self::Good(..) | Self::Moved(_))
+    }
+
+    /// The same in a few words, for a row of a table.
+    pub fn brief(&self) -> String {
+        match self {
+            Self::None => "none yet".into(),
+            Self::Damaged(_) => "unknown (stockpot doctor)".into(),
+            Self::Old(what) | Self::Moved(what) | Self::Good(what, _) => {
+                format!("checked {}", what.ago)
+            }
+        }
     }
 }
 
@@ -93,7 +118,7 @@ impl fmt::Display for Standing {
             Self::Damaged(why) => f.write_str(why),
             Self::Old(what) => write!(f, "{what}, more than a week old"),
             Self::Moved(what) => write!(f, "{what}, but the folder is no longer there"),
-            Self::Good(what, _) => f.write_str(what),
+            Self::Good(what, _) => write!(f, "{what}"),
         }
     }
 }
@@ -107,15 +132,11 @@ pub(crate) fn standing(home: &Home) -> Standing {
 }
 
 fn judge(home: &Home, record: &Record, now: u64) -> Standing {
-    let mut what = format!(
-        "verified {} in {} ({})",
-        ago(now.saturating_sub(record.at)),
-        home.show(&record.to),
-        record.groups.join(", ")
-    );
+    let mut rest = format!("{} ({})", home.show(&record.to), record.groups.join(", "));
     if record.unreadable > 0 {
-        what += &format!(", without {} unreadable file(s)", record.unreadable);
+        rest += &format!(", without {} unreadable file(s)", record.unreadable);
     }
+    let what = What { ago: ago(now.saturating_sub(record.at)), rest };
     // A time in the future is a clock that was wrong, then or now.
     if record.at > now || now - record.at > RECENT.as_secs() {
         return Standing::Old(what);

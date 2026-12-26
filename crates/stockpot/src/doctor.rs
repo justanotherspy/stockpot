@@ -98,8 +98,8 @@ fn checks() -> Vec<(Mark, &'static str, String)> {
         Some(_) => (Mark::Good, "mail", "hey is installed".into()),
         None => (Mark::Note, "mail", "hey is not installed, so the Imbox count is left out".into()),
     });
-    let (recent, backup) = freezer::last_backup();
-    all.push((if recent { Mark::Good } else { Mark::Note }, "backup", backup));
+    let backup = freezer::backup();
+    all.push((if backup.recent { Mark::Good } else { Mark::Note }, "backup", backup.detail));
     all.push(match devup::plan() {
         _ if !devup::supported() => (Mark::Note, "toolchain", "restock is only for Pop!_OS".into()),
         Ok(items) => (Mark::Good, "toolchain", format!("{} modules in the manifest", items.len())),

@@ -184,7 +184,7 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
     match tool {
         "garlic" => code(garlic::cli::run_from(args)),
         "shuck" => code(shuck::run(args)),
-        "restock" | "devup" => code(devup::run(args)),
+        "restock" | "devup" => restock(args),
         "serve" => code(serve::run(args)),
         "drop" => code(serve::drop_cli(args)),
         _ => garnish::cli::run_from(args).unwrap_or_else(|e| {
@@ -192,6 +192,35 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
             ExitCode::FAILURE
         }),
     }
+}
+
+/// A run or a plan of everything ends with what restock leaves alone:
+/// firmware and the backup. It only says so, and never does either.
+fn restock(args: Vec<OsString>) -> ExitCode {
+    let whole = whole_restock(&args);
+    let done = devup::run(args);
+    // 0 is fine and 1 is a module that failed. Anything else did not finish.
+    if whole && devup::supported() && matches!(done, 0 | 1) {
+        let laptop = freezer::laptop();
+        let mut out = std::io::stdout();
+        let mut row = |name: &str, text: &str, hint: &str| {
+            let _ = writeln!(out, "  {name:<9} {text}{hint}");
+        };
+        let hint = |show: bool, text| if show { text } else { "" };
+        row(
+            "firmware",
+            &laptop.firmware_line(),
+            hint(!laptop.firmware.is_empty(), " (stockpot stove)"),
+        );
+        let hint = hint(!laptop.backup.recent, " (stockpot freeze)");
+        row("backup", &laptop.backup.brief, hint);
+    }
+    code(done)
+}
+
+/// Whether a restock command line is about every module, for a person.
+fn whole_restock(args: &[OsString]) -> bool {
+    args.iter().skip(1).all(|arg| arg == "--plan" || arg == "--no-self-update")
 }
 
 fn shared(cli: Cli) -> ExitCode {
@@ -279,6 +308,16 @@ mod tests {
         }
         assert_eq!(route(&words("stockpot board")), Route::Shared);
         assert_eq!(route(&words("stockpot")), Route::Shared);
+    }
+
+    #[test]
+    fn only_a_restock_of_everything_mentions_firmware() {
+        for line in ["restock", "devup --plan", "restock --no-self-update"] {
+            assert!(whole_restock(&words(line)), "{line}");
+        }
+        for line in ["restock go", "restock --plan --json", "restock --list", "restock -h"] {
+            assert!(!whole_restock(&words(line)), "{line}");
+        }
     }
 
     #[test]

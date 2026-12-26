@@ -294,7 +294,7 @@ mod tests {
         let manifest = embedded();
         let scripts: Vec<&str> =
             manifest.modules.iter().filter_map(|m| m.script.as_deref()).collect();
-        assert_eq!(scripts.len(), 22);
+        assert_eq!(scripts.len(), 23);
         for script in &scripts {
             let Script::Embedded(_, text) = manifest.script(script) else {
                 panic!("{script} is not embedded");

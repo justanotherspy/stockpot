@@ -89,7 +89,11 @@ restic -r BACKUP_FOLDER/repo restore latest --target restored
 restart or the charger. `--apply` stops when the battery is low or a needed charger is
 out, looks for a checked backup from the last week and offers to make one, warns about
 the disk's passphrase when the disk is encrypted, and then asks. fwupd does the
-installing, and you do the restart. `restock` never touches firmware.
+installing, and you do the restart.
+
+**With `restock`**: a full run, or `restock --plan`, ends with how many firmware updates
+are waiting and how old the last backup is. It never installs firmware or starts a
+backup itself. `stockpot status`, `board` and `doctor` show the same.
 
 ## Install
 

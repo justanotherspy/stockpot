@@ -7,10 +7,12 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
+    time::Duration,
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Freeze, Stove, ask, freeze,
@@ -24,18 +26,26 @@ const ENOUGH: u8 = 30;
 /// fwupd's exit code for "there was nothing to do".
 const NOTHING: i32 = 2;
 
-/// One device with an update waiting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Update {
-    id: String,
-    name: String,
-    current: String,
-    new: String,
-    urgency: Option<String>,
-    reboot: bool,
-    ac: bool,
+/// One device with a firmware update waiting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Update {
+    /// fwupd's id of the device.
+    #[serde(skip)]
+    pub(crate) id: String,
+    /// The device.
+    pub name: String,
+    /// The version it has.
+    pub current: String,
+    /// The version it would get.
+    pub new: String,
+    /// `Low`, `Medium`, `High` or `Critical`, when fwupd says.
+    pub urgency: Option<String>,
+    /// Whether it needs a restart.
+    pub reboot: bool,
+    /// Whether it needs the charger.
+    pub ac: bool,
     /// Why fwupd would refuse it now.
-    problem: Option<String>,
+    pub problem: Option<String>,
 }
 
 pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
@@ -161,6 +171,17 @@ fn fwupdmgr(args: &[&str]) -> Command {
     // The words of its listing are read below.
     command.args(args).env("LC_ALL", "C.UTF-8");
     command
+}
+
+/// Asks fwupd what is waiting, for as long as `limit`. Nothing on a machine
+/// without fwupd.
+pub(crate) fn waiting(limit: Duration) -> Result<Vec<Update>> {
+    if on_path("fwupdmgr").is_none() {
+        return Ok(Vec::new());
+    }
+    let (send, answer) = mpsc::channel();
+    std::thread::spawn(move || send.send(pending()));
+    answer.recv_timeout(limit).unwrap_or_else(|_| bail!("fwupd did not answer"))
 }
 
 /// Asks fwupd what is waiting. Changes nothing.

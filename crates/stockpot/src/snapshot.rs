@@ -21,6 +21,7 @@ pub struct Snapshot {
     pub ci: Ci,
     pub pins: Pins,
     pub toolchain: Toolchain,
+    pub laptop: freezer::Laptop,
     pub mail: Mail,
     pub drops: Drops,
 }
@@ -108,6 +109,7 @@ pub fn collect(dir: &Path, offline: bool) -> Snapshot {
         let ci = s.spawn(|| if offline { ci_last_known(dir) } else { ci_now(dir) });
         let mail = s.spawn(|| if offline { offline_mail() } else { mail() });
         let toolchain = s.spawn(toolchain);
+        let laptop = s.spawn(freezer::laptop);
         Snapshot {
             dir: dir.to_path_buf(),
             time: time(),
@@ -116,6 +118,7 @@ pub fn collect(dir: &Path, offline: bool) -> Snapshot {
             ci: ci.join().unwrap_or_default(),
             mail: mail.join().unwrap_or_default(),
             toolchain: toolchain.join().unwrap_or_default(),
+            laptop: laptop.join().unwrap_or_default(),
         }
     })
 }

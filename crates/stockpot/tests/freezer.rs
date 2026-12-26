@@ -465,3 +465,31 @@ fn the_stove_makes_the_backup_it_asks_for() {
     world.thaw(&["--to", "~/back"]).good();
     assert!(world.home().join("back/Documents/a").exists());
 }
+
+/// restock says what it leaves alone, and leaves it alone.
+#[test]
+fn restock_mentions_firmware_and_the_backup_and_touches_neither() {
+    let world = stove();
+    world.write(
+        ".config/stockpot/devup.json",
+        r#"{"ok": {"requires": [], "update": ["true"]}}"#,
+        0o644,
+    );
+    let restock = |args: &str| {
+        let line = format!("RESTOCK_ANY_OS=1 {} restock {args}", env!("CARGO_BIN_EXE_stockpot"));
+        let mut command = Command::new(world.path("bin/sh"));
+        command.args(["-c", &line]);
+        world.dress(&mut command);
+        feed(command, "").good()
+    };
+    for args in ["", "--plan"] {
+        let said = restock(args);
+        assert!(said.contains("firmware  2 waiting, 1 urgent (stockpot stove)"), "{said}");
+        assert!(said.contains("backup    none yet (stockpot freeze)"), "{said}");
+    }
+    assert!(!restock("ok").contains("firmware"));
+    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    let said = restock("");
+    assert!(said.contains("backup    checked just now\n"), "{said}");
+    assert!(installed(&world).is_empty());
+}

@@ -15,10 +15,12 @@ mod stove;
 mod survey;
 mod thaw;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use clap::Args;
 use color_eyre::Result;
+use serde::Serialize;
+pub use stove::Update;
 
 /// What `stockpot freeze` takes.
 #[derive(Debug, Default, Args)]
@@ -115,10 +117,67 @@ pub fn stove(args: &Stove) -> Result<()> {
     stove::run(args, &home::Home::from_process()?)
 }
 
-/// One line on the last backup, for `stockpot doctor`: whether there is a
-/// recent one, and the words.
+/// How the laptop stands, for the parts of stockpot that show it.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Laptop {
+    /// The last backup.
+    pub backup: Backup,
+    /// Firmware updates that are waiting.
+    pub firmware: Vec<Update>,
+    /// Why nothing is known about firmware.
+    pub firmware_note: Option<String>,
+}
+
+/// The last backup, in words.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Backup {
+    /// Whether there is a checked one from the last week.
+    pub recent: bool,
+    /// A few words.
+    pub brief: String,
+    /// All of it: when, where and what.
+    pub detail: String,
+}
+
+/// The last backup, from stockpot's own record.
 #[must_use]
-pub fn last_backup() -> (bool, String) {
-    let state = home::Home::from_process().map(|home| record::standing(&home));
-    state.map_or_else(|e| (false, format!("{e:#}")), |s| (s.is_good(), s.to_string()))
+pub fn backup() -> Backup {
+    match home::Home::from_process() {
+        Ok(home) => {
+            let standing = record::standing(&home);
+            Backup {
+                recent: standing.is_good(),
+                brief: standing.brief(),
+                detail: standing.to_string(),
+            }
+        }
+        Err(e) => Backup { recent: false, brief: "unknown".into(), detail: format!("{e:#}") },
+    }
+}
+
+/// Looks at the last backup and at what fwupd has waiting. Changes nothing
+/// and uses no network.
+#[must_use]
+pub fn laptop() -> Laptop {
+    let (firmware, firmware_note) = match stove::waiting(Duration::from_secs(5)) {
+        Ok(updates) => (updates, None),
+        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+    };
+    Laptop { backup: backup(), firmware, firmware_note }
+}
+
+impl Laptop {
+    /// The firmware updates in one line.
+    #[must_use]
+    pub fn firmware_line(&self) -> String {
+        if let Some(note) = &self.firmware_note {
+            return note.lines().next().unwrap_or_default().to_owned();
+        }
+        let urgent = |u: &&Update| matches!(u.urgency.as_deref(), Some("High" | "Critical"));
+        match (self.firmware.len(), self.firmware.iter().filter(urgent).count()) {
+            (0, _) => "nothing waiting".into(),
+            (n, 0) => format!("{n} waiting"),
+            (n, urgent) => format!("{n} waiting, {urgent} urgent"),
+        }
+    }
 }
