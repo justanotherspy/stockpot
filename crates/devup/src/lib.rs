@@ -21,7 +21,11 @@ pub mod manifest;
 mod plan;
 mod selfupdate;
 
-use std::{ffi::OsString, path::Path, sync::OnceLock};
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    sync::OnceLock,
+};
 
 #[cfg(unix)]
 pub use clean::{NAMES as CLEANABLE, Space, human, space};
@@ -30,10 +34,32 @@ pub use plan::{PlanItem, PlanState};
 /// The name this process was called by, see [`me`].
 static NAME: OnceLock<&'static str> = OnceLock::new();
 
+/// The words this tool was started with, see [`typed`].
+static TYPED: OnceLock<String> = OnceLock::new();
+
 /// The name to use in messages: `devup` for someone who still calls it that,
 /// else `restock`.
 pub(crate) fn me() -> &'static str {
     NAME.get().copied().unwrap_or("restock")
+}
+
+/// What to type to reach this tool again, for a line that says how to go on:
+/// `stockpot restock` from the one binary, the bare name through a link.
+pub(crate) fn typed() -> &'static str {
+    TYPED.get().map_or_else(me, String::as_str)
+}
+
+/// The words that start the tool `name` when the process was started as
+/// `program`: the name alone when that is what the program is called (a link,
+/// or a binary of its own), else the program and then the name.
+fn typed_as(program: Option<&OsStr>, name: &str) -> String {
+    let stem = program.and_then(|program| Path::new(program).file_stem());
+    let stem = plain(&stem.map(|stem| stem.to_string_lossy()).unwrap_or_default());
+    if stem.is_empty() || stem == name || stem.contains(char::is_whitespace) {
+        name.to_owned()
+    } else {
+        format!("{stem} {name}")
+    }
 }
 
 /// Whether this is the system the modules are written for. They install apt
@@ -65,15 +91,26 @@ pub fn plain(text: &str) -> String {
 /// Runs the command line and returns the process exit code. `args[0]` is the
 /// program name, `devup` or `restock`.
 ///
-/// A run that starts modules installs a SIGINT handler for the rest of the
-/// process, so that Ctrl-C stops the run after the child has had its say.
+/// Without `--apply` it prints a plan and changes nothing. A run that starts
+/// modules installs a SIGINT handler for the rest of the process, so that
+/// Ctrl-C stops the run after the child has had its say.
 #[must_use]
 pub fn run(args: Vec<OsString>) -> i32 {
+    run_with(args, None)
+}
+
+/// [`run`], with something to say after a plan or a run of the modules: the
+/// lines `also` returns are printed under the table, before the line that says
+/// how to go on. It is only asked when there is a table to put them under.
+#[must_use]
+pub fn run_with(args: Vec<OsString>, also: Option<&dyn Fn() -> String>) -> i32 {
     let called = args.first().and_then(|name| Path::new(name).file_stem());
-    let _ = NAME.set(if called.is_some_and(|name| name == "devup") { "devup" } else { "restock" });
+    let name = if called.is_some_and(|name| name == "devup") { "devup" } else { "restock" };
+    let _ = NAME.set(name);
+    let _ = TYPED.set(typed_as(std::env::args_os().next().as_deref(), name));
     let args: Vec<String> =
         args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
-    cli::run(&args, &env::Env::from_process())
+    cli::run(&args, &env::Env::from_process(), also)
 }
 
 /// What a bare run would do with each module, in run order. Runs nothing.
@@ -118,6 +155,18 @@ mod tests {
         assert_eq!(plain("a\tb\n"), "a\tb\n");
         assert_eq!(plain("x\u{1b}[2J\u{1b}]52;c;eA==\u{7}y\r"), "x[2J]52;c;eA==y");
         assert_eq!(plain("a\u{9b}2Jb\u{202e}c\u{2066}é"), "a2Jbcé");
+    }
+
+    #[test]
+    fn how_it_was_typed() {
+        let typed = |program: &str, name| typed_as(Some(OsStr::new(program)), name);
+        assert_eq!(typed("/usr/local/bin/stockpot", "restock"), "stockpot restock");
+        assert_eq!(typed("stockpot", "devup"), "stockpot devup");
+        assert_eq!(typed("/home/me/.local/bin/restock", "restock"), "restock");
+        assert_eq!(typed("target/debug/devup", "devup"), "devup");
+        assert_eq!(typed("/opt/my tools/stock pot", "restock"), "restock");
+        assert_eq!(typed("/opt/\u{1b}[31mpot", "restock"), "[31mpot restock");
+        assert_eq!(typed_as(None, "restock"), "restock");
     }
 
     #[test]

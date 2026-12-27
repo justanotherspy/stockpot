@@ -284,8 +284,16 @@ mod tests {
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
             for key in entry.keys() {
                 assert!(
-                    ["description", "requires", "update", "script", "completions", "cadence", "sudo"]
-                        .contains(&key.as_str()),
+                    [
+                        "description",
+                        "requires",
+                        "update",
+                        "script",
+                        "completions",
+                        "cadence",
+                        "sudo"
+                    ]
+                    .contains(&key.as_str()),
                     "{name}.{key}"
                 );
             }

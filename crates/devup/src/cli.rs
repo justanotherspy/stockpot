@@ -1,4 +1,6 @@
 //! The command line: flags, module selection and exit codes.
+//!
+//! Without `--apply` every command only shows a plan.
 
 use color_eyre::eyre::Result;
 use serde::Serialize;
@@ -8,7 +10,9 @@ use crate::{
     env::Env,
     interrupt::{self, Interrupt},
     manifest::{Manifest, Module, Source},
-    me, plan, selfupdate,
+    me, plain,
+    plan::{self, PlanItem, PlanState},
+    selfupdate, typed,
 };
 
 /// A run in which a module failed, or that could not start.
@@ -16,25 +20,35 @@ const FAILED: i32 = 1;
 /// A command line that makes no sense.
 const USAGE: i32 = 2;
 
-/// What `--help` prints, with `{me}` for the name it was called by.
+/// The usage lines of `--help`: what follows the name, and what that does.
+const USAGE_LINES: [(&str, &str); 8] = [
+    ("", "show what a run would do, and change nothing"),
+    ("go node", "the same, for a run of just the named modules"),
+    ("--apply", "update itself, then run every module that is due"),
+    ("--apply go node", "run the named modules, due or not"),
+    ("--clean", "show what takes up space, and remove nothing"),
+    ("--clean --apply", "ask about each of those, and remove what gets a yes"),
+    ("--clean --apply uv npm", "remove the named ones without asking again"),
+    ("--list", "show the available modules"),
+];
+
+/// The rest of what `--help` prints, with `{me}` for the name it was called by.
 const HELP: &str = "\
-{me} \u{2014} keep this machine's dev toolchain up to date.
-
-Usage:
-  {me}                    self-update, then run every module
-  {me} go node            run only the named modules
-  {me} --list             show available modules
-  {me} --plan [names]     show what a run would do, without running it
-  {me} --clean [names]    show what takes up space, then ask what to remove
-  {me} --no-self-update   skip the repo pull (for testing local changes)
-
 Options:
+      --apply              do it: without this, nothing on the machine changes
+      --plan               only show the plan (the default, so it can be left out)
+      --clean              free disk space instead of updating
+      --json               print the plan, the --clean plan or --list as JSON
   -l, --list               print the module names in run order
-      --plan               add names to plan a run of just those modules
-      --clean              with --plan, only show it
-      --json               print --list or --plan as JSON
-      --no-self-update     leave the checkout in DEVUP_DIR as it is
+      --no-self-update     with --apply, leave the checkout in DEVUP_DIR as it is
   -h, --help               print this help
+
+A plan only reads: it starts no module, takes no lock and leaves the checkout
+alone. It ends with the command that would run it.
+
+--clean looks at apt, npm, uv, go-build, go-modules, node, rust-builds, logs
+and thumbnails, and shows the ones that take more than 10 MB. Everything but
+the logs comes back by itself when it is needed again.
 
 The manifest and its scripts are built in. One on disk wins, in this order:
 DEVUP_MANIFEST=<file>, ~/.config/stockpot/devup.json, then modules.json in the
@@ -60,6 +74,7 @@ Exit codes: 0 all fine, 1 a module failed, 2 bad usage, 130 interrupted.
 struct Options {
     no_self_update: bool,
     plan: bool,
+    apply: bool,
     clean: bool,
     json: bool,
     names: Vec<String>,
@@ -74,8 +89,9 @@ struct Listed<'a> {
     script: Option<&'a str>,
 }
 
-/// Runs the command line `args`, without the program name.
-pub fn run(args: &[String], env: &Env) -> i32 {
+/// Runs the command line `args`, without the program name. `also` adds lines
+/// under the table of a plan or a run, see [`crate::run_with`].
+pub fn run(args: &[String], env: &Env, also: Option<&dyn Fn() -> String>) -> i32 {
     let options = match scan(args, env) {
         Ok(options) => options,
         Err(code) => return code,
@@ -86,10 +102,11 @@ pub fn run(args: &[String], env: &Env) -> i32 {
     }
     #[cfg(unix)]
     if options.clean {
-        return crate::clean::run(&options.names, options.plan, env)
+        return crate::clean::run(&options.names, options.apply, options.json, env)
             .unwrap_or_else(|error| fail(&error));
     }
-    let result = if options.plan { show_plan(&options, env) } else { update(&options, env) };
+    let result =
+        if options.apply { update(&options, env, also) } else { show_plan(&options, env, also) };
     result.unwrap_or_else(|error| fail(&error))
 }
 
@@ -101,6 +118,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
         match arg.as_str() {
             "--no-self-update" => options.no_self_update = true,
             "--plan" => options.plan = true,
+            "--apply" => options.apply = true,
             "--clean" => options.clean = true,
             "--json" => options.json = true,
             "--list" | "-l" => {
@@ -108,7 +126,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
                 return Err(list(json, env).map_or_else(|error| fail(&error), |()| 0));
             }
             "--help" | "-h" => {
-                engine::print(&HELP.replace("{me}", me()));
+                engine::print(&help(me(), typed()));
                 return Err(0);
             }
             flag if flag.starts_with('-') => {
@@ -118,11 +136,28 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
             name => options.names.push(name.to_owned()),
         }
     }
-    if options.json && (options.clean || !options.plan) {
-        eprintln!("{0}: --json needs --list or --plan (see {0} --help)", me());
+    let clash = if options.plan && options.apply {
+        Some("--plan only shows and --apply does it, so give one of them")
+    } else if options.json && options.apply {
+        Some("--json prints a plan, so it does not go with --apply")
+    } else {
+        None
+    };
+    if let Some(clash) = clash {
+        eprintln!("{0}: {clash} (see {0} --help)", me());
         return Err(USAGE);
     }
     Ok(options)
+}
+
+/// What `--help` prints for a tool called `me` and typed as `typed`.
+fn help(me: &str, typed: &str) -> String {
+    let width = USAGE_LINES.iter().map(|(args, _)| args.len()).max().unwrap_or(0);
+    let mut text = format!("{me}: keep this machine's dev toolchain up to date.\n\nUsage:\n");
+    for (args, what) in USAGE_LINES {
+        text += &format!("  {typed} {args:<width$}   {what}\n");
+    }
+    text + "\n" + HELP
 }
 
 /// Says why nothing could be done.
@@ -160,8 +195,9 @@ fn unknown(names: &[String], manifest: &Manifest) -> Option<i32> {
     Some(USAGE)
 }
 
-/// `--plan`. Leaves the checkout alone too.
-fn show_plan(options: &Options, env: &Env) -> Result<i32> {
+/// The plan, which is what a command line without `--apply` asks for. It
+/// leaves the checkout alone too.
+fn show_plan(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) -> Result<i32> {
     let manifest = Manifest::load(env)?;
     if let Some(code) = unknown(&options.names, &manifest) {
         return Ok(code);
@@ -170,14 +206,33 @@ fn show_plan(options: &Options, env: &Env) -> Result<i32> {
     let items = plan::plan(&manifest, env, names)?;
     if options.json {
         engine::print(&format!("{}\n", serde_json::to_string_pretty(&items)?));
-    } else {
-        engine::print(&engine::plan_text(&items));
+        return Ok(0);
     }
+    let mut text = engine::plan_text(&items);
+    text += &also.map(|also| plain(&also())).unwrap_or_default();
+    text += &format!("\n{}\n", how_to_run(&items, &options.names, typed()));
+    engine::print(&text);
     Ok(0)
 }
 
-/// A real run.
-fn update(options: &Options, env: &Env) -> Result<i32> {
+/// The last line of a plan: that nothing happened, and what to type so that
+/// it does.
+fn how_to_run(items: &[PlanItem], names: &[String], typed: &str) -> String {
+    if !names.is_empty() {
+        let names = plain(&names.join(" "));
+        return format!("Nothing was changed. To run this plan: {typed} --apply {names}");
+    }
+    if items.iter().any(|item| item.state == PlanState::Due) {
+        format!("Nothing was changed. To run this plan: {typed} --apply")
+    } else {
+        format!(
+            "Nothing is due and nothing was changed. To run a module anyway, name it: {typed} --apply NAME"
+        )
+    }
+}
+
+/// A real run, which `--apply` asks for.
+fn update(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) -> Result<i32> {
     let interrupt = Interrupt::watch();
     let source = Source::find(env)?;
     if let Source::Checkout(dir) = &source
@@ -205,15 +260,94 @@ fn update(options: &Options, env: &Env) -> Result<i32> {
     } else {
         manifest.modules.iter().collect()
     };
-    Ok(match Engine::new(&manifest, env, &interrupt, forced)?.run(&selected) {
-        None => interrupted(),
-        Some(0) => 0,
-        Some(_) => FAILED,
-    })
+    let Some(failures) = Engine::new(&manifest, env, &interrupt, forced)?.run(&selected) else {
+        return Ok(interrupted());
+    };
+    if let Some(also) = also {
+        engine::print(&plain(&also()));
+    }
+    Ok(if failures == 0 { 0 } else { FAILED })
 }
 
 /// Says that Ctrl-C stopped the run.
 fn interrupted() -> i32 {
     eprintln!("\n{}: interrupted", me());
     interrupt::EXIT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, state: PlanState) -> PlanItem {
+        PlanItem {
+            name: name.into(),
+            description: String::new(),
+            state,
+            age_seconds: None,
+            cadence: None,
+            due_in_seconds: None,
+            sudo: false,
+            needs: Vec::new(),
+            commands: Vec::new(),
+            script: None,
+        }
+    }
+
+    #[test]
+    fn a_plan_ends_with_how_to_run_it() {
+        let due = [item("go", PlanState::Fresh), item("node", PlanState::Due)];
+        assert_eq!(
+            how_to_run(&due, &[], "stockpot restock"),
+            "Nothing was changed. To run this plan: stockpot restock --apply"
+        );
+        assert_eq!(
+            how_to_run(&due, &["go".into(), "node".into()], "restock"),
+            "Nothing was changed. To run this plan: restock --apply go node"
+        );
+        let idle = [item("go", PlanState::Fresh), item("helm", PlanState::Missing)];
+        assert_eq!(
+            how_to_run(&idle, &[], "devup"),
+            "Nothing is due and nothing was changed. To run a module anyway, name it: devup --apply NAME"
+        );
+    }
+
+    #[test]
+    fn the_help_lines_up_under_any_name() {
+        for typed in ["devup", "stockpot restock"] {
+            let text = help("restock", typed);
+            assert!(text.starts_with("restock: keep this machine's dev toolchain up to date.\n"));
+            let usage: Vec<&str> =
+                text.lines().skip_while(|line| *line != "Usage:").skip(1).take(8).collect();
+            let columns: Vec<Option<usize>> =
+                USAGE_LINES.iter().zip(&usage).map(|((_, what), line)| line.find(what)).collect();
+            assert!(columns.iter().all(|column| column.is_some() && *column == columns[0]));
+            assert!(usage.iter().all(|line| line.starts_with(&format!("  {typed} "))), "{text}");
+            for flag in ["--apply", "--plan", "--clean", "--json", "--list", "--no-self-update"] {
+                assert!(text.contains(flag), "{flag}");
+            }
+            assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
+        }
+    }
+
+    #[test]
+    fn flags_that_cannot_go_together() {
+        let env = Env::default();
+        let scan = |line: &str| {
+            let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            scan(&args, &env)
+        };
+        assert_eq!(scan("--plan --apply"), Err(USAGE));
+        assert_eq!(scan("--apply go --json"), Err(USAGE));
+        assert_eq!(scan("--clean --json --apply"), Err(USAGE));
+        assert_eq!(scan("--bogus"), Err(USAGE));
+        let plan = scan("go --plan node").unwrap();
+        assert!(plan.plan && !plan.apply);
+        assert_eq!(plan.names, ["go", "node"]);
+        assert_eq!(scan(""), Ok(Options::default()), "a bare command line is a plan");
+        let apply = scan("--apply --no-self-update").unwrap();
+        assert!(apply.apply && apply.no_self_update && !apply.plan);
+        let clean = scan("--clean --json uv").unwrap();
+        assert!(clean.clean && clean.json && !clean.apply);
+    }
 }

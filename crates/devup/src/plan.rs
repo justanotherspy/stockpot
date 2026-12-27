@@ -81,9 +81,9 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
                 state,
                 age_seconds: age(module, &state_dir).map(|age| u64::try_from(age).unwrap_or(0)),
                 cadence: module.cadence.clone(),
-                due_in_seconds: waits
-                    .zip(window)
-                    .map(|((age, _), window)| u64::try_from(window.saturating_sub(age)).unwrap_or(0)),
+                due_in_seconds: waits.zip(window).map(|((age, _), window)| {
+                    u64::try_from(window.saturating_sub(age)).unwrap_or(0)
+                }),
                 sudo: needs_sudo(module, manifest, &helpers),
                 needs,
                 commands: if script.is_some() { Vec::new() } else { module.update.clone() },

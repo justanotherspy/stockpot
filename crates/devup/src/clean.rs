@@ -1,5 +1,6 @@
 //! `restock --clean`: shows what can be downloaded or built again and how much
-//! room it takes, then asks about each. Nothing goes without a yes.
+//! room it takes. Nothing goes without `--apply`, and then only what was named
+//! or what gets a yes.
 
 use std::{
     collections::HashSet,
@@ -12,12 +13,13 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
+use serde::Serialize;
 
 use crate::{
     engine::{self, print},
     env::Env,
     holders::{Holder, holders},
-    me, plain,
+    me, plain, typed,
 };
 
 /// Less than this is not worth a question.
@@ -42,6 +44,10 @@ const CODE_DEPTH: usize = 7;
 /// The names `--clean` takes, in the order it asks.
 pub const NAMES: [&str; 9] =
     ["apt", "npm", "uv", "go-build", "go-modules", "node", "rust-builds", "logs", "thumbnails"];
+
+/// The one of [`NAMES`] that does not come back: a cache is downloaded or
+/// built again when it is needed, old log lines are gone.
+const GONE_FOR_GOOD: &str = "logs";
 
 /// How to clear an item.
 #[derive(Debug, PartialEq, Eq)]
@@ -76,27 +82,63 @@ impl Item {
         let cache = self.paths.first().filter(|_| self.name == "uv");
         cache.map(|cache| holders(&cache.join(".lock"), Path::new("/proc"))).unwrap_or_default()
     }
+
+    /// The command that clears it, for the ones that have one.
+    fn command(&self) -> Option<String> {
+        match &self.how {
+            How::Run(words) => Some(words.join(" ")),
+            How::Delete => None,
+        }
+    }
 }
 
-/// Room that something takes up and could give back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Room that something takes up and could give back, as a step of the plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Space {
     /// What `--clean` calls it.
     pub name: &'static str,
     /// What it is.
     pub what: String,
-    /// How much, in bytes.
+    /// How much clearing it would give back, in bytes.
     pub bytes: u64,
+    /// The folders it is in.
+    pub paths: Vec<String>,
+    /// The command that clears it. Without one the folders are deleted.
+    pub command: Option<String>,
+    /// Whether clearing it asks for the password.
+    pub sudo: bool,
+    /// Whether it comes back by itself when it is needed again. What does not
+    /// is gone for good.
+    pub renewable: bool,
+    /// The apps that keep it busy, one line each. They have to quit first.
+    pub held_by: Vec<String>,
+}
+
+impl Space {
+    /// What the plan says of an item of that size.
+    fn of(item: &Item, bytes: u64) -> Self {
+        Self {
+            name: item.name,
+            what: plain(&item.what),
+            bytes,
+            paths: item.paths.iter().map(|path| plain(&path.display().to_string())).collect(),
+            command: item.command(),
+            sudo: matches!(&item.how, How::Run(words) if words.first() == Some(&"sudo")),
+            renewable: item.name != GONE_FOR_GOOD,
+            held_by: item.users().iter().map(|user| plain(&user.line())).collect(),
+        }
+    }
 }
 
 /// Everything worth cleaning on this machine. Removes nothing.
 #[must_use]
 pub fn space() -> Vec<Space> {
-    let found = look(&[], &Env::from_process());
-    found
-        .into_iter()
-        .map(|(item, bytes)| Space { name: item.name, what: item.what, bytes })
-        .collect()
+    plan(&look(&[], &Env::from_process()))
+}
+
+/// What a plan says of what was found.
+fn plan(found: &[(Item, u64)]) -> Vec<Space> {
+    found.iter().map(|(item, size)| Space::of(item, *size)).collect()
 }
 
 /// What there is of `names`, or of everything, and its size.
@@ -113,29 +155,61 @@ fn look(names: &[String], env: &Env) -> Vec<(Item, u64)> {
         .collect()
 }
 
-/// Runs `--clean` for `names`, or for everything. `only_look` only shows.
-pub fn run(names: &[String], only_look: bool, env: &Env) -> Result<i32> {
+/// Runs `--clean` for `names`, or for everything. Without `apply` it shows the
+/// plan, as JSON when `json`. With it, named things go without a question, and
+/// without names each gets one.
+pub fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> {
     if let Some(name) = names.iter().find(|name| !NAMES.contains(&name.as_str())) {
-        eprintln!("{}: cannot clean '{name}' (one of: {})", me(), NAMES.join(", "));
+        eprintln!("{}: cannot clean '{}' (one of: {})", me(), plain(name), NAMES.join(", "));
+        return Ok(2);
+    }
+    let stdin = std::io::stdin();
+    let someone = stdin.is_terminal();
+    if apply && names.is_empty() && !someone {
+        eprintln!(
+            "{0}: --clean --apply asks about each thing, and nobody is at a terminal to answer: \
+             name what to remove (see {0} --clean)",
+            me()
+        );
         return Ok(2);
     }
     let found = look(names, env);
+    if json {
+        print(&format!("{}\n", serde_json::to_string_pretty(&plan(&found))?));
+        return Ok(0);
+    }
     if found.is_empty() {
         print("nothing worth cleaning\n");
         return Ok(0);
     }
-    print(&table(&found));
-    if only_look {
-        return Ok(0);
-    }
-    let stdin = std::io::stdin();
-    if !stdin.is_terminal() {
-        print("nothing was removed: run this in a terminal to choose\n");
+    print(&table(&plan(&found)));
+    if !apply {
+        print(&format!("\n{}\n", how_to_remove(names, typed())));
         return Ok(0);
     }
     // An update may be filling the very caches this empties.
     let _lock = engine::lock(&env.state_dir()?)?;
-    ask(&found, &mut stdin.lock(), env)
+    let mut answers = stdin.lock();
+    if names.is_empty() {
+        ask(&found, &mut answers, env)
+    } else if someone {
+        remove(&found, Some(&mut answers), env)
+    } else {
+        remove(&found, None, env)
+    }
+}
+
+/// The last line of a plan: that nothing went, and what to type so that it
+/// does.
+fn how_to_remove(names: &[String], typed: &str) -> String {
+    if names.is_empty() {
+        format!(
+            "Nothing was removed. To be asked about each: {typed} --clean --apply (add names to \
+             remove just those, unasked)"
+        )
+    } else {
+        format!("Nothing was removed. To remove these: {typed} --clean --apply {}", names.join(" "))
+    }
 }
 
 /// Asks about each item and clears the ones answered with yes.
@@ -143,11 +217,8 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
     let (mut freed, mut failed) = (0, false);
     for (item, size) in found {
         print("\n");
-        // What goes, by name: the tool, or a file of its own, chose the place.
-        for path in &item.paths {
-            print(&plain(&format!("  {}\n", path.display())));
-        }
-        print(&format!("Remove {} ({})? [y/N] ", item.what, human(*size)));
+        show_paths(item);
+        print(&format!("Remove {} ({})? [y/N] ", plain(&item.what), human(*size)));
         let mut answer = String::new();
         if answers.read_line(&mut answer)? == 0 {
             print("\n");
@@ -170,6 +241,57 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
     Ok(i32::from(failed))
 }
 
+/// Clears every item of `found` without a question: each was named, and
+/// `--apply` was the yes. One that is in use is waited for when somebody can
+/// answer, and left alone, as a failure, when nobody can.
+fn remove(found: &[(Item, u64)], mut answers: Option<&mut dyn BufRead>, env: &Env) -> Result<i32> {
+    let (mut freed, mut failed) = (0, false);
+    for (item, size) in found {
+        print("\n");
+        show_paths(item);
+        print(&format!("Removing {} ({})\n", plain(&item.what), human(*size)));
+        let free = match answers.as_mut() {
+            Some(answers) => wait_until_free(item, &mut **answers)?,
+            None => {
+                let users = item.users();
+                show_users(item, &users);
+                users.is_empty()
+            }
+        };
+        if !free {
+            print("skipped\n");
+            failed |= answers.is_none();
+            continue;
+        }
+        if let Err(error) = clear(item, env) {
+            eprintln!("{}: {}: {error:#}", me(), item.name);
+            failed = true;
+        }
+        freed += size.saturating_sub(item.size());
+    }
+    print(&format!("\nfreed {}\n", human(freed)));
+    Ok(i32::from(failed))
+}
+
+/// What goes, by name: the tool, or a file of its own, chose the place.
+fn show_paths(item: &Item) {
+    for path in &item.paths {
+        print(&plain(&format!("  {}\n", path.display())));
+    }
+}
+
+/// Names the apps that keep an item busy, when any do.
+fn show_users(item: &Item, users: &[Holder]) {
+    if users.is_empty() {
+        return;
+    }
+    print(&format!("\n{} is in use by:\n", plain(&item.what)));
+    for user in users {
+        print(&plain(&format!("  {}\n", user.line())));
+    }
+    print("Quit what is listed; closing its window may not be enough.\n");
+}
+
 /// Names the apps that use an item until they are closed. False to skip it.
 fn wait_until_free(item: &Item, answers: &mut dyn BufRead) -> Result<bool> {
     loop {
@@ -177,11 +299,7 @@ fn wait_until_free(item: &Item, answers: &mut dyn BufRead) -> Result<bool> {
         if users.is_empty() {
             return Ok(true);
         }
-        print(&format!("\n{} is in use by:\n", item.what));
-        for user in &users {
-            print(&plain(&format!("  {}\n", user.line())));
-        }
-        print("Quit what is listed; closing its window may not be enough.\n");
+        show_users(item, &users);
         print("Press Enter to try again, or s to skip: ");
         let mut answer = String::new();
         if answers.read_line(&mut answer)? == 0 {
@@ -461,13 +579,22 @@ fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// The list, biggest number at a glance.
-fn table(found: &[(Item, u64)]) -> String {
+/// The plan as a list, biggest number at a glance. Under an item: what holds
+/// it busy, and a word when it does not come back.
+fn table(found: &[Space]) -> String {
     let mut text = String::new();
-    for (item, size) in found {
-        text += &format!("  {:<12} {:>8}  {}\n", item.name, human(*size), item.what);
+    for item in found {
+        let sudo = if item.sudo { " (sudo)" } else { "" };
+        text += &format!("  {:<12} {:>8}  {}{sudo}\n", item.name, human(item.bytes), item.what);
+        let under = |line: &str| format!("  {:<12} {:>8}  {line}\n", "", "");
+        if !item.renewable {
+            text += &under("gone for good once removed");
+        }
+        for holder in &item.held_by {
+            text += &under(&format!("in use by {holder}"));
+        }
     }
-    let total = found.iter().map(|(_, size)| size).sum();
+    let total = found.iter().map(|item| item.bytes).sum();
     text + &format!("  {:<12} {:>8}\n", "total", human(total))
 }
 
@@ -726,6 +853,90 @@ mod tests {
         file(&home.path().join("big"), 4 << 20);
         symlink(home.path().join("big"), dir.join("c")).unwrap();
         assert!(size_of(&[dir]) < alone + (1 << 19));
+    }
+
+    #[test]
+    fn named_things_go_without_a_question() {
+        let (home, env) = home();
+        let (first, second) = (home.path().join("first"), home.path().join("second"));
+        file(&first.join("x"), 5000);
+        file(&second.join("x"), 5000);
+        let found = [item("npm", vec![first.clone()]), item("thumbnails", vec![second.clone()])];
+        assert_eq!(remove(&found, None, &env).unwrap(), 0);
+        assert!(!first.exists() && !second.exists());
+        // A failure is told by the exit code, and does not keep the next one.
+        file(&second.join("x"), 5000);
+        let how = How::Run(vec!["missing-tool"]);
+        let broken = Item { name: "uv", what: String::new(), paths: Vec::new(), keeps: 0, how };
+        let found = [(broken, 0), item("thumbnails", vec![second.clone()])];
+        assert_eq!(remove(&found, None, &env).unwrap(), 1);
+        assert!(!second.exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_named_cache_in_use_stays_unless_someone_says_to_wait() {
+        let (home, env) = home();
+        let (cache, next) = (home.path().join("uv"), home.path().join("next"));
+        file(&cache.join(".lock"), 5000);
+        file(&next.join("x"), 5000);
+        let open = fs::File::open(cache.join(".lock")).unwrap();
+        let found = [item("uv", vec![cache.clone()]), item("npm", vec![next.clone()])];
+        // Nobody to answer: it is left alone, which is a failure to say so.
+        assert_eq!(remove(&found, None, &env).unwrap(), 1);
+        assert!(cache.exists() && !next.exists());
+        // Somebody there who skips it: their choice, so no failure.
+        let mut skip = "s\n".as_bytes();
+        assert_eq!(remove(&found[..1], Some(&mut skip), &env).unwrap(), 0);
+        assert!(cache.exists());
+        assert_eq!(plan(&found[..1])[0].held_by.len(), 1, "the plan names who holds it");
+        // Somebody who quits the app and presses Enter.
+        let mut answers = std::io::BufReader::new(Quits(Some(open), true));
+        assert_eq!(remove(&found[..1], Some(&mut answers), &env).unwrap(), 0);
+        assert!(!cache.exists());
+    }
+
+    #[test]
+    fn a_plan_says_what_each_thing_costs_to_lose() {
+        let step = |name: &'static str, how: How| {
+            let what = format!("{name}\u{1b}[31m things");
+            Space::of(&Item { name, what, paths: Vec::new(), keeps: 0, how }, 12_000_000)
+        };
+        let apt = step("apt", How::Run(vec!["sudo", "apt-get", "clean"]));
+        assert!(apt.sudo && apt.renewable);
+        assert_eq!(apt.command.as_deref(), Some("sudo apt-get clean"));
+        assert_eq!(apt.what, "apt[31m things", "nothing that steers a terminal");
+        let logs = step("logs", How::Run(vec!["sudo", "journalctl", KEEP_LOG.0]));
+        assert!(logs.sudo && !logs.renewable, "old log lines do not come back");
+        let node = step("node", How::Delete);
+        assert!(!node.sudo && node.renewable && node.command.is_none());
+        let held = Space { held_by: vec!["claude (pid 7): uvx serve".into()], ..node };
+        let text = table(&[apt, logs, held]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "  apt             12 MB  apt[31m things (sudo)",
+                "  logs            12 MB  logs[31m things (sudo)",
+                "                         gone for good once removed",
+                "  node            12 MB  node[31m things",
+                "                         in use by claude (pid 7): uvx serve",
+                "  total           36 MB",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plan_ends_with_how_to_remove() {
+        assert_eq!(
+            how_to_remove(&[], "stockpot restock"),
+            "Nothing was removed. To be asked about each: stockpot restock --clean --apply (add \
+             names to remove just those, unasked)"
+        );
+        assert_eq!(
+            how_to_remove(&["uv".into(), "npm".into()], "restock"),
+            "Nothing was removed. To remove these: restock --clean --apply uv npm"
+        );
     }
 
     #[test]
