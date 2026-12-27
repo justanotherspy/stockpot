@@ -161,7 +161,9 @@ pub fn serve(route: impl Fn(&Seen, &str) -> Reply + Send + 'static) -> std::io::
                 out.push_str(&format!("{name}: {value}\r\n"));
             }
             let body = if reply.status == 204 { "" } else { reply.body.as_str() };
-            let _ = write!(stream, "{out}\r\n{body}");
+            // One write: an answer sent in pieces waits about 40 ms for the
+            // client's delayed acknowledgement of the first piece.
+            let _ = stream.write_all(format!("{out}\r\n{body}").as_bytes());
         }
     });
     Ok(Stub { base, seen })
