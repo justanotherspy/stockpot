@@ -9,6 +9,7 @@ use std::{
 use color_eyre::{Result, eyre::bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use shuck_core::plain::one_line;
 
 use crate::{
     git::{Trust, resolve_tree, work_tree_root_as},
@@ -176,7 +177,9 @@ impl Watch {
         if !self.note.is_empty() {
             let _ = write!(out, " [{}]", self.note);
         }
-        out
+        // A folder, a branch and an error's text are named by whoever made
+        // them, and this goes to a terminal.
+        one_line(&out)
     }
 }
 

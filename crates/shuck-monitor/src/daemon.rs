@@ -12,7 +12,7 @@ use std::{
 
 use color_eyre::Result;
 use jiff::{SignedDuration, Timestamp, Zoned};
-use shuck_core::pins::Resolver;
+use shuck_core::{pins::Resolver, plain::one_line};
 
 use crate::{
     event::{Event, Kind},
@@ -54,11 +54,15 @@ impl Log {
     }
 
     /// Writes one line. A log that cannot be written costs only the line.
+    ///
+    /// Much of what is logged was written by others (a title, GitHub's error
+    /// text, a path), so it is kept to one line that steers no terminal: a
+    /// message cannot forge a second entry, and the log is safe to print.
     pub fn line(&self, message: &str) {
         if let Some(out) = &self.0 {
             let at = Zoned::now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
             let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = writeln!(out, "{at} {message}");
+            let _ = writeln!(out, "{at} {}", one_line(message));
         }
     }
 }

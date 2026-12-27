@@ -13,6 +13,7 @@ use color_eyre::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
+use shuck_core::plain::{self, one_line, plain};
 use shuck_gh::token;
 
 use crate::{
@@ -74,6 +75,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         "hook" => return hook(&args),
         "help" => return help(),
         other => {
+            let other = one_line(other);
             let _ = writeln!(stderr(), "shuck monitor: unknown subcommand \"{other}\"\n");
             let _ = write!(stderr(), "{USAGE}");
             return 2;
@@ -85,7 +87,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         Err(err) if is_broken_pipe(&err) => 0,
         Err(err) if err.downcast_ref::<Help>().is_some() => help(),
         Err(err) => {
-            let _ = writeln!(stderr(), "shuck: {err:#}");
+            // An error quotes what it could not read or what GitHub answered.
+            let _ = writeln!(stderr(), "shuck: {}", plain(&format!("{err:#}")));
             2
         }
     }
@@ -275,10 +278,13 @@ fn go_duration(secs: u64) -> String {
     }
 }
 
+/// The status as text. A watch's folder, branch and note, a target and its
+/// last error were all named by someone else, so each goes in on one line with
+/// nothing that steers a terminal.
 pub(crate) fn render_status(st: &Status, now: Timestamp) -> String {
     let mut lines = vec![format!(
         "shuck monitor {} — running (pid {}, up {})",
-        st.version,
+        one_line(&st.version),
         st.pid,
         go_duration(st.uptime / 1_000_000_000)
     )];
@@ -293,7 +299,8 @@ pub(crate) fn render_status(st: &Status, now: Timestamp) -> String {
     if !st.targets.is_empty() {
         lines.push(format!("\nPull requests ({}):", st.targets.len()));
     }
-    lines.extend(st.targets.iter().map(|t| format!("  {}  {}", t.target, target_line(t, now))));
+    let target = |t: &TargetStatus| format!("  {}  {}", one_line(&t.target), target_line(t, now));
+    lines.extend(st.targets.iter().map(target));
     let waiting =
         if st.pending > 0 { format!(", {} waiting for you", st.pending) } else { String::new() };
     lines.push(format!("\n{} event(s) recorded{waiting}\n", st.events));
@@ -312,7 +319,7 @@ fn target_line(t: &TargetStatus, now: Timestamp) -> String {
     };
     let mut parts = vec![verdict.to_owned()];
     if !matches!(t.lifecycle.as_str(), "" | "open") {
-        parts.push(t.lifecycle.clone());
+        parts.push(one_line(&t.lifecycle));
     }
     if let Some(next) = t.next_poll {
         let left = next.duration_since(now).as_millis();
@@ -324,7 +331,7 @@ fn target_line(t: &TargetStatus, now: Timestamp) -> String {
         });
     }
     if !t.last_error.is_empty() {
-        parts.push(format!("error: {}", t.last_error));
+        parts.push(format!("error: {}", one_line(&t.last_error)));
     }
     parts.join(" · ")
 }
@@ -347,13 +354,13 @@ fn unwatch(args: &[String]) -> Result<()> {
     let flags = Flags::parse(args, &[], &[])?;
     let spec = spec(&flags.rest)?;
     passive()?.unwatch(&spec.id)?;
-    say(&format!("stopped watching {}", spec.id))
+    say(&format!("stopped watching {}", one_line(&spec.id)))
 }
 
 fn poke(args: &[String]) -> Result<()> {
     let flags = Flags::parse(args, &[], &[])?;
     let id = if flags.rest.is_empty() { String::new() } else { spec(&flags.rest)?.id };
-    say(&passive()?.poke(&id)?)
+    say(&one_line(&passive()?.poke(&id)?))
 }
 
 fn stop(args: &[String]) -> Result<()> {
@@ -362,11 +369,14 @@ fn stop(args: &[String]) -> Result<()> {
     say(if stopped { "shuck monitor: stopped" } else { "shuck monitor: not running" })
 }
 
+/// Prints the daemon's log. It holds titles and error texts written by others,
+/// and lines from before the daemon kept them clean, so it is never copied to
+/// the terminal as it is.
 fn log() -> Result<()> {
-    let Ok(mut file) = std::fs::File::open(Paths::new(&dir()?).log) else {
+    let Ok(file) = std::fs::File::open(Paths::new(&dir()?).log) else {
         return say("shuck monitor: no log yet");
     };
-    std::io::copy(&mut file, &mut stdout())?;
+    plain::copy(file, &mut stdout().lock())?;
     Ok(())
 }
 
@@ -525,8 +535,11 @@ fn stand_down(err: &color_eyre::Report, json: bool) -> Result<()> {
         let body = serde_json::json!({ "streaming": false, "reason": format!("{err:#}") });
         return say(&serde_json::to_string(&document(body))?);
     }
+    // The reason names a folder or quotes GitHub, and this line is handed to
+    // the session as a notification.
+    let why = one_line(&format!("{err:#}"));
     say(&format!(
-        "The shuck monitor is not streaming into this session ({err:#}). Nothing will tell you \
+        "The shuck monitor is not streaming into this session ({why}). Nothing will tell you \
          about CI failures or review comments as they happen; run `shuck <pr>` or `shuck logs \
          <pr>` when you need to know."
     ))
@@ -646,6 +659,48 @@ mod tests {
              Pull requests (2):\n  o/r#1  CI FAILING · next check in 12s\n  o/r#2  CI running or \
              not started · draft · next check in 12s\n\n3 event(s) recorded\n"
         );
+    }
+
+    #[test]
+    fn nothing_in_a_status_or_a_watch_line_steers_the_terminal() {
+        let now: Timestamp = "2026-07-24T12:00:00Z".parse().unwrap();
+        // An escape, an OSC that sets the window title, and a line of its own.
+        let bad = "\u{1b}[2J\u{1b}]0;owned\u{7}\nPull requests (9):";
+        let watch = Watch {
+            path: format!("/work/{bad}"),
+            owner: "o".to_owned(),
+            repo: "r".to_owned(),
+            branch: format!("topic{bad}"),
+            note: format!("no open pull request{bad}"),
+            ..Watch::default()
+        };
+        let target = TargetStatus {
+            target: format!("o/r#7{bad}"),
+            lifecycle: format!("draft{bad}"),
+            last_error: format!("GitHub said{bad}"),
+            ..TargetStatus::default()
+        };
+        let status = Status {
+            version: format!("1.2{bad}"),
+            watches: vec![watch.clone()],
+            targets: vec![target],
+            ..Status::default()
+        };
+        let clean = "[2J]0;owned Pull requests (9):";
+        let said = render_status(&status, now);
+        assert!(!said.contains(['\u{1b}', '\u{7}']), "{said:?}");
+        assert_eq!(
+            said,
+            format!(
+                "shuck monitor 1.2{clean} — running (pid 0, up 0s)\n\nWatching (1):\n  \
+                 /work/{clean} → o/r on topic{clean} [no open pull request{clean}]\n\nPull \
+                 requests (1):\n  o/r#7{clean}  CI running or not started · draft{clean} · \
+                 error: GitHub said{clean}\n\n0 event(s) recorded\n"
+            )
+        );
+        // The line `shuck monitor watch` answers with.
+        let watching = format!("watching {}", watch.describe());
+        assert!(!watching.contains(['\u{1b}', '\u{7}', '\n']), "{watching:?}");
     }
 
     #[test]

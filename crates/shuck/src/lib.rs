@@ -148,7 +148,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         _ => run_default(&words),
     };
     done.unwrap_or_else(|e| {
-        eprintln!("shuck: {e:#}");
+        // An error quotes what GitHub answered or a file it could not read.
+        eprintln!("shuck: {}", plain(&format!("{e:#}")));
         2
     })
 }
@@ -166,7 +167,7 @@ fn parse(
         let code = match stop {
             Stop::Help => help_ok,
             Stop::Bad(why) => {
-                eprintln!("{why}");
+                eprintln!("{}", plain(&why));
                 2
             }
         };

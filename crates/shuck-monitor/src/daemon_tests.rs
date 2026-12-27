@@ -357,6 +357,48 @@ fn a_run_with_a_cancelled_job_is_never_green_in_the_status() {
     assert!(titles.iter().any(|t| t.starts_with("all checks passed")), "{titles:?}");
 }
 
+/// A log kept in memory.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_title_can_neither_steer_the_terminal_nor_forge_a_log_line() {
+    let kept = Kept::default();
+    let state = tempfile::tempdir().unwrap();
+    let opts = Options { log: Log::to(Box::new(kept.clone())), ..options() };
+    let daemon = Daemon::new(state.path(), opts, Box::new(Fake::new())).unwrap();
+    // An escape, an OSC that sets the window title, and a second entry.
+    let title = "x\u{1b}[2J\u{1b}]0;owned\u{7}\n2026-01-01T00:00:00+00:00 event 9 forged";
+    let event = Event::new(now(), Kind::CiFailed, "o/r#7\u{1b}[31m", title.to_owned());
+    daemon.publish(&mut daemon.lock(), [event]);
+    daemon.opts.log.line("list jobs for o/r#7: 502\r\n\u{9b}1mBad Gateway");
+
+    let raw = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(raw.lines().count(), 2, "{raw:?}");
+    assert!(!raw.contains(['\u{1b}', '\u{7}', '\r', '\u{9b}']), "{raw:?}");
+    assert!(raw.contains("event 1 ci.failed o/r#7[31m: x[2J]0;owned 2026-01-01"), "{raw:?}");
+    assert!(raw.contains("list jobs for o/r#7: 502 1mBad Gateway"), "{raw:?}");
+
+    // What `shuck monitor log` prints, of a log from before lines were kept
+    // clean: the lines stay, what steers goes.
+    let old = "2026-01-01T00:00:00+00:00 event 3 ci.failed o/r#7: \u{1b}]52;c;eA==\u{7}\nnext\n";
+    let mut shown = Vec::new();
+    shuck_core::plain::copy(old.as_bytes(), &mut shown).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert_eq!(shown, "2026-01-01T00:00:00+00:00 event 3 ci.failed o/r#7: ]52;c;eA==\nnext\n");
+}
+
 #[test]
 fn a_restarted_daemon_remembers_what_it_said() {
     let rig = rig();
