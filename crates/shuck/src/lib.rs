@@ -2,8 +2,10 @@
 //!
 //! [`run`] is the command. [`report_for`], [`report_text`], [`pins_report`] and
 //! [`action_pin`] are the same answers for the dashboard and the MCP server.
+//! Those four write nothing to the terminal, which may be the dashboard's:
+//! what went wrong without costing the answer is in the report's `warnings`,
+//! and only [`run`] prints it.
 
-mod flags;
 mod inspect;
 mod security;
 mod usage;
@@ -16,14 +18,15 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
-use flags::{Kind, Parsed, Spec, Stop, go_duration};
 use inspect::Options;
 use serde::Serialize;
 use shuck_core::{
-    action, golang, jsonout,
+    action,
+    flags::{self, Kind, Parsed, Spec, Stop, go_duration},
+    golang, jsonout,
     model::{Report, SecurityReport},
     pins,
-    plain::plain,
+    plain::{one_line, plain},
     render,
 };
 use shuck_gh::{
@@ -148,7 +151,8 @@ pub fn run(args: Vec<OsString>) -> i32 {
         _ => run_default(&words),
     };
     done.unwrap_or_else(|e| {
-        eprintln!("shuck: {e:#}");
+        // An error quotes what GitHub answered or a file it could not read.
+        eprintln!("shuck: {}", plain(&format!("{e:#}")));
         2
     })
 }
@@ -166,7 +170,7 @@ fn parse(
         let code = match stop {
             Stop::Help => help_ok,
             Stop::Bad(why) => {
-                eprintln!("{why}");
+                eprintln!("{}", plain(&why));
                 2
             }
         };
@@ -223,8 +227,18 @@ fn print_plain(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<(
     print(|w| w.write_all(plain(&String::from_utf8_lossy(&text)).as_bytes()))
 }
 
+/// Says on stderr what a report could not do on the way. Only the command
+/// line does: the library hands the warnings back, because its caller may be a
+/// dashboard that owns the terminal.
+fn tell(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("shuck: warning: {}", one_line(warning));
+    }
+}
+
 /// Prints an inspection and answers the exit code.
 fn emit(report: &Report, p: &Parsed) -> Result<i32> {
+    tell(&report.warnings);
     if p.on("json") {
         note_unknown(report);
         print(|w| jsonout::encode(w, report))?;
@@ -322,6 +336,7 @@ fn run_pins(args: &[String]) -> Result<i32> {
         _ => bail!("too many arguments (expected: shuck pins [dir])"),
     };
     let report = audit_pins(Path::new(root), &p.text("token"), p.on("refresh"), p.on("offline"))?;
+    tell(&report.warnings);
     if p.on("json") {
         print(|w| pins::encode_json(w, &report))?;
     } else {
@@ -344,7 +359,9 @@ fn audit_pins(root: &Path, token: &str, refresh: bool, offline: bool) -> Result<
         return Ok(pins::repository(root, None)?);
     }
     let resolver = TagResolver::new(Client::new(&token::discover(token)), refresh);
-    Ok(pins::repository(root, Some(&resolver))?)
+    let mut report = pins::repository(root, Some(&resolver))?;
+    report.warnings = resolver.take_warnings();
+    Ok(report)
 }
 
 fn run_action(args: &[String]) -> Result<i32> {
@@ -363,26 +380,33 @@ fn run_action(args: &[String]) -> Result<i32> {
         [] => bail!("missing action (expected: shuck action owner/action[@version])"),
         _ => bail!("too many arguments (expected: shuck action owner/action[@version])"),
     };
-    let found = resolve_action(reference, &p.text("token"), p.on("refresh"))?;
+    let (found, warning) = resolve_action(reference, &p.text("token"), p.on("refresh"))?;
+    tell(warning.as_slice());
     print(
         |w| if p.on("json") { action::encode_json(w, &found) } else { action::render(w, &found) },
     )?;
     Ok(0)
 }
 
-/// Selects the latest tag of an action that matches what was asked for.
-fn resolve_action(reference: action::Ref, token: &str, refresh: bool) -> Result<action::Resolved> {
+/// Selects the latest tag of an action that matches what was asked for, and
+/// answers beside it why the tags could not be cached, when they could not.
+fn resolve_action(
+    reference: action::Ref,
+    token: &str,
+    refresh: bool,
+) -> Result<(action::Resolved, Option<String>)> {
     if let Ok(dir) = cache::action_dir(&reference.owner, &reference.repo) {
         let _ = cache::purge(tags::TTL, dir);
     }
     let client = Client::new(&token::discover(token));
-    let found = tags::load_or_fetch_tags(&client, &reference.owner, &reference.repo, refresh)?;
+    let tags::Tags { tags: found, warning } =
+        tags::load_or_fetch_tags(&client, &reference.owner, &reference.repo, refresh)?;
     if found.is_empty() {
         bail!("{} has no tags to pin", reference.repo_slug());
     }
     let tag =
         action::select(&found, &reference.constraint).wrap_err_with(|| reference.repo_slug())?;
-    Ok(action::Resolved { reference, tag: tag.name, sha: tag.sha })
+    Ok((action::Resolved { reference, tag: tag.name, sha: tag.sha }, warning))
 }
 
 fn run_security(args: &[String]) -> Result<i32> {
@@ -450,6 +474,7 @@ struct Combined {
 /// Prints both halves. The alerts never change the exit code, and failing to
 /// read them costs one line.
 fn emit_all(report: &Report, alerts: &Result<SecurityReport>, p: &Parsed) -> Result<i32> {
+    tell(&report.warnings);
     if p.on("json") {
         note_unknown(report);
         let doc = Combined {
@@ -508,6 +533,8 @@ fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
             }
             wait = wait.min(left);
         }
+        // The report that is answered has its own said when it is printed.
+        tell(&report.warnings);
         eprintln!(
             "shuck: {running} running, {} failed so far — re-checking in {}",
             report.failed_jobs.len(),
@@ -521,6 +548,10 @@ fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
 /// is what the command line takes (`42`, `owner/repo 42`, `owner/repo#42` or a
 /// GitHub URL); without one it is the open pull request of the branch checked
 /// out in `dir`.
+///
+/// Nothing is printed. What could not be done on the way (annotations, the
+/// cache) is in the report's `warnings`, oldest first, for the caller to show:
+/// through a sanitiser, because GitHub's words may be in them.
 ///
 /// # Errors
 /// When the target names nothing, there is no token, or GitHub cannot be read.
@@ -551,6 +582,9 @@ pub fn report_text(report: &Report) -> String {
 
 /// Audits the workflow action pins of the checkout at `dir`.
 ///
+/// Nothing is printed: a tag list that could not be cached is in the report's
+/// `warnings`.
+///
 /// # Errors
 /// When `dir` cannot be read. An action that cannot be resolved is a note on
 /// its finding.
@@ -561,8 +595,102 @@ pub fn pins_report(dir: &Path) -> Result<pins::Report> {
 /// The line to paste after `uses:` for an action such as `actions/checkout` or
 /// `actions/checkout@v4`.
 ///
+/// Nothing is printed, and a tag list that could not be cached costs nothing
+/// but the next lookup.
+///
 /// # Errors
 /// When the reference is malformed, or no tag matches.
 pub fn action_pin(spec: &str) -> Result<String> {
-    Ok(resolve_action(action::parse_ref(spec)?, "", false)?.pin_line())
+    Ok(resolve_action(action::parse_ref(spec)?, "", false)?.0.pin_line())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one spelling means to a command: a value, or the mistake's words.
+    type Read<T> = Result<T, String>;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(ToOwned::to_owned).collect()
+    }
+
+    fn told<T>(parsed: Result<Parsed, Stop>, get: impl Fn(&Parsed) -> T) -> Read<T> {
+        match parsed {
+            Ok(p) => Ok(get(&p)),
+            Err(Stop::Bad(why)) => Err(why),
+            Err(Stop::Help) => Err("help".to_owned()),
+        }
+    }
+
+    /// The same words to a report command and to a monitor subcommand.
+    fn both<T>(report: &str, monitor: &str, get: impl Fn(&Parsed) -> T + Copy) -> [Read<T>; 2] {
+        let specs: Vec<Spec> = INSPECT.into_iter().chain(DEFAULT).collect();
+        [
+            told(flags::parse(&specs, &words(report)), get),
+            told(shuck_monitor::cli::parse_flags("events", &words(monitor)), get),
+        ]
+    }
+
+    #[test]
+    fn a_flag_means_the_same_to_a_report_and_to_the_monitor() {
+        // A switch, in every spelling Go takes and a few it refuses.
+        for (spelling, want) in [
+            ("--json", Some(true)),
+            ("-json", Some(true)),
+            ("\u{2014}json", Some(true)),
+            ("\u{2013}json", Some(true)),
+            ("--json=true", Some(true)),
+            ("--json=TRUE", Some(true)),
+            ("--json=T", Some(true)),
+            ("--json=1", Some(true)),
+            ("--json=false", Some(false)),
+            ("--json=0", Some(false)),
+            ("", Some(false)),
+            ("--json=yes", None),
+            ("--json=on", None),
+            ("--json=", None),
+        ] {
+            let [report, monitor] = both(spelling, spelling, |p| p.on("json"));
+            assert_eq!(report, monitor, "{spelling}");
+            assert_eq!(report.clone().ok(), want, "{spelling}: {report:?}");
+        }
+
+        // A duration: `--interval` there, `--wait` here.
+        for (value, want) in [
+            ("1h30m", Some(5_400_000)),
+            ("90s", Some(90_000)),
+            ("1.5h", Some(5_400_000)),
+            ("250ms", Some(250)),
+            ("500000us", Some(500)),
+            ("+1s", Some(1000)),
+            ("0", Some(0)),
+            ("5", None),
+            ("1x", None),
+            ("-1s", None),
+        ] {
+            let report =
+                told(flags::parse(&DEFAULT, &words(&format!("--interval {value}"))), |p| {
+                    p.time("interval").as_millis()
+                });
+            let monitor = told(
+                shuck_monitor::cli::parse_flags("events", &words(&format!("--wait={value}"))),
+                |p| p.time("wait").as_millis(),
+            );
+            assert_eq!(report.clone().ok(), want, "{value}: {report:?}");
+            assert_eq!(monitor.clone().ok(), want, "{value}: {monitor:?}");
+            // The mistake is worded the same but for the flag's name.
+            if let (Err(there), Err(here)) = (report, monitor) {
+                assert_eq!(there.replace("-interval", "-wait"), here, "{value}");
+            }
+        }
+
+        // A flag neither has, and one that lost its value.
+        for spelling in ["--nope", "--nope=1", "--context", "---json"] {
+            let [report, monitor] = both(spelling, &spelling.replace("context", "limit"), |_| ());
+            let report = report.map_err(|why| why.replace("-context", "-limit"));
+            assert!(report.is_err(), "{spelling}");
+            assert_eq!(report, monitor, "{spelling}");
+        }
+    }
 }

@@ -1,12 +1,12 @@
 //! Works out which pull request or Actions run to inspect, from the command
 //! line and, when needed, the local git checkout.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
-use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
+use color_eyre::eyre::{Result, bail, eyre};
+use shuck_core::names;
+
+use crate::checkout;
 
 /// What to inspect. For a pull request, `number` is set (or 0 when it must be
 /// found from `branch`); for a run or job URL, `run_id` is set.
@@ -153,20 +153,28 @@ fn url_parts(s: &str) -> Vec<&str> {
     s.trim_matches('/').split('/').collect()
 }
 
+/// An owner and a repository, when both are names GitHub could have given.
+/// They become the path of every request and of the cache, so nothing else is
+/// ever a target: not `..`, and nothing with a `/`, a `?` or a `#` in it.
+fn named(owner: &str, repo: &str) -> Option<(String, String)> {
+    names::is_repo(owner, repo).then(|| (owner.to_owned(), repo.to_owned()))
+}
+
 fn parse_repo_url(s: &str) -> Option<(String, String)> {
     match url_parts(s).as_slice() {
-        [host, owner, repo, ..] if !host.is_empty() && !owner.is_empty() && !repo.is_empty() => {
-            Some(((*owner).to_owned(), repo.strip_suffix(".git").unwrap_or(repo).to_owned()))
+        [host, owner, repo, ..] if !host.is_empty() => {
+            named(owner, repo.strip_suffix(".git").unwrap_or(repo))
         }
         _ => None,
     }
 }
 
 fn split_slug(slug: &str) -> Result<(String, String)> {
-    match slug.split_once('/') {
-        Some((o, r)) if !o.is_empty() && !r.is_empty() => Ok((o.to_owned(), r.to_owned())),
-        _ => bail!("invalid repo {slug:?} (expected owner/repo)"),
-    }
+    slug.split_once('/').and_then(|(o, r)| named(o, r)).ok_or_else(|| {
+        eyre!(
+            "invalid repo {slug:?} (expected owner/repo, each of letters, digits, '.', '_' and '-')"
+        )
+    })
 }
 
 /// Reads `.../<owner>/<repo>/pull/<number>`.
@@ -177,7 +185,7 @@ fn parse_pr_url(s: &str) -> Option<(String, String, u64)> {
         _ => None,
     })?;
     let n = positive(n)?;
-    (!owner.is_empty() && !repo.is_empty()).then(|| (owner.to_owned(), repo.to_owned(), n))
+    named(owner, repo).map(|(o, r)| (o, r, n))
 }
 
 /// Parses a GitHub Actions run, job or attempt URL.
@@ -186,16 +194,8 @@ pub fn parse_actions_url(s: &str) -> Option<ActionsRef> {
     let parts = url_parts(s);
     let at = parts.windows(5).position(|w| matches!(w, [_, _, "actions", "runs", _]))?;
     let seg = |i: usize| parts.get(at + i).copied();
-    let (owner, repo) = (seg(0)?, seg(1)?);
-    if owner.is_empty() || repo.is_empty() {
-        return None;
-    }
-    let mut out = ActionsRef {
-        owner: owner.to_owned(),
-        repo: repo.to_owned(),
-        run_id: positive(seg(4)?)?,
-        ..ActionsRef::default()
-    };
+    let (owner, repo) = named(seg(0)?, seg(1)?)?;
+    let mut out = ActionsRef { owner, repo, run_id: positive(seg(4)?)?, ..ActionsRef::default() };
     if let (Some(kind), Some(id)) = (seg(5), seg(6)) {
         match kind {
             "job" | "jobs" => out.job_id = positive(id)?,
@@ -204,6 +204,18 @@ pub fn parse_actions_url(s: &str) -> Option<ActionsRef> {
         }
     }
     Some(out)
+}
+
+/// Whether a check run is one of GitHub Actions' own jobs, which the jobs
+/// listing already covers. The app's name is not enough: a workflow can post
+/// check runs of its own (a test reporter does), and those are no job and are
+/// listed nowhere else. A job's check run carries the job's id and points at
+/// the job's page.
+#[must_use]
+pub fn is_actions_job(app: &str, details_url: &str, check_run_id: u64) -> bool {
+    app == "github-actions"
+        && check_run_id != 0
+        && parse_actions_url(details_url).is_some_and(|at| at.job_id == check_run_id)
 }
 
 /// Reads a "Checks" tab URL: a pull request path plus a `check_run_id`.
@@ -224,8 +236,8 @@ fn parse_checks_url(s: &str) -> Option<(String, String, u64, u64)> {
 /// `ssh://` form.
 ///
 /// # Errors
-/// When the URL does not end in `owner/repo`, or a name holds a control
-/// character.
+/// When the URL does not end in `owner/repo`, or either is not a name GitHub
+/// could have given: the URL is whatever a checkout's `.git/config` says.
 pub fn parse_remote(raw: &str) -> Result<(String, String)> {
     let s = raw.trim();
     let mut s = s.strip_suffix(".git").unwrap_or(s);
@@ -240,94 +252,30 @@ pub fn parse_remote(raw: &str) -> Result<(String, String)> {
     }
     let parts: Vec<&str> = s.trim_matches('/').split('/').collect();
     match parts.as_slice() {
-        [.., owner, repo] if !owner.is_empty() && !repo.is_empty() => {
-            if owner.chars().chain(repo.chars()).any(char::is_control) {
-                bail!("cannot parse owner/repo from remote {raw:?}: control character in name");
-            }
-            Ok(((*owner).to_owned(), (*repo).to_owned()))
-        }
+        [.., owner, repo] if !owner.is_empty() && !repo.is_empty() => named(owner, repo)
+            .ok_or_else(|| {
+                eyre!("cannot parse owner/repo from remote {raw:?}: not a name GitHub gives")
+            }),
         _ => bail!("cannot parse owner/repo from remote {raw:?}"),
     }
 }
 
-/// The git directory and the shared directory (they differ in a linked
-/// worktree) of the checkout holding `dir`.
-fn git_dirs(dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let start = fs::canonicalize(dir).ok()?;
-    let dot = start.ancestors().map(|a| a.join(".git")).find(|p| p.exists())?;
-    let git = if dot.is_dir() {
-        dot
-    } else {
-        let text = fs::read_to_string(&dot).ok()?;
-        let to = text.trim().strip_prefix("gitdir:")?.trim();
-        dot.parent()?.join(to)
-    };
-    let common = fs::read_to_string(git.join("commondir"))
-        .map_or_else(|_| git.clone(), |c| git.join(c.trim()));
-    Some((git, common))
-}
-
-/// Whether `name` (a full ref) exists loose or packed.
-fn ref_exists(git: &Path, common: &Path, name: &str) -> bool {
-    if name.split('/').any(|seg| seg == ".." || seg.is_empty()) {
-        return false;
-    }
-    git.join(name).is_file()
-        || common.join(name).is_file()
-        || fs::read_to_string(common.join("packed-refs"))
-            .is_ok_and(|t| t.lines().any(|l| l.split_once(' ').is_some_and(|(_, n)| n == name)))
-        || common.join("reftable").is_dir()
-}
-
-/// Owner, repository and current branch of the checkout holding `dir`. A
-/// detached HEAD answers `HEAD`, as go-git does.
+/// Owner, repository and current branch of the checkout holding `dir`, read
+/// by [`crate::checkout`]. A detached HEAD answers `HEAD`, as go-git does, and
+/// a branch with no commit yet is still the branch.
 ///
 /// # Errors
-/// When `dir` is not in a git checkout, HEAD is unborn, or there is no
-/// `origin` remote on a recognisable URL.
+/// When `dir` is not in a git checkout, the checkout belongs to another user,
+/// its git files are not what git writes, or there is no `origin` remote on a
+/// recognisable URL.
 pub fn local_repo(dir: &Path) -> Result<(String, String, String)> {
-    let (git, common) = git_dirs(dir)
-        .ok_or_else(|| eyre!("not inside a git repository: repository does not exist"))?;
-    let head = fs::read_to_string(git.join("HEAD")).wrap_err("read HEAD")?;
-    let branch = match head.trim().strip_prefix("ref:") {
-        Some(name) => {
-            let name = name.trim();
-            if !ref_exists(&git, &common, name) {
-                bail!("read HEAD: reference not found");
-            }
-            name.strip_prefix("refs/heads/").unwrap_or(name).to_owned()
-        }
-        None => "HEAD".to_owned(),
-    };
-    let config = fs::read_to_string(common.join("config")).unwrap_or_default();
-    let url = origin_url(&config).ok_or_else(|| eyre!("read 'origin' remote: remote not found"))?;
-    if url.is_empty() {
-        bail!("'origin' remote has no URL");
-    }
-    let (owner, repo) = parse_remote(&url)?;
+    // git starts from the physical directory, not from the name it was given.
+    let start = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dirs = checkout::find(&start)?;
+    let head = dirs.head()?;
+    let (owner, repo) = dirs.origin()?;
+    let branch = if head.branch.is_empty() { "HEAD".to_owned() } else { head.branch };
     Ok((owner, repo, branch))
-}
-
-/// The first `url` of `[remote "origin"]`; empty when the section has none.
-fn origin_url(config: &str) -> Option<String> {
-    let mut inside = false;
-    let mut seen = false;
-    for line in config.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            let name: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            inside = name.starts_with("[remote\"origin\"]");
-            seen |= inside;
-            continue;
-        }
-        if inside
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("url")
-        {
-            return Some(value.trim().trim_matches('"').to_owned());
-        }
-    }
-    seen.then(String::new)
 }
 
 #[cfg(test)]
@@ -413,6 +361,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_jobs_own_check_run_is_an_actions_job() {
+        let job = "https://github.com/o/r/actions/runs/9/job/5";
+        assert!(is_actions_job("github-actions", job, 5));
+        // Posted by a workflow through the API: no job, whatever it points at.
+        assert!(!is_actions_job("github-actions", "https://github.com/o/r/runs/6", 6));
+        assert!(!is_actions_job("github-actions", job, 6));
+        assert!(!is_actions_job("github-actions", "https://github.com/o/r/actions/runs/9", 9));
+        assert!(!is_actions_job("github-actions", "", 5));
+        assert!(!is_actions_job("github-actions", job, 0));
+        // Another app's check is never a job.
+        assert!(!is_actions_job("codecov", job, 5));
+    }
+
+    #[test]
     fn arguments_resolve_to_targets() {
         let t = resolve(&words(&["o/r", "42"])).unwrap();
         assert_eq!((t.owner.as_str(), t.repo.as_str(), t.number), ("o", "r", 42));
@@ -424,6 +386,47 @@ mod tests {
         for bad in [&["o/r", "x"][..], &["noslash"], &["a", "b", "c"]] {
             assert!(resolve(&words(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_name_that_could_choose_another_path_is_no_target() {
+        // Owner and repository go into the path of every request.
+        for bad in [
+            &["../..", "1"][..],
+            &["o/..", "1"],
+            &["./r", "1"],
+            &["o/r/extra", "1"],
+            &["o/r?state=all", "1"],
+            &["o/r#frag", "1"],
+            &["o /r", "1"],
+            &["o/r%2Fx", "1"],
+            &["https://github.com/../../pull/1"],
+            &["https://github.com/o/%2e%2e/pull/1"],
+            &["https://github.com/o/r r/pull/1"],
+            &["https://github.com/../r/actions/runs/5"],
+            &["https://github.com/o/../pull/1/checks?check_run_id=9"],
+        ] {
+            assert!(resolve(&words(bad)).is_err(), "{bad:?}");
+        }
+        for bad in ["../..", "o/..", "o/r?x", "o/r#x", "https://github.com/../..", "a/b c"] {
+            assert!(resolve_repo(&words(&[bad])).is_err(), "{bad:?}");
+        }
+        for bad in [
+            "https://github.com/../..",
+            "https://github.com/o/..",
+            "git@github.com:o/r?x=1",
+            "git@github.com:o/r#x",
+            "https://github.com/o/r r",
+            "https://github.com/o/r%2Fx.git",
+            "/home/me/my repo",
+        ] {
+            assert!(parse_remote(bad).is_err(), "{bad:?}");
+        }
+        // The names GitHub gives are all still names.
+        let t = resolve(&words(&["my_org/my.repo-1", "3"])).unwrap();
+        assert_eq!((t.owner.as_str(), t.repo.as_str()), ("my_org", "my.repo-1"));
+        let (o, r) = parse_remote("git@github.com:my_org/.github.git").unwrap();
+        assert_eq!((o.as_str(), r.as_str()), ("my_org", ".github"));
     }
 
     /// A checkout made of the files git would write.
@@ -452,17 +455,18 @@ mod tests {
 
         fs::write(root.join(".git/HEAD"), "b".repeat(40)).unwrap();
         assert_eq!(local_repo(root).unwrap().2, "HEAD");
+        // A branch nobody has committed to yet is still the branch: the
+        // monitor reads it that way, and the two have to agree.
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/unborn\n").unwrap();
-        assert_eq!(
-            format!("{:#}", local_repo(root).unwrap_err()),
-            "read HEAD: reference not found"
-        );
+        assert_eq!(local_repo(root).unwrap().2, "unborn");
         fs::write(
-            root.join(".git/packed-refs"),
-            format!("# pack\n{} refs/heads/unborn\n", "c".repeat(40)),
+            root.join(".git/config"),
+            "[remote \"origin\"]\n\turl = \"git@github.com:o/r.git\"\n",
         )
         .unwrap();
-        assert_eq!(local_repo(root).unwrap().2, "unborn");
+        assert_eq!(local_repo(root).unwrap(), ("o".into(), "r".into(), "unborn".into()));
+        fs::write(root.join(".git/config"), "[remote \"origin\"]\n\tfetch = x\n").unwrap();
+        assert_eq!(format!("{:#}", local_repo(root).unwrap_err()), "'origin' remote has no URL");
         fs::write(root.join(".git/config"), "[core]\n").unwrap();
         assert!(format!("{:#}", local_repo(root).unwrap_err()).contains("remote not found"));
     }

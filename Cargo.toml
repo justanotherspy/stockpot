@@ -19,10 +19,14 @@ shuck = { path = "crates/shuck" }
 devup = { path = "crates/devup" }
 freezer = { path = "crates/freezer" }
 serve = { path = "crates/serve" }
+pantry = { path = "crates/pantry" }
+skim = { path = "crates/skim" }
+sous = { path = "crates/sous" }
 axum = "0.8"
 clap = { version = "4.6", features = ["derive", "env"] }
 color-eyre = "0.6.5"
 jiff = { version = "0.2", features = ["serde"] }
+pty-process = "0.5"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 regex = "1"
 saphyr-parser = "0.0.6"
@@ -36,6 +40,7 @@ unicode-normalization = "0.1"
 unicode-width = "0.2"
 ureq = { version = "3", features = ["json", "platform-verifier"] }
 uuid = { version = "1", features = ["v4"] }
+vt100 = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

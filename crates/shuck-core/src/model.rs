@@ -303,6 +303,12 @@ pub struct Report {
     pub reviews_read: bool,
     /// Why the reviews are missing.
     pub reviews_error: String,
+    /// What could not be done on the way and did not cost the report, in the
+    /// order it happened: `could not fetch annotations: ...`. Words from
+    /// GitHub may be in them. Never stored: whoever owns the screen shows
+    /// them, and nothing below the command line prints them.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     #[serde(deserialize_with = "go_time")]
     pub checked_at: Option<Timestamp>,
 }

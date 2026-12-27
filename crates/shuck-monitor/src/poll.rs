@@ -73,7 +73,9 @@ pub struct PrState {
     /// This commit was seen with checks in flight, which is what makes a later
     /// silence mean "green".
     pub announced: bool,
-    /// The terminal verdict already reported: "passed", "failed" or "".
+    /// The terminal verdict already reported: "passed" when every check passed,
+    /// "finished" when nothing failed but something never ran to the end,
+    /// "failed", or "" while none has been said.
     pub verdict: String,
     /// `<job id>/<attempt>` keys already reported as failed.
     pub reported_jobs: Vec<String>,
@@ -259,9 +261,15 @@ impl Poller {
         // A verdict stands only while what it was based on does: an outside
         // check can go red after the last job, and a re-run can turn green
         // between two rounds.
-        let gone_red = st.verdict == "passed" && !other.failed.is_empty();
-        let gone_green =
-            st.verdict == "failed" && complete && st.running == 0 && st.failing.is_empty();
+        let gone_red =
+            matches!(st.verdict.as_str(), "passed" | "finished") && !other.failed.is_empty();
+        // What was only "finished" is news again once the check that never ran
+        // has run and passed.
+        let gone_green = match st.verdict.as_str() {
+            "failed" => complete && st.running == 0 && st.failing.is_empty(),
+            "finished" => st.green,
+            _ => false,
+        };
         if gone_red || gone_green {
             st.verdict.clear();
             st.announced = true;
@@ -756,8 +764,9 @@ fn verdict_event(
     // an approval. "All checks passed" over the top of one is the most
     // misleading thing this could tell an agent about to merge, so the headline
     // says what happened instead.
-    let (kind, title, body) = if st.green {
-        (Kind::CiPassed, format!("all checks passed on {sha} — {}", pr.title), String::new())
+    let (kind, verdict, title, body) = if st.green {
+        let title = format!("all checks passed on {sha} — {}", pr.title);
+        (Kind::CiPassed, "passed", title, String::new())
     } else {
         let missing: Vec<&str> = jobs
             .cancelled
@@ -770,6 +779,9 @@ fn verdict_event(
         }
         (
             Kind::CiFinished,
+            // Not "passed": the status line and the next round must not take
+            // this for green.
+            "finished",
             format!(
                 "checks finished on {sha} — nothing failed, {} did not run to the end — {}",
                 count(missing.len(), "check"),
@@ -778,7 +790,7 @@ fn verdict_event(
             format!("Not verified: {}.\n", names(missing.into_iter())),
         )
     };
-    "passed".clone_into(&mut st.verdict);
+    verdict.clone_into(&mut st.verdict);
     Some(Event { body, url: checks_url(st), ..Event::new(now, kind, &st.target, title) })
 }
 

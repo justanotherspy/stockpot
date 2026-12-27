@@ -10,6 +10,7 @@ use std::{
 use axum::http::{HeaderName, HeaderValue};
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -22,7 +23,7 @@ use crate::{
     },
     http::agent_for,
     paths::default_data_dir,
-    server::{Config, DropConfig, serve},
+    server::{Config, DropConfig, GarlicConfig, serve},
     state::auth::Tokens,
 };
 
@@ -40,7 +41,14 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// Environment: SLACK_BOT_TOKEN and SLACK_CHANNEL_ID (without them drops only
 /// queue), ALLOWED_ORIGIN (default https://justanotherspy.com),
 /// GLOBAL_HOURLY_CEILING (default 20, 0 for none), GARLIC_AUTH_TOKENS (comma
-/// separated).
+/// separated), GARLIC_TZ (a time zone such as Europe/London).
+///
+/// garlic's day, which is when the timer resets and which hour is bedtime,
+/// follows the clock of the machine that sends the time. Machines in
+/// different time zones (a laptop, cloud sessions in UTC) would then end one
+/// another's day early: set GARLIC_TZ to hold them all to one zone. A garlic
+/// too old to say what its clock reads goes by this server's own time zone
+/// (TZ).
 #[derive(Debug, Parser)]
 #[command(name = "stockpot serve", bin_name = "stockpot serve", version, verbatim_doc_comment)]
 struct ServeArgs {
@@ -178,12 +186,26 @@ fn serve_config(args: ServeArgs) -> Result<Config> {
         bail!("nothing to serve: dead-drop is off, and garlic is off or has no GARLIC_AUTH_TOKENS");
     }
     let dead_drop = if args.no_drop { None } else { Some(drop_config(args.trust_proxy)?) };
-    Ok(Config {
-        listen: args.listen,
-        data_dir: data_dir(args.data_dir)?,
-        dead_drop,
-        garlic: (!args.no_garlic).then_some(tokens),
+    let garlic = if args.no_garlic {
+        None
+    } else {
+        Some(GarlicConfig { tokens, zone: garlic_zone(env("GARLIC_TZ").as_deref())? })
+    };
+    Ok(Config { listen: args.listen, data_dir: data_dir(args.data_dir)?, dead_drop, garlic })
+}
+
+/// The zone `GARLIC_TZ` names, if it names one. The value is not repeated in
+/// the refusal: it is whatever the environment held.
+fn garlic_zone(name: Option<&str>) -> Result<Option<TimeZone>> {
+    name.map(|name| {
+        TimeZone::get(name).map_err(|_| {
+            eyre!(
+                "GARLIC_TZ is not a time zone this machine knows: use a name such as \
+                 Europe/London or America/New_York"
+            )
+        })
     })
+    .transpose()
 }
 
 fn drop_config(trust_proxy: Option<HeaderName>) -> Result<DropConfig> {
@@ -325,6 +347,20 @@ mod tests {
         assert!(explain(413, None).contains("2000"));
         for status in [200, 301, 400, 404, 408, 413, 429, 500] {
             assert!(!explain(status, None).contains('\n'));
+        }
+    }
+
+    #[test]
+    fn garlic_tz_names_a_zone_or_is_refused() {
+        assert!(garlic_zone(None).unwrap().is_none());
+        assert_eq!(garlic_zone(Some("UTC")).unwrap(), Some(TimeZone::UTC));
+        // Whatever the environment held is not repeated.
+        let odd = "Mars/Olympus\u{1b}]0;x\u{7}";
+        for name in [odd, "", "PST8PDT,M3.2.0,M11.1.0", "../../etc/passwd"] {
+            let refusal = format!("{:#}", garlic_zone(Some(name)).unwrap_err());
+            assert!(refusal.starts_with("GARLIC_TZ is not a time zone"), "{refusal}");
+            assert!(!refusal.contains("Mars") && !refusal.contains('\u{1b}'), "{refusal}");
+            assert!(!refusal.contains("passwd") && !refusal.contains('\n'), "{refusal}");
         }
     }
 

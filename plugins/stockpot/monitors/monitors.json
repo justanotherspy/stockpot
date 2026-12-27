@@ -1,7 +1,7 @@
 [
   {
     "name": "stockpot-monitor",
-    "command": "stockpot shuck monitor stream",
+    "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/monitor.sh\"",
     "description": "CI failures, review comments and stale action pins on this branch's PR"
   }
 ]

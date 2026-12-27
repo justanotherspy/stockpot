@@ -10,7 +10,7 @@ use crate::{
     Error,
     golang::{self, quote},
     model::ActionTag,
-    semver,
+    names, semver,
 };
 
 /// A parsed action reference.
@@ -47,8 +47,14 @@ impl Ref {
 
 /// Parses `owner/action[/subpath][@version]`.
 ///
+/// The owner and the action become the path of the request that lists the
+/// action's tags, and the string comes from a workflow file or a tool call, so
+/// both must be names GitHub could have given ([`names::is_name`]): `../..`
+/// is no action.
+///
 /// # Errors
-/// When there is no owner and repository, or nothing after the `@`.
+/// When there is no owner and repository, either is not a name, or nothing
+/// follows the `@`.
 pub fn parse_ref(s: &str) -> Result<Ref, Error> {
     let trimmed = s.trim();
     let (slug, constraint) =
@@ -62,6 +68,12 @@ pub fn parse_ref(s: &str) -> Result<Ref, Error> {
             quote(s)
         )));
     };
+    if !names::is_repo(owner, repo) {
+        return Err(Error::new(format!(
+            "invalid action {} (an owner and an action are letters, digits, '.', '_' and '-')",
+            quote(s)
+        )));
+    }
     if constraint == Some("") {
         return Err(Error::new(format!("invalid action {} (empty version after @)", quote(s))));
     }

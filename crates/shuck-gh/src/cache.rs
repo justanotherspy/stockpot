@@ -8,7 +8,6 @@
 
 use std::{
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -16,12 +15,18 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use shuck_core::model::{ActionTag, Report};
+use shuck_core::{
+    files,
+    model::{ActionTag, Report},
+};
 
 const FILE_NAME: &str = "cache.json";
 const LOG_DIR: &str = "logs";
 const ACTIONS_FILE: &str = "tags.json";
 const SECURITY_FILE: &str = "alerts.json";
+/// The most of one entry that is read back. A whole job log is the largest
+/// thing kept, and the client reads at most half of this of one.
+const MAX_ENTRY: u64 = 1 << 30;
 
 /// Refuses an owner or repository that would step outside the cache.
 fn safe_segment(s: &str) -> Result<()> {
@@ -68,6 +73,10 @@ pub fn dir(owner: &str, repo: &str, pr: u64) -> Result<PathBuf> {
 
 /// Creates `path`'s directory and writes it, both owner-only: the cache can
 /// hold CI logs and security alerts.
+///
+/// The entry is replaced whole or not at all. A log written in place and cut
+/// short (a full disk, a daemon stopped in the middle) would be served later
+/// as the whole log, and its failure would be missing from it.
 fn write_private(path: &Path, data: &[u8], what: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         let mut b = fs::DirBuilder::new();
@@ -76,21 +85,11 @@ fn write_private(path: &Path, data: &[u8], what: &str) -> Result<()> {
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(parent).wrap_err_with(|| format!("create {what} dir"))?;
     }
-    let mut o = fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(path)
-        .and_then(|mut f| f.write_all(data))
-        .wrap_err_with(|| format!("write {what} {}", path.display()))
+    files::write_atomic(path, data).wrap_err_with(|| format!("write {what} {}", path.display()))
 }
 
 fn read(path: &Path, what: &str) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(data) => Ok(Some(data)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).wrap_err_with(|| format!("read {what} {}", path.display())),
-    }
+    files::read_regular(path, MAX_ENTRY).wrap_err_with(|| format!("read {what} {}", path.display()))
 }
 
 /// Reads JSON; a missing or corrupt file is a miss, not an error.

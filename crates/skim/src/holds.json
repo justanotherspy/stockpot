@@ -1,0 +1,21 @@
+{
+  "hold": [
+    {
+      "name": "semgrep-pins",
+      "why": "Renovate's security updates of mcp and opentelemetry-api in a semgrep requirements file only resolve by downgrading semgrep, so they must not be merged.",
+      "kinds": ["security"],
+      "title": "(?i)(^|[^a-z0-9_.-])(mcp|opentelemetry-api)([^a-z0-9_.-]|$)",
+      "files": "(^|/)[^/]*semgrep[^/]*\\.(txt|in)$"
+    },
+    {
+      "name": "do-not-merge",
+      "why": "It carries a label that says not to merge it.",
+      "labels": ["do-not-merge", "do not merge", "hold", "on-hold", "wip", "stop-updating"]
+    },
+    {
+      "name": "wip-title",
+      "why": "Its title says it is not finished.",
+      "title": "(?i)^\\s*(\\[wip\\]|wip\\b|do not merge|\\[do not merge\\])"
+    }
+  ]
+}

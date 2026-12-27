@@ -206,6 +206,25 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("ns.damaged")).unwrap(), b"{half");
     }
 
+    /// A server that took events also kept `last_event_time` and `open`. The
+    /// day in such a file is not damaged state.
+    #[tokio::test]
+    async fn state_an_earlier_server_wrote_is_still_read() {
+        let (dir, store) = files();
+        let earlier = r#"{"date":"2026-03-16","accumulated_minutes":5.0,"last_event_time":1300.0,
+            "nudges_given":[30],"ignored":true,"bedtime_nudge_given":false,
+            "history":[{"date":"2026-03-15","minutes":90.0}],
+            "intervals":[{"session_id":"a","kind":"agent","start":1000.0,"end":1300.0}],
+            "open":[{"session_id":"b","kind":"user","start":1300.0}]}"#;
+        fs::write(dir.path().join("ns.json"), earlier).unwrap();
+        let (state, ()) = store.mutate("ns", |_| ()).await.unwrap();
+        assert_eq!((state.date.as_str(), state.accumulated_minutes), ("2026-03-16", 5.0));
+        assert_eq!((state.nudges_given.as_slice(), state.ignored), ([30].as_slice(), true));
+        assert_eq!((state.intervals.len(), state.history.len()), (1, 1));
+        assert_eq!(state.day_began, None);
+        assert!(!dir.path().join("ns.damaged").exists());
+    }
+
     #[tokio::test]
     async fn health_follows_the_directory() {
         let (dir, store) = files();

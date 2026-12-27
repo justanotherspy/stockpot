@@ -1,5 +1,6 @@
 //! What the port adds to the original, and what takes signals or git to see:
-//! plans, JSON, the manifest order, Ctrl-C and the self-update.
+//! plans first and `--apply` to run, JSON, `--clean`, the manifest order,
+//! Ctrl-C and the self-update.
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -51,46 +52,104 @@ fn a_plan_says_what_would_run_and_runs_nothing() {
     world.stamp("home", "fresh", Duration::from_secs(3 * 3600 + 30));
     world.stamp("home", "stale", Duration::from_secs(2 * 3600 + 30));
     let before = tree(&world.home("home"));
-    let text = ran(&world, world.port("home", &["--plan"]));
-    assert_eq!(text.code, Some(0));
-    assert_eq!(text.stderr, "");
-    assert_eq!(
-        plain(&text.stdout),
-        "\n== plan ==\n  \
-         > due              run\n  \
-         · fresh            fresh (ran 3h ago, cadence 1d)\n  \
-         > stale            run (ran 2h ago)\n  \
-         - no-such-tool-xyz skip (not installed)\n\n  \
-         4 modules · 2 to run · 1 fresh · 1 to skip\n"
-    );
-    let json = ran(&world, world.port("home", &["--plan", "--json"]));
-    let items: Value = serde_json::from_str(&json.stdout).unwrap();
-    assert_eq!(items[0]["name"], "due");
-    assert_eq!(items[0]["description"], "a tool");
-    assert_eq!(items[0]["state"], "due");
-    assert_eq!(items[0]["age_seconds"], Value::Null);
-    assert_eq!(items[0]["cadence"], Value::Null);
-    assert_eq!(items[1]["state"], "fresh");
-    assert_eq!(items[1]["cadence"], "1d");
-    assert!((10_830..10_900).contains(&items[1]["age_seconds"].as_u64().unwrap()));
-    assert_eq!(items[3]["state"], "missing");
+    // A plan is what a bare command line gives. `--plan` only names it.
+    for args in [&[][..], &["--plan"]] {
+        let text = ran(&world, world.port("home", args));
+        assert_eq!(text.code, Some(0));
+        assert_eq!(text.stderr, "");
+        assert_eq!(
+            plain(&text.stdout),
+            "\n== plan ==\n  \
+             > due              run\n  \
+             · fresh            fresh (ran 3h ago, cadence 1d)\n  \
+             > stale            run (ran 2h ago)\n  \
+             - no-such-tool-xyz skip (no-such-tool-xyz not installed)\n\n  \
+             4 modules · 2 to run · 1 fresh · 1 to skip\n\n\
+             Nothing was changed. To run this plan: devup --apply\n",
+            "{args:?}"
+        );
+    }
+    for args in [&["--json"][..], &["--plan", "--json"]] {
+        let json = ran(&world, world.port("home", args));
+        let items: Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!(items[0]["name"], "due");
+        assert_eq!(items[0]["description"], "a tool");
+        assert_eq!(items[0]["state"], "due");
+        assert_eq!(items[0]["age_seconds"], Value::Null);
+        assert_eq!(items[0]["cadence"], Value::Null);
+        assert_eq!(items[0]["sudo"], false);
+        assert_eq!(items[0]["commands"], serde_json::json!(["touch ran"]));
+        assert_eq!(items[0]["script"], Value::Null);
+        assert_eq!(items[1]["state"], "fresh");
+        assert_eq!(items[1]["cadence"], "1d");
+        assert!((10_830..10_900).contains(&items[1]["age_seconds"].as_u64().unwrap()));
+        assert!((75_500..75_571).contains(&items[1]["due_in_seconds"].as_u64().unwrap()));
+        assert_eq!(items[3]["state"], "missing");
+        assert_eq!(items[3]["needs"], serde_json::json!(["no-such-tool-xyz"]));
+    }
     // Named modules ignore cadence, as they do in a run.
-    let named = ran(&world, world.port("home", &["--plan", "fresh"]));
+    let named = ran(&world, world.port("home", &["fresh", "due"]));
     assert!(plain(&named.stdout).contains("> fresh run (ran 3h ago)"), "{}", named.stdout);
+    assert!(
+        named
+            .stdout
+            .ends_with("\nNothing was changed. To run this plan: devup --apply fresh due\n"),
+        "{}",
+        named.stdout
+    );
     assert_eq!(ran(&world, world.port("home", &["--plan", "nope"])).code, Some(2));
+    assert_eq!(ran(&world, world.port("home", &["nope"])).code, Some(2));
     assert_eq!(tree(&world.home("home")), before);
     assert!(!world.repo().parent().unwrap().join("ran").exists());
+}
+
+/// Only `--apply` runs a module, and it does not go with the flags that show.
+#[test]
+fn only_apply_changes_anything() {
+    let manifest = r#"{"daily": {"cadence": "1d", "requires": "sh", "update": ["touch ran"]}}"#;
+    let world = World::new(manifest, &[]);
+    // A module's commands run in the home directory.
+    let made = world.home("home").join("ran");
+    let stamp = world.home("home").join(".local/state/devup/daily");
+    for args in
+        [&["--plan", "--apply"][..], &["--apply", "--json"], &["daily", "--apply", "--plan"]]
+    {
+        let refused = ran(&world, world.port("home", args));
+        assert_eq!(refused.code, Some(2), "{args:?}");
+        assert_eq!(refused.stdout, "", "{args:?}");
+        assert!(refused.stderr.ends_with("(see devup --help)\n"), "{}", refused.stderr);
+    }
+    let plan = ran(&world, world.port("home", &[]));
+    assert!(plan.stdout.ends_with("To run this plan: devup --apply\n"), "{}", plan.stdout);
+    assert!(!made.exists() && !stamp.exists());
+
+    let run = ran(&world, world.port("home", &["--apply", "--no-self-update"]));
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(made.exists() && stamp.exists());
+    assert!(plain(&run.stdout).contains("1 modules · 1 ok"), "{}", run.stdout);
+    assert!(!run.stdout.contains("To run this plan"), "a run is not a plan: {}", run.stdout);
+
+    // It ran, so the next plan has nothing left, and says what to do then.
+    let idle = ran(&world, world.port("home", &[]));
+    assert!(
+        idle.stdout.ends_with(
+            "\nNothing is due and nothing was changed. To run a module anyway, name it: devup \
+             --apply NAME\n"
+        ),
+        "{}",
+        idle.stdout
+    );
 }
 
 /// Plans the manifest that ships on a machine without any tool.
 #[test]
 fn the_built_in_plan_on_a_bare_machine() {
     let world = World::new("{}", &[]);
-    let mut command = world.command(Path::new(PORT), "home", &["--plan", "--json"]);
+    let mut command = world.command(Path::new(PORT), "home", &["--json"]);
     command.env("PATH", world.home("empty"));
     let items: Value = serde_json::from_str(&ran(&world, command).stdout).unwrap();
     let items = items.as_array().unwrap();
-    assert_eq!(items.len(), 31);
+    assert_eq!(items.len(), 30);
     let due: Vec<&str> = items
         .iter()
         .filter(|item| item["state"] == "due")
@@ -98,6 +157,13 @@ fn the_built_in_plan_on_a_bare_machine() {
         .collect();
     // Only their scripts can tell whether these are installed.
     assert_eq!(due, ["restic", "node", "blesh", "nerd-fonts", "skills", "claude"]);
+    let by = |name: &str| items.iter().find(|item| item["name"] == name).unwrap();
+    // A built-in script goes by the name the manifest gives it.
+    assert_eq!(by("restic")["script"], "modules/restic.sh");
+    assert_eq!(by("restic")["sudo"], false, "restic goes into the home directory");
+    assert_eq!(by("apt")["sudo"], true, "apt runs sudo");
+    assert_eq!(by("apt")["needs"], serde_json::json!(["apt"]));
+    assert_eq!(by("apt")["commands"][0], "sudo apt update -qq");
 }
 
 #[test]
@@ -110,9 +176,9 @@ fn a_list_as_json() {
         assert_eq!(items[1]["name"], "fresh");
         assert_eq!(items[1]["cadence"], "1d");
     }
-    let alone = ran(&world, world.port("home", &["--json"]));
-    assert_eq!(alone.code, Some(2));
-    assert!(alone.stderr.contains("--json needs --list or --plan"));
+    let run = ran(&world, world.port("home", &["--json", "--apply"]));
+    assert_eq!(run.code, Some(2));
+    assert!(run.stderr.contains("--json prints a plan"), "{}", run.stderr);
 }
 
 #[test]
@@ -140,7 +206,7 @@ fn a_built_in_script_runs_from_a_private_directory_that_goes_away() {
     )
     .unwrap();
     let tmp = world.home("tmp");
-    let mut command = world.command(Path::new(PORT), "home", &[]);
+    let mut command = world.command(Path::new(PORT), "home", &["--apply"]);
     // A relative path, seen from the parent of the checkout.
     command.env("DEVUP_MANIFEST", "repo/own.json").env("TMPDIR", &tmp);
     let run = ran(&world, command);
@@ -156,7 +222,7 @@ fn a_script_module_honours_requires() {
         r#"{"a": {"requires": "no-such-tool-xyz", "script": "a.sh"}}"#,
         &[("a.sh", "#!/bin/sh\necho never\n")],
     );
-    let run = ran(&world, world.port("home", &["a"]));
+    let run = ran(&world, world.port("home", &["--apply", "a"]));
     assert_eq!(run.code, Some(0));
     assert!(!run.stdout.contains("never"));
     assert!(run.stdout.contains("skipped (not installed)"));
@@ -167,7 +233,7 @@ fn a_script_module_honours_requires() {
 fn interrupt(manifest: &str, scripts: &[(&str, &str)]) {
     let world = World::new(manifest, scripts);
     let tmp = world.home("tmp");
-    let mut command = world.port("home", &["--no-self-update"]);
+    let mut command = world.port("home", &["--apply", "--no-self-update"]);
     command.env("TMPDIR", &tmp).process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped());
     let start = Instant::now();
     let mut child = command.spawn().unwrap();
@@ -218,7 +284,7 @@ fn a_child_that_exits_130_was_interrupted() {
             "b": {"requires": [], "update": ["echo never"]}}"#,
         &[],
     );
-    let run = ran(&world, world.port("home", &["--no-self-update"]));
+    let run = ran(&world, world.port("home", &["--apply", "--no-self-update"]));
     assert_eq!(run.code, Some(130));
     assert_eq!(run.stderr, "\ndevup: interrupted\n");
     assert!(!run.stdout.contains("never"));
@@ -252,7 +318,10 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
     let clone = world.repo();
     let origin = world.home("origin");
     let skipped = |why: &str| format!("devup: self-update skipped ({why})\n");
-    let run = |args: &[&str]| ran(&world, world.port("home", args));
+    let run = |args: &[&str]| {
+        let args: Vec<&str> = ["--apply"].iter().chain(args).copied().collect();
+        ran(&world, world.port("home", &args))
+    };
 
     assert_eq!(run(&[]).stderr, skipped("not a git checkout"));
 
@@ -269,10 +338,12 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
 
     commit(&world, &origin, "two");
     for (args, vars) in [
-        (&["--no-self-update"][..], None),
+        (&["--apply", "--no-self-update"][..], None),
         (&["--list"], None),
+        // A plan leaves the checkout alone, however it is asked for.
         (&["--plan"], None),
-        (&[], Some(("DEVUP_SELF_UPDATED", "1"))),
+        (&[], None),
+        (&["--apply"], Some(("DEVUP_SELF_UPDATED", "1"))),
     ] {
         let mut command = world.port("home", args);
         command.envs(vars);
@@ -309,7 +380,7 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
     // Another manifest is in use: the checkout is none of this run's business.
     let own = world.repo().parent().unwrap().join("own.json");
     fs::write(&own, "{}").unwrap();
-    let mut command = world.port("home", &[]);
+    let mut command = world.port("home", &["--apply"]);
     command.env("DEVUP_MANIFEST", own);
     assert_eq!(ran(&world, command).stderr, "");
 }
@@ -334,7 +405,7 @@ fn a_fetch_is_stopped_with_everything_it_started() {
     let text = "#!/bin/bash\ntrap '' TERM INT\necho $$ $(ps -o pgid= -p $$) >\"$NOTE.new\"\n\
                 mv \"$NOTE.new\" \"$NOTE\"\nwhile :; do sleep 0.1; done\n";
     write_script(&ssh, text);
-    let mut command = world.port("home", &[]);
+    let mut command = world.port("home", &["--apply"]);
     command.env("GIT_SSH_COMMAND", &ssh).env("NOTE", &note).process_group(0);
     let start = Instant::now();
     let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -360,6 +431,136 @@ fn a_fetch_is_stopped_with_everything_it_started() {
     }
 }
 
+/// A home with two things worth cleaning, and no tool but a pretend uv. The
+/// commands get that folder as their whole `PATH`, so no real package manager
+/// is ever asked anything.
+fn cluttered() -> (World, std::path::PathBuf) {
+    let world = World::new("{}", &[]);
+    let home = world.home("home");
+    let big = |path: &Path, bytes: usize| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![1; bytes]).unwrap();
+    };
+    big(&home.join(".cache/thumbnails/large/one.png"), 11_000_000);
+    let cache = home.join("uv-cache");
+    big(&cache.join("wheels"), 12_000_000);
+    fs::write(cache.join(".lock"), "").unwrap();
+    let uv = format!(
+        "#!/bin/sh\ncase \"$2\" in dir) echo '{0}' ;; clean) /bin/rm -r '{0}' ;; esac\n",
+        cache.display()
+    );
+    write_script(&home.join("bin/uv"), &uv);
+    (world, cache)
+}
+
+/// `--clean` with `args` in the home of [`cluttered`].
+fn clean(world: &World, args: &[&str]) -> Ran {
+    let args: Vec<&str> = ["--clean"].iter().chain(args).copied().collect();
+    let mut command = world.command(Path::new(PORT), "home", &args);
+    command.env("PATH", world.home("home").join("bin"));
+    ran(world, command)
+}
+
+#[test]
+fn a_clean_plan_shows_what_could_go_and_removes_nothing() {
+    let (world, cache) = cluttered();
+    let thumbnails = world.home("home").join(".cache/thumbnails");
+    for args in [&[][..], &["--plan"]] {
+        let plan = clean(&world, args);
+        assert_eq!((plan.code, plan.stderr.as_str()), (Some(0), ""), "{args:?}");
+        let lines: Vec<&str> = plan.stdout.lines().collect();
+        assert_eq!(lines.len(), 5, "{}", plan.stdout);
+        assert_eq!(lines[0], "  uv              12 MB  uv's download cache");
+        assert_eq!(lines[1], "  thumbnails      11 MB  file thumbnails");
+        assert_eq!(lines[2], "  total           23 MB");
+        assert_eq!(
+            lines[4],
+            "Nothing was removed. To be asked about each: devup --clean --apply (add names to \
+             remove just those, unasked)"
+        );
+    }
+    let named = clean(&world, &["thumbnails"]);
+    assert!(!named.stdout.contains("uv"), "{}", named.stdout);
+    assert!(
+        named.stdout.ends_with(
+            "\nNothing was removed. To remove these: devup --clean --apply thumbnails\n"
+        ),
+        "{}",
+        named.stdout
+    );
+
+    let json = clean(&world, &["--json"]);
+    let items: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["name"], "uv");
+    assert_eq!(items[0]["what"], "uv's download cache");
+    assert!((12_000_000..13_000_000).contains(&items[0]["bytes"].as_u64().unwrap()));
+    assert_eq!(items[0]["paths"], serde_json::json!(["$HOME/uv-cache"]));
+    assert_eq!(items[0]["command"], "uv cache clean");
+    assert_eq!(items[0]["sudo"], false);
+    assert_eq!(items[0]["renewable"], true);
+    assert_eq!(items[0]["held_by"], serde_json::json!([]));
+    assert_eq!(items[1]["name"], "thumbnails");
+    assert_eq!(items[1]["command"], Value::Null);
+    // Nothing worth a line is an empty list, not an error.
+    assert_eq!(clean(&world, &["--json", "npm"]).stdout, "[]\n");
+    assert_eq!(clean(&world, &["npm"]).stdout, "nothing worth cleaning\n");
+
+    let unknown = clean(&world, &["attic"]);
+    assert_eq!(unknown.code, Some(2));
+    assert!(unknown.stderr.starts_with("devup: cannot clean 'attic' (one of: apt, npm, "));
+    assert!(cache.join("wheels").exists() && thumbnails.join("large/one.png").exists());
+}
+
+#[test]
+fn clean_removes_what_is_named_and_asks_nobody() {
+    let (world, cache) = cluttered();
+    let thumbnails = world.home("home").join(".cache/thumbnails");
+    // Without names it asks about each, and here nobody is there to answer.
+    let nobody = clean(&world, &["--apply"]);
+    assert_eq!(nobody.code, Some(2));
+    assert_eq!(nobody.stdout, "");
+    assert!(nobody.stderr.contains("name what to remove"), "{}", nobody.stderr);
+    assert!(cache.exists() && thumbnails.exists());
+
+    let one = clean(&world, &["--apply", "thumbnails"]);
+    assert_eq!((one.code, one.stderr.as_str()), (Some(0), ""), "{one:?}");
+    assert!(one.stdout.contains("\nRemoving file thumbnails (11 MB)\n"), "{}", one.stdout);
+    assert!(one.stdout.contains("+ rm -r $HOME/.cache/thumbnails\n"), "{}", one.stdout);
+    assert!(one.stdout.ends_with("\nfreed 11 MB\n"), "{}", one.stdout);
+    assert!(cache.exists() && !thumbnails.exists());
+
+    let other = clean(&world, &["uv", "--apply"]);
+    assert_eq!(other.code, Some(0), "{other:?}");
+    assert!(other.stdout.contains("+ uv cache clean\n"), "{}", other.stdout);
+    assert!(!cache.exists());
+    assert_eq!(clean(&world, &["--apply", "uv"]).stdout, "nothing worth cleaning\n");
+}
+
+/// uv clears nothing while an app holds its cache. With nobody to quit the
+/// app, the cache stays and the exit code says so.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_cache_someone_holds_is_named_and_left_alone() {
+    let (world, cache) = cluttered();
+    let held = fs::File::open(cache.join(".lock")).unwrap();
+    let plan = clean(&world, &["uv"]);
+    assert!(plan.stdout.contains("in use by "), "{}", plan.stdout);
+    let json: Value = serde_json::from_str(&clean(&world, &["--json", "uv"]).stdout).unwrap();
+    assert_eq!(json[0]["held_by"].as_array().unwrap().len(), 1);
+
+    let run = clean(&world, &["--apply", "uv"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(run.stdout.contains("uv's download cache is in use by:\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("\nskipped\n"), "{}", run.stdout);
+    assert!(run.stdout.ends_with("\nfreed 0 MB\n"), "{}", run.stdout);
+    assert!(cache.exists());
+
+    drop(held);
+    assert_eq!(clean(&world, &["--apply", "uv"]).code, Some(0));
+    assert!(!cache.exists());
+}
+
 /// A command must be able to ask a question on the terminal.
 #[test]
 fn stdin_reaches_the_commands() {
@@ -370,7 +571,7 @@ fn stdin_reaches_the_commands() {
     write_script(&world.repo().join("a.sh"), "#!/bin/bash\nread -r line; echo \"got $line\"\n");
     let answers = world.repo().join("answers");
     fs::write(&answers, "yes\nno\n").unwrap();
-    let mut command = world.port("home", &["--no-self-update"]);
+    let mut command = world.port("home", &["--apply", "--no-self-update"]);
     command.stdin(fs::File::open(answers).unwrap());
     let run = ran(&world, command);
     assert!(run.stdout.contains("got yes\n"), "{}", run.stdout);
@@ -384,9 +585,58 @@ fn it_goes_by_the_name_it_was_called_by() {
     std::os::unix::fs::symlink(PORT, &restock).unwrap();
     for (program, name) in [(Path::new(PORT), "devup"), (restock.as_path(), "restock")] {
         let help = world.command(program, "home", &["--help"]).output().unwrap();
-        assert!(String::from_utf8_lossy(&help.stdout).starts_with(&format!("{name} \u{2014} ")));
+        let help = String::from_utf8_lossy(&help.stdout);
+        assert!(help.starts_with(&format!("{name}: keep this machine")), "{help}");
+        // The usage lines say what to type, which here is the name alone.
+        assert!(help.contains(&format!("\nUsage:\n  {name}   ")), "{help}");
+        assert!(help.contains(&format!("\n  {name} --apply go node ")), "{help}");
         let bad = world.command(program, "home", &["--nope"]).output().unwrap();
         let want = format!("{name}: unknown flag '--nope' (see {name} --help)\n");
         assert_eq!(String::from_utf8_lossy(&bad.stderr), want);
+    }
+}
+
+/// From the one binary the tool is two words, and a hint says both: a bare
+/// `restock` need not be on the `PATH`.
+#[test]
+fn a_hint_says_what_to_type() {
+    let world = World::new(r#"{"a": {"requires": "sh", "update": ["true"]}}"#, &[]);
+    let pot = world.home("bin").join("stockpot");
+    std::os::unix::fs::symlink(PORT, &pot).unwrap();
+    let said = |args: &[&str]| {
+        let mut command = world.command(&pot, "home", args);
+        command.env("DEVUP_DIR", world.repo()).env("PATH", world.home("empty"));
+        let output = command.output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    for (args, hint) in [
+        (&["--nope"][..], "restock: unknown flag '--nope' (see stockpot restock --help)\n"),
+        (&["--json", "--apply"], "(see stockpot restock --help)\n"),
+        (&["nope"], "restock: unknown module 'nope' (see stockpot restock --list)\n"),
+        (&["--clean", "--apply"], "name what to remove (see stockpot restock --clean)\n"),
+    ] {
+        let (code, stderr) = said(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.ends_with(hint), "{args:?}: {stderr}");
+    }
+}
+
+/// A word of the command line can come from a script or a link somebody was
+/// sent. What it says back is the word without anything that steers a terminal.
+#[test]
+fn a_word_it_does_not_know_is_said_back_plain() {
+    let world = World::new(r#"{"a": {"requires": "sh", "update": ["true"]}}"#, &[]);
+    for (word, want) in [
+        ("--no\u{1b}[2Jpe", "devup: unknown flag '--no[2Jpe' (see devup --help)\n"),
+        (
+            "no\u{1b}]52;c;eA==\u{7}pe",
+            "devup: unknown module 'no]52;c;eA==pe' (see devup --list)\n",
+        ),
+    ] {
+        let mut command = world.command(Path::new(PORT), "home", &[word]);
+        command.env("DEVUP_DIR", world.repo()).env("PATH", world.home("empty"));
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{word:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), want);
     }
 }

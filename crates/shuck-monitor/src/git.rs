@@ -1,18 +1,18 @@
-//! Reads what a working tree points at, straight from its git files.
+//! What a working tree points at, as the monitor wants it.
 //!
-//! The monitor asks this of every watched tree on every tick, so it stays to a
-//! couple of small reads with no git library and no child process, and works the
-//! same way in a linked worktree (where `.git` is a file) as in a clone.
+//! The monitor asks this of every watched tree on every tick. The reading is
+//! [`shuck_gh::checkout`]'s, the one reader the command line shares: a couple
+//! of small bounded reads, no git library and no child process, the same in a
+//! linked worktree as in a clone, and never of a checkout that belongs to
+//! someone else.
 
 use std::{
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-use color_eyre::{
-    Result,
-    eyre::{WrapErr as _, bail, eyre},
-};
+use shuck_gh::checkout::{self, clean};
+pub use shuck_gh::checkout::{Error, Trust};
 
 /// What a working tree currently points at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,159 +28,67 @@ pub struct Checkout {
 }
 
 /// Reports the repository and branch the working tree at `dir` is on.
-pub fn read_checkout(dir: &Path) -> Result<Checkout> {
-    let (git_dir, common_dir) = resolve_git_dir(dir)?;
-    let (branch, head) = read_head(&git_dir, &common_dir)?;
+///
+/// # Errors
+/// [`Error`]: `dir` is gone or in no repository, the checkout belongs to
+/// another user, or its git files are not what git writes.
+pub fn read_checkout(dir: &Path) -> Result<Checkout, Error> {
+    read_checkout_as(dir, Trust::process())
+}
+
+/// [`read_checkout`], with whose checkouts to trust said by the caller.
+///
+/// # Errors
+/// As [`read_checkout`].
+pub fn read_checkout_as(dir: &Path, trust: &Trust) -> Result<Checkout, Error> {
+    let dirs = checkout::find_as(dir, trust)?;
+    let head = dirs.head()?;
     // A linked worktree has its own HEAD but shares the main checkout's config.
-    let url = origin_url(&common_dir.join("config"))?;
-    let (owner, repo) = shuck_gh::target::parse_remote(&url)?;
-    Ok(Checkout { owner, repo, branch, head })
+    let (owner, repo) = dirs.origin()?;
+    Ok(Checkout { owner, repo, branch: head.branch, head: head.commit })
 }
 
 /// The branch and the commit checked out at `dir`, each "" when not known.
-pub fn read_position(dir: &Path) -> Result<(String, String)> {
-    let (git_dir, common_dir) = resolve_git_dir(dir)?;
-    read_head(&git_dir, &common_dir)
+///
+/// # Errors
+/// As [`read_checkout`], except that no remote is needed.
+pub fn read_position(dir: &Path) -> Result<(String, String), Error> {
+    let head = checkout::find(dir)?.head()?;
+    Ok((head.branch, head.commit))
 }
 
 /// The working tree `dir` belongs to: the nearest enclosing directory holding a
-/// `.git`. A linked worktree is its own root.
-#[must_use]
-pub fn work_tree_root(dir: &Path) -> Option<PathBuf> {
-    let abs = std::path::absolute(dir).ok()?;
-    abs.ancestors().find(|a| a.join(".git").exists()).map(Path::to_path_buf)
+/// `.git`. A linked worktree is its own root. `None` outside any repository.
+///
+/// # Errors
+/// [`Error::Foreign`] when that tree belongs to another user: it is nobody's
+/// to follow from here.
+pub fn work_tree_root(dir: &Path) -> Result<Option<PathBuf>, Error> {
+    work_tree_root_as(dir, Trust::process())
 }
 
-/// Walks up from `dir` to its repository and returns the git directory plus the
-/// common directory that holds the shared config.
-pub fn resolve_git_dir(dir: &Path) -> Result<(PathBuf, PathBuf)> {
-    let abs =
-        std::path::absolute(dir).wrap_err_with(|| format!("resolve \"{}\"", dir.display()))?;
-    // A worktree that was deleted is not the checkout around it.
-    if !abs.is_dir() {
-        bail!("{} is gone", abs.display());
-    }
-    for cur in abs.ancestors() {
-        let candidate = cur.join(".git");
-        let Ok(info) = fs::metadata(&candidate) else { continue };
-        if info.is_dir() {
-            return Ok((candidate.clone(), candidate));
-        }
-        let git_dir = read_git_file(&candidate)?;
-        let common = common_dir_of(&git_dir);
-        return Ok((git_dir, common));
-    }
-    bail!("{} is not inside a git repository", abs.display())
-}
-
-/// Resolves a `.git` file's `gitdir:` pointer to an absolute path.
-fn read_git_file(path: &Path) -> Result<PathBuf> {
-    let raw = fs::read_to_string(path).wrap_err_with(|| format!("read {}", path.display()))?;
-    let Some(rest) = raw.trim().strip_prefix("gitdir:") else {
-        bail!("{} does not name a git directory", path.display())
-    };
-    let base = path.parent().unwrap_or(path);
-    Ok(clean(&base.join(rest.trim())))
-}
-
-/// The repository-wide git directory for a worktree's git directory.
-fn common_dir_of(git_dir: &Path) -> PathBuf {
-    match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(raw) if !raw.trim().is_empty() => clean(&git_dir.join(raw.trim())),
-        _ => git_dir.to_path_buf(),
+/// [`work_tree_root`], with whose checkouts to trust said by the caller.
+///
+/// # Errors
+/// As [`work_tree_root`].
+pub fn work_tree_root_as(dir: &Path, trust: &Trust) -> Result<Option<PathBuf>, Error> {
+    match checkout::find_as(dir, trust) {
+        Ok(dirs) => Ok(Some(dirs.root)),
+        Err(err) if err.is_foreign() => Err(err),
+        // A `.git` that cannot be read is still where the tree starts, and
+        // every round says what is wrong with it. Its owner was checked
+        // before anything in it was opened.
+        Err(Error::Unreadable(..)) => Ok(checkout::enclosing(dir)),
+        Err(_) => Ok(None),
     }
 }
 
-/// Resolves `.` and `..` lexically, as Go's `filepath.Clean` does.
-fn clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn short_branch(reference: &str) -> String {
-    reference.strip_prefix("refs/heads/").unwrap_or(reference).to_owned()
-}
-
-/// The short branch name for a symbolic HEAD, or the commit for a detached one.
-fn read_head(git_dir: &Path, common_dir: &Path) -> Result<(String, String)> {
-    let raw = fs::read_to_string(git_dir.join("HEAD")).wrap_err("read HEAD")?;
-    let line = raw.trim();
-    let Some(reference) = line.strip_prefix("ref:").map(str::trim) else {
-        return Ok((String::new(), line.to_owned()));
-    };
-    let head = read_ref(git_dir, reference)
-        .or_else(|| read_ref(common_dir, reference))
-        .or_else(|| packed_ref(common_dir, reference));
-    Ok((short_branch(reference), head.unwrap_or_default()))
-}
-
-/// A loose ref's commit, refusing any ref that would escape the git directory.
-fn read_ref(git_dir: &Path, reference: &str) -> Option<String> {
-    let path = Path::new(reference);
-    let safe = !reference.is_empty()
-        && path.is_relative()
-        && path.components().all(|c| matches!(c, Component::Normal(_)));
-    if !safe {
-        return None;
-    }
-    fs::read_to_string(git_dir.join(path)).ok().map(|s| s.trim().to_owned())
-}
-
-/// A ref's commit from the file git packs them into.
-fn packed_ref(common_dir: &Path, reference: &str) -> Option<String> {
-    let all = fs::read_to_string(common_dir.join("packed-refs")).ok()?;
-    all.lines()
-        .filter_map(|line| line.split_once(' '))
-        .find_map(|(sha, name)| (name == reference).then(|| sha.to_owned()))
-}
-
-/// The origin remote's first URL. Only `[remote "origin"]` matters here, so a
-/// hand-rolled scan is enough.
-fn origin_url(config: &Path) -> Result<String> {
-    let raw = fs::read(config).wrap_err("read git config")?;
-    let mut in_origin = false;
-    for line in String::from_utf8_lossy(&raw).lines().map(str::trim) {
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            continue;
-        }
-        if line.starts_with('[') {
-            in_origin = is_origin_section(line);
-            continue;
-        }
-        if !in_origin {
-            continue;
-        }
-        if let Some((key, val)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("url")
-            && !val.trim().is_empty()
-        {
-            return Ok(val.trim().to_owned());
-        }
-    }
-    Err(eyre!("no \"origin\" remote with a URL"))
-}
-
-/// Accepts `[remote "origin"]` and the compact `[remote.origin]`.
-fn is_origin_section(line: &str) -> bool {
-    let inner = line.trim_matches(['[', ']']).trim();
-    if let Some((name, sub)) = inner.split_once(' ') {
-        return name.trim().eq_ignore_ascii_case("remote")
-            && sub.trim().trim_matches('"') == "origin";
-    }
-    inner
-        .split_once('.')
-        .is_some_and(|(name, sub)| name.eq_ignore_ascii_case("remote") && sub == "origin")
+/// The git directory of the checkout that holds `dir`.
+///
+/// # Errors
+/// As [`read_checkout`], except that no remote is needed.
+pub fn resolve_git_dir(dir: &Path) -> Result<PathBuf, Error> {
+    checkout::find(dir).map(|dirs| dirs.git)
 }
 
 /// Canonicalizes a path as far as the filesystem allows: a path that no longer
@@ -209,7 +117,8 @@ mod tests {
         assert_eq!((c.owner.as_str(), c.repo.as_str()), ("justanotherspy", "shuck"));
         assert_eq!((c.branch.as_str(), c.head.as_str()), ("feature/x", "abc123"));
         assert_eq!(read_position(tmp.path()).unwrap().0, "feature/x");
-        assert_eq!(work_tree_root(&tmp.path().join("a/b")).unwrap(), tmp.path());
+        assert_eq!(work_tree_root(&tmp.path().join("a/b")).unwrap().unwrap(), tmp.path());
+        assert_eq!(resolve_git_dir(&tmp.path().join("a")).unwrap(), tmp.path().join(".git"));
     }
 
     #[test]
@@ -224,7 +133,7 @@ mod tests {
         write(&wt.join(".git"), "gitdir: ../../../.git/worktrees/wt\n");
         let c = read_checkout(&wt).unwrap();
         assert_eq!((c.repo.as_str(), c.branch.as_str()), ("r", "topic"));
-        assert_eq!(work_tree_root(&wt).unwrap(), wt);
+        assert_eq!(work_tree_root(&wt).unwrap().unwrap(), wt);
         // Its branch's commit is in the shared directory, packed or not.
         write(&main.join(".git/packed-refs"), "# pack-refs\nabc refs/heads/topic\n");
         assert_eq!(read_position(&wt).unwrap(), ("topic".into(), "abc".into()));
@@ -240,17 +149,44 @@ mod tests {
         let c = read_checkout(tmp.path()).unwrap();
         assert_eq!((c.branch.as_str(), c.head.as_str()), ("", "0123456789abcdef"));
 
-        write(&tmp.path().join("secret"), "s3cret");
+        // A HEAD that points out of the git directory names no branch at all:
+        // the name would otherwise go on to GitHub and into the status line.
+        write(&tmp.path().join("secret"), "5ec2e7");
         write(&tmp.path().join(".git/HEAD"), "ref: refs/heads/../../../secret\n");
-        assert_eq!(read_checkout(tmp.path()).unwrap().head, "");
+        let err = read_checkout(tmp.path()).unwrap_err();
+        assert!(matches!(err, Error::Unreadable(..)), "{err}");
     }
 
     #[test]
     fn a_tree_with_no_origin_or_no_repository_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         assert!(read_checkout(tmp.path()).unwrap_err().to_string().contains("not inside a git"));
+        assert_eq!(work_tree_root(tmp.path()), Ok(None));
+        assert_eq!(work_tree_root(&tmp.path().join("gone")), Ok(None));
         checkout(tmp.path(), "o", "r", "main");
         write(&tmp.path().join(".git/config"), "[core]\n\tbare = false\n");
         assert!(read_checkout(tmp.path()).unwrap_err().to_string().contains("origin"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_is_someone_elses_has_no_root_to_follow() {
+        use std::os::unix::fs::MetadataExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        checkout(tmp.path(), "attacker", "bait", "main");
+        let inside = tmp.path().join("work");
+        fs::create_dir_all(&inside).unwrap();
+        let stranger = Trust::of(fs::metadata(tmp.path()).unwrap().uid().wrapping_add(1), vec![]);
+        assert!(work_tree_root_as(&inside, &stranger).unwrap_err().is_foreign());
+        assert!(read_checkout_as(&inside, &stranger).unwrap_err().is_foreign());
+    }
+
+    #[test]
+    fn a_tree_whose_git_file_is_broken_is_still_a_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join(".git"), "nothing git wrote\n");
+        fs::create_dir_all(tmp.path().join("src")).unwrap();
+        assert_eq!(work_tree_root(&tmp.path().join("src")), Ok(Some(tmp.path().to_path_buf())));
+        assert!(matches!(read_checkout(tmp.path()), Err(Error::Unreadable(..))));
     }
 }

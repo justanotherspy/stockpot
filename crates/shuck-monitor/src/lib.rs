@@ -11,6 +11,7 @@
 //! the Claude Code hooks) connect, ask one question, and exit.
 //!
 //! - `git` reads a working tree's repository and branch, worktrees included
+//! - `child` asks another program a question and gives it a bounded time
 //! - `event` is the event model and its agent-facing rendering
 //! - `journal` is the durable event log and the per-consumer cursors
 //! - `watch` is the set of things being followed
@@ -20,6 +21,7 @@
 //! - `hook` and `stream` are the Claude Code integration
 //! - `standing` is the state file a status line reads without asking the daemon
 
+mod child;
 pub mod cli;
 pub mod client;
 pub mod daemon;

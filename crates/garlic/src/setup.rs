@@ -196,44 +196,43 @@ pub fn plugin_enabled(claude: &ClaudePaths) -> bool {
 /// slash command `setup` wrote, leaving everything else as it was. Returns
 /// whether anything was removed.
 ///
-/// A settings file that does not parse is left untouched: unlike an install,
-/// a removal has no business replacing a file it could not read. The slash
-/// command is only deleted while it still holds exactly what `setup` wrote.
+/// A settings file that does not parse is left untouched, and so is the slash
+/// command: a removal has no business replacing a file it could not read. It
+/// is an error all the same, because garlic's hooks may well be in there, and
+/// "nothing to remove" would be a guess. The slash command is only deleted
+/// while it still holds exactly what `setup` wrote.
 pub fn remove_hooks(claude: &ClaudePaths) -> io::Result<bool> {
     let mut removed = false;
+    let mut settings = load_settings(claude)?;
 
-    if let Some(mut settings) = read_settings(claude) {
-        let mut changed = false;
-        if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
-            let mut emptied = Vec::new();
-            for (event, list) in hooks.iter_mut() {
-                let Some(list) = list.as_array_mut() else {
-                    continue;
-                };
-                let before = list.len();
-                list.retain(|e| !is_garlic_entry(e));
-                if list.len() != before {
-                    changed = true;
-                    if list.is_empty() {
-                        emptied.push(event.clone());
-                    }
+    let mut changed = false;
+    if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
+        let mut emptied = Vec::new();
+        for (event, list) in hooks.iter_mut() {
+            let Some(list) = list.as_array_mut() else {
+                continue;
+            };
+            let before = list.len();
+            list.retain(|e| !is_garlic_entry(e));
+            if list.len() != before {
+                changed = true;
+                if list.is_empty() {
+                    emptied.push(event.clone());
                 }
             }
-            // Drop only the event keys this emptied, so nothing is left behind
-            // and nothing that was already there is tidied away.
-            for event in emptied {
-                hooks.remove(&event);
-            }
         }
-        if changed {
-            if let Some(settings) = settings.as_object_mut() {
-                if settings.get("hooks") == Some(&json!({})) {
-                    settings.remove("hooks");
-                }
-            }
-            write_settings(claude, &settings)?;
-            removed = true;
+        // Drop only the event keys this emptied, so nothing is left behind
+        // and nothing that was already there is tidied away.
+        for event in emptied {
+            hooks.remove(&event);
         }
+    }
+    if changed {
+        if settings.get("hooks") == Some(&json!({})) {
+            settings.remove("hooks");
+        }
+        write_settings(claude, &Value::Object(settings))?;
+        removed = true;
     }
 
     let command = claude.commands_dir().join("garlic.md");
@@ -398,6 +397,39 @@ mod tests {
             let err = install_hooks(&claude, false).unwrap_err().to_string();
             assert!(err.contains("settings.json"), "{err}");
             assert_eq!(fs::read_to_string(claude.settings()).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn hooks_in_a_settings_file_that_cannot_be_read_are_not_called_removed() {
+        let (_tmp, claude) = claude_paths();
+        install_hooks(&claude, false).unwrap();
+        let command = claude.commands_dir().join("garlic.md");
+        let good = fs::read_to_string(claude.settings()).unwrap();
+        // One comma too many, as a hand edit leaves it; or not an object.
+        let trailing = good.trim_end().trim_end_matches('}').to_string() + ",}";
+        for text in [trailing.as_str(), r#"["garlic hook prompt"]"#] {
+            fs::write(claude.settings(), text).unwrap();
+            let err = remove_hooks(&claude).unwrap_err().to_string();
+            assert!(err.contains("settings.json"), "{err}");
+            assert!(err.contains("fix it, then run this again"), "{err}");
+            assert_eq!(fs::read_to_string(claude.settings()).unwrap(), text);
+            assert!(
+                command.exists(),
+                "nothing is removed until all of it can be"
+            );
+        }
+        // Once it reads again, both go.
+        fs::write(claude.settings(), &good).unwrap();
+        assert!(remove_hooks(&claude).unwrap());
+        assert!(!classic_hooks_installed(&claude) && !command.exists());
+        // No file, or an empty one, has no hooks in it.
+        for text in [None, Some(""), Some("\u{feff}")] {
+            match text {
+                None => fs::remove_file(claude.settings()).unwrap(),
+                Some(text) => fs::write(claude.settings(), text).unwrap(),
+            }
+            assert!(!remove_hooks(&claude).unwrap());
         }
     }
 

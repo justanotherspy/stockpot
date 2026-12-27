@@ -122,6 +122,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "assert-json-diff"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -999,6 +1005,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "sous",
  "tempfile",
  "toml",
  "unicode-width",
@@ -1800,6 +1807,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pantry"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shuck-core",
+ "tempfile",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1944,6 +1965,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "pty-process"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f0cff49b5194f464ce14bfaef7d6dba180889934e9bfa37ca5f2528ea515c0b"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]
@@ -2406,6 +2436,7 @@ dependencies = [
  "axum",
  "clap",
  "color-eyre",
+ "garlic-ward",
  "jiff",
  "serde",
  "serde_json",
@@ -2571,6 +2602,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "skim"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "jiff",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shuck-core",
+ "shuck-gh",
+ "tempfile",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2590,6 +2637,19 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sous"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "color-eyre",
+ "jiff",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "unicode-width",
 ]
 
 [[package]]
@@ -2615,6 +2675,8 @@ dependencies = [
  "garlic-ward",
  "garnish",
  "jiff",
+ "pantry",
+ "pty-process",
  "ratatui",
  "serde",
  "serde_json",
@@ -2624,8 +2686,11 @@ dependencies = [
  "shuck-gh",
  "shuck-monitor",
  "signal-hook",
+ "skim",
+ "sous",
  "tempfile",
  "unicode-width",
+ "vt100",
 ]
 
 [[package]]
@@ -3103,6 +3168,27 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vt100"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb05cdd19ae8707bf6a0a269972c07e6358103a7079faec749dec318a5b3dc23"
+dependencies = [
+ "itoa",
+ "unicode-width",
+ "vte",
+]
+
+[[package]]
+name = "vte"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
+dependencies = [
+ "arrayvec",
+ "memchr",
+]
 
 [[package]]
 name = "wait-timeout"

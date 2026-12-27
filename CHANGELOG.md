@@ -5,10 +5,30 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
 
 ## Unreleased
 
-- `stockpot` in a terminal opens a screen with a tab for each tool: what it is
-  for, how things stand, and every command with its options. A welcome explains
-  it all on the first visit. There are eight themes (`t`), and a small
-  animated scene for each tool; `a` turns the animations off. In a pipe it still prints `stockpot status`.
+- **Everything that changes something shows its plan first and needs `--apply`**:
+  `restock`, `restock --clean`, `freeze`, `thaw`, `setup` and `link`, as `stove` did
+  already. **Add `--apply` where a script or a cron line calls one of them.**
+  `--plan` names the default. `freeze` and `thaw` no longer take `--yes`.
+- `stockpot` in a terminal opens one screen with nine tabs: Home, Software,
+  Hardware, Backups, Station, Claude, Repos, Time and Drops. Each shows its plan,
+  asks, and runs the command in a terminal inside the screen. In a pipe it still
+  prints `stockpot status`.
+- Closing the terminal ends the screen. It used to keep running and keep a
+  processor busy.
+- `stockpot skim` shows your repositories: CI, Renovate updates and which can merge,
+  pull requests, security alerts and settings. It plans merges, reviews and fixes.
+- `stockpot pantry` shows and changes what Claude Code is set up with: plugins,
+  skills, hooks and MCP servers, by scope.
+- `stockpot sous` is a companion, one of a kind on each machine, that you can dress.
+- `stockpot setup` is a checklist with a plan, and prefers the plugin over hooks.
+- The Claude Code plugin lives in this repository now.
+- `garnish` can leave room at the end of its rows (`reserve_right`), so Claude Code's
+  buddy no longer covers them, and fits the real footer when the plugin is on.
+- `garnish` refuses to fetch on its timer when a repository's own git settings could
+  make the fetch run a program or change where it goes.
+- `freeze` and `thaw` can keep the passphrase in the system keyring
+  (`--keep-passphrase`) and print their plan as JSON.
+- `restock` no longer has a `shuck` module: shuck is part of stockpot.
 - `stockpot freeze` backs up what you choose into an encrypted folder and checks it,
   and `stockpot thaw` restores all or part of it. restic does the work. stockpot
   fetches it, and `restock` keeps it current.

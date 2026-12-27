@@ -195,7 +195,7 @@ impl App {
         }
     }
 
-    /// The module picker (SPEC § 14): the 25 ids, the config's text modules,
+    /// The module picker (SPEC § 14): the 26 ids, the config's text modules,
     /// and a new text module.
     fn module_picker(&self) -> Choose {
         let mut items: Vec<Choice> =

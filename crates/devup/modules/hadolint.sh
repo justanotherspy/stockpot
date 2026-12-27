@@ -8,6 +8,7 @@ hadolint_version() { hadolint --version 2>/dev/null | awk '{print $NF}'; }
 
 section_hadolint() {
     command -v hadolint >/dev/null || return 90
+    intel_only hadolint || return 1
     local current tag tmp rc=0
     current="$(hadolint_version)"
     tag="$(github_latest_tag hadolint/hadolint)" || return 1

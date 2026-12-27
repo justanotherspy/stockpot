@@ -2285,6 +2285,34 @@ mod tests {
     }
 
     #[test]
+    fn setup_does_not_call_hooks_removed_from_settings_it_cannot_read() {
+        let (tmp, paths) = env();
+        let claude = claude_env(&tmp);
+        let (claude, _) = run_setup(&paths, claude, SetupMode::Hooks, true, vec![]);
+        // A hand edit left a comma too many. The hooks are still in there.
+        let good = std::fs::read_to_string(claude.settings()).unwrap();
+        let broken = good.trim_end().trim_end_matches('}').to_string() + ",}";
+        std::fs::write(claude.settings(), &broken).unwrap();
+        for mode in [SetupMode::RemoveHooks, SetupMode::Plugin] {
+            let mut out = Vec::new();
+            let options = SetupOptions {
+                mode,
+                debug: false,
+                yes: true,
+                defaults: false,
+            };
+            let mut confirm = ScriptedConfirm::new(vec![]);
+            let code = cmd_setup(&paths, &claude, options, &mut confirm, &mut out);
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!(code, 1, "{mode:?}: {out}");
+            assert!(out.contains("settings.json: not valid JSON"), "{out}");
+            assert!(!out.contains("no garlic hooks"), "{out}");
+            assert!(!out.contains("removed"), "{out}");
+            assert_eq!(std::fs::read_to_string(claude.settings()).unwrap(), broken);
+        }
+    }
+
+    #[test]
     fn status_counts_a_turn_that_is_still_running() {
         use crate::intervals::{Kind, OpenCursor};
         let (_tmp, paths) = env();

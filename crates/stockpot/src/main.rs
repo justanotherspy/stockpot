@@ -77,9 +77,10 @@ enum Shared {
         #[arg(long, value_name = "SIZE")]
         frame: Option<String>,
     },
-    /// Every command on one screen (the default in a terminal)
+    /// The whole of stockpot on one screen, a tab each (the default in a terminal)
     Ui {
-        /// The tab to open: laptop, github, time, status-line, drops or setup
+        /// The tab to open: home, software, hardware, backups, station, claude, repos, time
+        /// or drops, or a command that lives on one (restock, stove, freeze, shuck, garlic)
         tool: Option<String>,
         /// Only what is already known on this machine: no network
         #[arg(long)]
@@ -104,29 +105,56 @@ enum Shared {
     },
     /// Serve the read-only tools to Claude over MCP (stdio)
     Mcp,
-    /// Link garlic, garnish, shuck, restock and devup to this binary
+    /// Plan linking garlic, garnish, shuck, restock and devup to this binary (--apply does it)
+    #[command(
+        after_help = "Without --apply this prints the plan and changes nothing.\nAdd --apply to carry the plan out."
+    )]
     Link {
         /// Where the links go (default: the directory this binary is in)
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
-        /// Remove the links this command made
+        /// Plan removing the links this command made
         #[arg(long)]
         remove: bool,
         /// Replace a file that is not a link to this binary (kept as NAME.bak)
         #[arg(long)]
         force: bool,
+        /// Carry the plan out. Without this nothing is changed
+        #[arg(long)]
+        apply: bool,
+        /// Only print the plan. This is the default, and it wins over --apply
+        #[arg(long)]
+        plan: bool,
     },
-    /// Wire the status line and hooks into Claude Code's settings.json
+    /// Check how Claude Code is set up for stockpot, and plan what is missing (--apply does it)
+    #[command(
+        after_help = "Without --apply this prints the checklist and the plan and changes nothing.\nAdd --apply to carry the plan out."
+    )]
     Setup {
         /// Settings file (default: ~/.claude/settings.json)
         #[arg(long, value_name = "FILE")]
         settings: Option<PathBuf>,
-        /// Take the wiring out again
+        /// Plan taking the wiring out again
         #[arg(long)]
         remove: bool,
-        /// Print the result without writing it
+        /// Carry the plan out. Without this nothing is changed
         #[arg(long)]
+        apply: bool,
+        /// Only print the plan. This is the default, and it wins over --apply
+        #[arg(long)]
+        plan: bool,
+        /// The old name of the default
+        #[arg(long, hide = true)]
         dry_run: bool,
+        /// Wire the classic hooks into the settings file, not the plugin
+        #[arg(long, conflicts_with_all = ["plugin", "remove"])]
+        hooks: bool,
+        /// Install the plugin, also where the classic hooks are in place
+        #[arg(long, conflicts_with = "remove")]
+        plugin: bool,
+        /// Register the MCP server (`stockpot mcp`) too, where no plugin brings it
+        #[arg(long, conflicts_with = "remove")]
+        mcp: bool,
     },
     /// Back up what you choose into an encrypted folder, and check it
     Freeze(freezer::Freeze),
@@ -136,6 +164,12 @@ enum Shared {
     Stove(freezer::Stove),
     /// Check the wiring, tokens and tools, and say what to fix
     Doctor,
+    /// What Claude Code is set up with in every scope, and a plan to change it
+    Pantry(pantry::Cli),
+    /// Your repositories: updates, pull requests, security, a review in the terminal
+    Skim(skim::Cli),
+    /// A small companion of your own, one to a machine
+    Sous(sous::Cli),
 }
 
 fn main() -> ExitCode {
@@ -215,33 +249,27 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// A run or a plan of everything ends with what restock leaves alone:
-/// firmware and the backup. It only says so, and never does either.
+/// A run or a plan of everything says what restock leaves alone: firmware
+/// and the backup. It only says so, and never does either. restock prints the
+/// two lines under its own table, so that a plan still ends with how to run it.
 fn restock(args: Vec<OsString>) -> ExitCode {
-    let whole = whole_restock(&args);
-    let done = devup::run(args);
-    // 0 is fine and 1 is a module that failed. Anything else did not finish.
-    if whole && devup::supported() && matches!(done, 0 | 1) {
+    let laptop = || {
         let laptop = freezer::laptop();
-        let mut out = std::io::stdout();
-        let mut row = |name: &str, text: &str, hint: &str| {
-            let _ = writeln!(out, "  {name:<9} {text}{hint}");
-        };
+        let row = |name: &str, text: &str, hint: &str| format!("  {name:<9} {text}{hint}\n");
         let hint = |show: bool, text| if show { text } else { "" };
-        row(
-            "firmware",
-            &laptop.firmware_line(),
-            hint(!laptop.firmware.is_empty(), " (stockpot stove)"),
-        );
-        let hint = hint(!laptop.backup.recent, " (stockpot freeze)");
-        row("backup", &laptop.backup.brief, hint);
-    }
-    code(done)
+        let firmware = hint(!laptop.firmware.is_empty(), " (stockpot stove)");
+        let backup = hint(!laptop.backup.recent, " (stockpot freeze)");
+        row("firmware", &laptop.firmware_line(), firmware)
+            + &row("backup", &laptop.backup.brief, backup)
+    };
+    let also: Option<&dyn Fn() -> String> = if whole_restock(&args) { Some(&laptop) } else { None };
+    code(devup::run_with(args, also))
 }
 
-/// Whether a restock command line is about every module, for a person.
+/// Whether a restock command line is about every module, for a person: a
+/// plan or a run of all of them, and nothing else.
 fn whole_restock(args: &[OsString]) -> bool {
-    args.iter().skip(1).all(|arg| arg == "--plan" || arg == "--no-self-update")
+    args.iter().skip(1).all(|arg| arg == "--plan" || arg == "--apply" || arg == "--no-self-update")
 }
 
 fn shared(cli: Cli) -> ExitCode {
@@ -272,22 +300,37 @@ fn shared(cli: Cli) -> ExitCode {
             Ok(())
         }
         Shared::Mcp => mcp::run(),
-        Shared::Link { dir, remove, force } => link::run(dir, remove, force),
-        Shared::Setup { settings, remove, dry_run } => setup::run(settings, remove, dry_run),
+        Shared::Link { dir, remove, force, apply, plan } => {
+            link::run(dir, remove, force, applies(apply, plan, false))
+        }
+        Shared::Setup { settings, remove, apply, plan, dry_run, hooks, plugin, mcp } => {
+            let apply = applies(apply, plan, dry_run);
+            setup::run(&setup::Options { settings, remove, apply, hooks, plugin, mcp })
+        }
         Shared::Freeze(args) => freezer::freeze(&args),
         Shared::Thaw(args) => freezer::thaw(&args),
         Shared::Stove(args) => freezer::stove(&args),
         Shared::Doctor => return doctor::run(),
+        Shared::Pantry(cli) => pantry::run(&cli, &mut std::io::stdout().lock()),
+        Shared::Skim(cli) => skim::run(&cli, &mut std::io::stdout().lock()),
+        Shared::Sous(cli) => sous::run(&cli, &mut std::io::stdout().lock()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
         // A reader that stopped reading (`stockpot | head`) is not a failure.
         Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("stockpot: {e:#}");
+            // An error may quote a server or a file.
+            eprintln!("stockpot: {}", shuck_core::plain::plain(&format!("{e:#}")));
             ExitCode::from(2)
         }
     }
+}
+
+/// Whether `setup` or `link` changes anything: only with `--apply`, and
+/// never when the plan was asked for by either of its names.
+const fn applies(apply: bool, plan: bool, dry_run: bool) -> bool {
+    apply && !plan && !dry_run
 }
 
 fn broken_pipe(e: &color_eyre::Report) -> bool {
@@ -347,10 +390,25 @@ mod tests {
 
     #[test]
     fn only_a_restock_of_everything_mentions_firmware() {
-        for line in ["restock", "devup --plan", "restock --no-self-update"] {
+        for line in [
+            "restock",
+            "devup --plan",
+            "restock --apply",
+            "restock --apply --no-self-update",
+            "restock --no-self-update",
+        ] {
             assert!(whole_restock(&words(line)), "{line}");
         }
-        for line in ["restock go", "restock --plan --json", "restock --list", "restock -h"] {
+        for line in [
+            "restock go",
+            "restock --apply go",
+            "restock --json",
+            "restock --plan --json",
+            "restock --clean",
+            "restock --clean --apply",
+            "restock --list",
+            "restock -h",
+        ] {
             assert!(!whole_restock(&words(line)), "{line}");
         }
     }
@@ -368,5 +426,71 @@ mod tests {
                 words("/opt/stockpot --config /c.toml refresh --module branch")
             )
         );
+    }
+
+    fn shared(line: &str) -> Result<Shared, clap::Error> {
+        Cli::try_parse_from(words(line)).map(|cli| cli.command.expect("a command"))
+    }
+
+    #[test]
+    fn setup_and_link_change_nothing_unless_told_to_apply() {
+        assert!(!applies(false, false, false), "the plan is the default");
+        assert!(applies(true, false, false));
+        assert!(!applies(true, true, false), "--plan wins over --apply");
+        assert!(!applies(true, false, true), "--dry-run is the plan's old name");
+
+        match shared("stockpot setup").expect("parses") {
+            Shared::Setup { apply, plan, dry_run, remove, hooks, plugin, mcp, settings } => {
+                assert!(!(apply || plan || dry_run || remove || hooks || plugin || mcp));
+                assert!(settings.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        match shared("stockpot setup --apply --plan --settings /x/s.json").expect("parses") {
+            Shared::Setup { apply, plan, dry_run, settings, .. } => {
+                assert!(!applies(apply, plan, dry_run));
+                assert_eq!(settings, Some(PathBuf::from("/x/s.json")));
+            }
+            other => panic!("{other:?}"),
+        }
+        match shared("stockpot setup --dry-run --apply").expect("the old flag still parses") {
+            Shared::Setup { apply, plan, dry_run, .. } => assert!(!applies(apply, plan, dry_run)),
+            other => panic!("{other:?}"),
+        }
+        match shared("stockpot link --remove --apply --dir /x").expect("parses") {
+            Shared::Link { remove, apply, plan, force, dir } => {
+                assert!(remove && !force && applies(apply, plan, false));
+                assert_eq!(dir, Some(PathBuf::from("/x")));
+            }
+            other => panic!("{other:?}"),
+        }
+        match shared("stockpot link --apply --plan").expect("parses") {
+            Shared::Link { apply, plan, .. } => assert!(!applies(apply, plan, false)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_ways_to_set_up_do_not_mix() {
+        for line in [
+            "stockpot setup --hooks --plugin",
+            "stockpot setup --remove --hooks",
+            "stockpot setup --remove --plugin",
+            "stockpot setup --remove --mcp",
+        ] {
+            assert!(shared(line).is_err(), "{line}");
+        }
+        for line in ["stockpot setup --hooks --mcp", "stockpot setup --plugin --apply"] {
+            assert!(shared(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_old_name_of_the_plan_is_not_in_the_help() {
+        let mut command = Cli::command();
+        let setup = command.find_subcommand_mut("setup").expect("setup");
+        let help = setup.render_long_help().to_string();
+        assert!(help.contains("--plan") && help.contains("--apply"), "{help}");
+        assert!(!help.contains("--dry-run"), "{help}");
     }
 }

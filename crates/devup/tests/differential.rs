@@ -1,6 +1,10 @@
 //! Runs the original bash devup and the port over the same fake checkout and
 //! compares what they print, how they exit and what they leave behind.
 //!
+//! The one difference by design: the original runs when it is called, the
+//! port shows a plan unless it is given `--apply`. So the port gets `--apply`
+//! wherever the original would run.
+//!
 //! The original is `tests/fixtures/devup-original.sh`, a verbatim copy. It
 //! runs on Linux only (bash 4 and GNU stat; macOS ships bash 3.2), and needs jq:
 //! without it these tests pass without checking anything.
@@ -92,8 +96,10 @@ fn world() -> Option<World> {
 }
 
 /// Runs both with `args`, feeding `input`, and returns the original's result
-/// and the port's.
+/// and the port's. The port is told to run, unless a plan is asked for.
 fn both(world: &World, args: &[&str], input: &str) -> (Ran, Ran) {
+    let apply = if args.contains(&"--plan") { None } else { Some("--apply") };
+    let ported: Vec<&str> = args.iter().copied().chain(apply).collect();
     let run = |mut command: std::process::Command, home: &str| {
         let mut child = command
             .env("DEVUP_SELF_UPDATED", "1")
@@ -107,7 +113,7 @@ fn both(world: &World, args: &[&str], input: &str) -> (Ran, Ran) {
         world.read(home, &child.wait_with_output().unwrap())
     };
     let bash = run(world.command(&world.repo().join("devup"), "bash", args), "bash");
-    let rust = run(world.port("rust", args), "rust");
+    let rust = run(world.port("rust", &ported), "rust");
     (bash, rust)
 }
 
@@ -178,17 +184,20 @@ fn usage() {
     for flag in ["--help", "-h"] {
         let (bash, rust) = both(&world, &[flag], "");
         assert_eq!((rust.code, bash.code), (Some(0), Some(0)));
-        // The port says more, but still has every usage line.
+        // The port plans first, so its usage reads differently, but every
+        // flag the original takes is still there. `--doctor` checks the laptop
+        // devup was written for and is not part of the port.
         let usage = bash.stdout.split("Usage:\n").nth(1).unwrap().split("\n\n").next().unwrap();
         assert_eq!(usage.lines().count(), 7);
-        // `--doctor` (two lines) checks the laptop devup was written for and
-        // is not part of the port.
-        let ported = usage
-            .lines()
-            .filter(|line| !line.contains("--doctor") && !line.contains("broken commands"));
-        for line in ported {
-            assert!(rust.stdout.contains(line), "{line}");
+        let flags: Vec<&str> = usage
+            .split_whitespace()
+            .filter(|word| word.starts_with("--") && *word != "--doctor")
+            .collect();
+        assert_eq!(flags, ["--list", "--plan", "--no-self-update"]);
+        for flag in flags {
+            assert!(rust.stdout.contains(&format!(" {flag} ")), "{flag}");
         }
+        assert!(rust.stdout.contains("\nUsage:\n  devup "), "{}", rust.stdout);
     }
 }
 
@@ -220,5 +229,5 @@ fn the_real_list() {
     let (bash, _) = both(&world, &["--list"], "");
     let embedded = world.command(Path::new(common::PORT), "rust", &["--list"]).output().unwrap();
     assert_eq!(world.read("rust", &embedded), bash);
-    assert_eq!(bash.stdout.lines().count(), 31);
+    assert_eq!(bash.stdout.lines().count(), 30);
 }

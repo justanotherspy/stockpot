@@ -1,0 +1,18 @@
+# fixture: subscription-full
+# columns: 80
+# now: 1738425600
+# icons: unicode
+# `reserve_right` keeps cells free on the right of every row for what stands
+# beside the prompt (SPEC § 2.1): `/buddy`, or a plugin's drawing. At 80
+# columns the row is 76 cells and 14 are kept free, so every right group
+# ends at cell 62 and the 14 cells after it stay empty for the drawing.
+
+reserve_right = 14
+
+[[line]]
+modules = ["model", "context"]
+right   = ["clock"]
+
+[[line]]
+modules = ["path", "branch"]
+right   = ["cost"]

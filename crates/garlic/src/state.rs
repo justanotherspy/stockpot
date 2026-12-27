@@ -7,6 +7,7 @@ use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use crate::config::read_config;
+use crate::day;
 use crate::engine::roll_over;
 use crate::files::{create_private_dir, set_aside, write_atomic};
 use crate::intervals::{Interval, OpenCursor};
@@ -15,7 +16,7 @@ use crate::paths::Paths;
 pub const HISTORY_MAX: usize = 30;
 
 /// How dates are written.
-const DATE: &str = "%Y-%m-%d";
+pub(crate) const DATE: &str = "%Y-%m-%d";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEntry {
@@ -102,21 +103,19 @@ fn unix(at: DateTime<Local>) -> f64 {
     at.timestamp_micros() as f64 / 1e6
 }
 
-/// Move `state` on to today when its day is over.
-///
-/// A date one day ahead of today is kept: a flight west or a later
-/// `reset_hour` moves today back, and that must not throw the day away.
+/// Move `state` on to today when its day is over ([`day::stands`] says when
+/// it is not: a date one day ahead of today is kept).
 fn start_day(paths: &Paths, state: &mut State, reset_hour: i64, now: DateTime<Local>) {
-    let today = tracking_day(reset_hour, now.naive_local());
-    let stored = NaiveDate::parse_from_str(&state.date, DATE).ok();
-    if stored.is_some_and(|day| day == today || Some(day) == today.succ_opt()) {
+    let day = tracking_day(reset_hour, now.naive_local());
+    let today = day.format(DATE).to_string();
+    if day::stands(&state.date, &today) {
         return;
     }
     roll_over(
         state,
         &read_config(paths),
-        &today.format(DATE).to_string(),
-        day_start(today, reset_hour, now),
+        &today,
+        day_start(day, reset_hour, now),
         unix(now),
     );
 }

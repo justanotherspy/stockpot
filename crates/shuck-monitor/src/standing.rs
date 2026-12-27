@@ -92,7 +92,7 @@ pub(crate) fn file_for(paths: &Paths, tree: &str) -> PathBuf {
 
 /// The resolved root of the checkout a path sits in.
 pub(crate) fn tree_of(dir: &Path) -> Option<String> {
-    work_tree_root(dir).map(|root| resolve_tree(&root.to_string_lossy()))
+    work_tree_root(dir).ok().flatten().map(|root| resolve_tree(&root.to_string_lossy()))
 }
 
 /// The last standing the monitor wrote for the checkout `dir` is in.

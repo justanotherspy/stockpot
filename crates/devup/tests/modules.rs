@@ -142,6 +142,49 @@ fn flatpak_offers_nothing_where_nobody_can_answer() {
     assert_eq!(text, "+ flatpak update\nran update\n");
 }
 
+/// The builds these modules fetch are made for Intel and AMD processors. On
+/// another one each stops before it asks the network or sudo for anything, so
+/// the tool that works is left as it is.
+#[test]
+fn a_build_for_another_cpu_is_not_fetched() {
+    let noting = "#!/bin/sh\necho \"${0##*/} $*\" >> \"$HOME/installs\"\nexit 1\n";
+    for (module, tool) in [
+        ("awscli.sh", "aws"),
+        ("go.sh", "go"),
+        ("hadolint.sh", "hadolint"),
+        ("helm.sh", "helm"),
+        ("kubectl.sh", "kubectl"),
+        ("kustomize.sh", "kustomize"),
+        ("lazygit.sh", "lazygit"),
+        ("nvim.sh", "nvim"),
+        ("shellcheck.sh", "shellcheck"),
+        ("starship.sh", "starship"),
+    ] {
+        let home = home("");
+        let bin = home.path().join("bin");
+        write_script(&bin.join("uname"), "#!/bin/sh\necho aarch64\n");
+        write_script(&bin.join(tool), "#!/bin/sh\necho 1.0.0\n");
+        for asks in ["curl", "gh", "sudo"] {
+            write_script(&bin.join(asks), noting);
+        }
+        let (code, text, asked) = run(home.path(), module);
+        assert_eq!(code, Some(1), "{module}: {text}");
+        assert!(text.contains("this machine is aarch64"), "{module}: {text}");
+        assert_eq!(asked, "", "{module} went on: {text}");
+    }
+    // On the processor the builds are for, the same module goes on to ask.
+    let home = home("");
+    let bin = home.path().join("bin");
+    write_script(&bin.join("uname"), "#!/bin/sh\necho x86_64\n");
+    write_script(&bin.join("hadolint"), "#!/bin/sh\necho 1.0.0\n");
+    for asks in ["curl", "gh", "sudo"] {
+        write_script(&bin.join(asks), noting);
+    }
+    let (code, text, asked) = run(home.path(), "hadolint.sh");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(asked.starts_with("curl "), "{asked}");
+}
+
 #[test]
 fn features_and_other_program_names_survive() {
     let (home, origin, clone) = with_checkout();

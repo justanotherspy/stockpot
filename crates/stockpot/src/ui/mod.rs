@@ -1,21 +1,32 @@
-//! `stockpot ui`: every tool on one screen, a tab for each.
+//! `stockpot ui`: all of stockpot on one screen, a tab for each part of the
+//! machine it looks after.
 //!
-//! `tools` says what the tabs are, `catalog` which commands there are, `app`
-//! what the keys do, `screen` how it looks, `job` runs a command and `facts`
-//! looks things up; `art` is for joy. This file joins them to the terminal.
+//! `tabs` says which tabs there are and holds their pages. `view` is what a
+//! page is, `kit` what pages are made of, `sheet` what lies over them.
+//! `shell` is the screen itself: the tab bar, the keys, the command list and
+//! the terminal a command runs in (`term`). `catalog` knows every command
+//! stockpot has, and `command` is the page that fills one in. `kept`
+//! remembers the theme between visits, and `art` is for joy. This file joins
+//! them to the terminal.
 
-mod app;
 mod art;
 mod catalog;
-mod facts;
-mod job;
-mod screen;
-mod tools;
+mod command;
+#[allow(dead_code, reason = "the tabs still being built use the rest")]
+mod kept;
+#[allow(dead_code, reason = "the tabs still being built use the rest")]
+mod kit;
+mod sheet;
+mod shell;
+mod tabs;
+mod term;
+#[allow(dead_code, reason = "the tabs still being built use the rest")]
+mod view;
 
 use std::{
     io::{IsTerminal as _, Write as _},
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc, Once,
         atomic::{AtomicBool, Ordering},
@@ -37,145 +48,170 @@ use ratatui::{
     },
 };
 
-use self::{
-    app::{App, Popup, Tone},
-    catalog::ENTRIES,
-    facts::{Ask, Fact},
-    job::Job,
-};
+use self::shell::{Shell, World};
 use crate::{board, summary::directory, theme};
+
+/// How long the screen has to leave by itself once it was told to end.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Runs the screen until somebody quits.
 pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()> {
     let dir = directory(dir)?;
-    let mut app = App::new(std::env::current_exe()?, dir.clone());
-    let (name, motion) = facts::look();
-    theme::pick(&name);
-    app.motion = motion;
-    if let Some(tool) = tool {
-        let Some(tab) = tools::TOOLS.iter().position(|t| named(t, tool)) else {
-            let names: Vec<_> = tools::TOOLS.iter().map(|t| t.name.to_lowercase()).collect();
-            bail!("no tab called {tool} (one of: {})", names.join(", "));
-        };
-        app.tab(tab);
-    }
+    let tabs = tabs::all();
+    let start = match tool {
+        None => 0,
+        Some(tool) => match tabs::named(&tabs, tool) {
+            Some(at) => at,
+            None => {
+                let ids: Vec<_> = tabs.iter().map(|tab| tab.id).collect();
+                bail!("no tab called {tool} (one of: {})", ids.join(", "));
+            }
+        },
+    };
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!("the screen needs a terminal (stockpot status prints the same as text)");
     }
-    if facts::is_new() {
-        app.popup = Some(Popup::Welcome { page: 0 });
+
+    let (name, motion) = kept::look();
+    theme::pick(&name);
+    let world = World::new(dir.clone(), std::env::current_exe()?, offline, motion);
+    let mut shell = Shell::new(world, tabs);
+    if start > 0 {
+        shell.go(start);
+    }
+    if kept::is_new() {
+        shell.welcome();
     }
 
     let (look, saw) = board::look(dir, offline);
-    let (ask, told) = facts::answer();
-    ask.send(Ask::All)?;
-    // Ctrl-C belongs to the command that has the terminal. As a handler and
-    // not as "ignore", which the command would inherit.
-    #[cfg(unix)]
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::new(AtomicBool::new(false)))?;
-    // Being told to end is a way to quit: the terminal is put back and the
-    // commands behind the screen end with it.
+    // Being told to end is a way to quit: the terminal is put back, and the
+    // command behind the screen ends with it. Ctrl-C typed here never becomes
+    // a signal (the terminal is raw), so an interrupt is from outside too.
     let told_to_end = Arc::new(AtomicBool::new(false));
     #[cfg(unix)]
-    for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP] {
+    for signal in
+        [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM, signal_hook::consts::SIGHUP]
+    {
         signal_hook::flag::register(signal, Arc::clone(&told_to_end))?;
     }
 
+    let left = Arc::new(AtomicBool::new(false));
+    see_out(Arc::clone(&told_to_end), Arc::clone(&left))?;
+
     let mut terminal = enter()?;
-    let done = (|| -> Result<()> {
-        let mut stale = true;
-        let mut drawn = Instant::now();
-        while !app.quit && !told_to_end.load(Ordering::Relaxed) {
-            while let Ok(snapshot) = saw.try_recv() {
-                app.looking = false;
-                app.saw(snapshot);
-                stale = true;
-            }
-            while let Ok(fact) = told.try_recv() {
-                match fact {
-                    // From before something changed.
-                    Fact::Space(number, _) if number != app.measure => {}
-                    Fact::Space(_, space) => {
-                        app.space = Some(space);
-                        app.sizing = false;
-                        app.entered = Instant::now();
-                    }
-                    Fact::Plan(plan) => app.plan = Some(plan),
-                    Fact::Steps(steps) => app.steps = Some(steps),
-                    Fact::Line(config) => {
-                        app.line = Some(config);
-                        // Drawn with the old one, or with none.
-                        app.gallery = None;
-                    }
-                }
-                stale = true;
-            }
-            let news = app.tick();
-            let pace = app.pace();
-            if stale || news || drawn.elapsed() >= pace {
-                drawn = Instant::now();
-                // The terminal shows it whole, never half drawn.
-                queue!(std::io::stdout(), BeginSynchronizedUpdate)?;
-                terminal.draw(|f| screen::draw(f, &mut app))?;
-                execute!(std::io::stdout(), EndSynchronizedUpdate)?;
-                stale = false;
-            }
-            // More output is likely on its way: look again soon.
-            let wait = if news { Duration::from_millis(8) } else { pace };
-            let wait = wait.saturating_sub(drawn.elapsed());
-            if event::poll(wait)? {
-                // All that waits, so that a held key never lags behind.
-                loop {
-                    stale |= app.event(&event::read()?);
-                    if app.quit || app.launch.is_some() || !event::poll(Duration::ZERO)? {
-                        break;
-                    }
-                }
-            }
-            if let Some(at) = app.launch.take() {
-                hand_over(&mut terminal, &mut app, at)?;
-                app.changed = true;
-                stale = true;
-            }
-            if let Some(text) = app.copy.take() {
-                let mut out = std::io::stdout();
-                write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
-                out.flush()?;
-            }
-            if std::mem::take(&mut app.changed) {
-                app.look = true;
-                app.looking = true;
-                ask.send(Ask::All)?;
-                app.space = None;
-                app.sizing = false;
-                app.measure += 1;
-            }
-            if std::mem::take(&mut app.look_changed) {
-                facts::keep_look(theme::now().name, app.motion);
-            }
-            if std::mem::take(&mut app.welcome_seen) {
-                facts::welcomed();
-            }
-            if std::mem::take(&mut app.look) {
-                look.send(())?;
-            }
-            if app.wants_space() {
-                app.sizing = true;
-                ask.send(Ask::Space(app.measure))?;
-            }
-        }
-        Ok(())
-    })();
+    let done = watch(&mut terminal, &mut shell, &look, &saw, &told_to_end);
+    left.store(true, Ordering::Relaxed);
+    // The command that still runs ends here, before the terminal is handed back.
+    drop(shell);
     leave()?;
     done
 }
 
-/// Whether a tab goes by this name, its own or a command's.
-fn named(tool: &tools::Tool, name: &str) -> bool {
-    let name = name.to_lowercase();
-    tool.name.to_lowercase().replace(' ', "-") == name
-        || tool.name.to_lowercase() == name
-        || tool.commands.split_whitespace().any(|command| command == name)
+/// Ends the program when it was told to end and the screen does not get there
+/// by itself. A terminal that is gone reads as empty for ever, and the reader
+/// of keys never comes back from it: without this, a closed window leaves a
+/// process behind that keeps one processor busy. The command behind the
+/// screen loses its terminal with the process, which ends it too.
+fn see_out(told_to_end: Arc<AtomicBool>, left: Arc<AtomicBool>) -> Result<()> {
+    std::thread::Builder::new().name("see-out".into()).spawn(move || {
+        while !told_to_end.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::thread::sleep(GRACE);
+        if !left.load(Ordering::Relaxed) {
+            // As a shell reports a program that a hangup ended.
+            std::process::exit(129);
+        }
+    })?;
+    Ok(())
+}
+
+/// Draws, waits for a key, does what the screen asks for, until it is time
+/// to leave.
+fn watch(
+    terminal: &mut DefaultTerminal,
+    shell: &mut Shell,
+    look: &std::sync::mpsc::Sender<()>,
+    saw: &std::sync::mpsc::Receiver<crate::snapshot::Snapshot>,
+    told_to_end: &AtomicBool,
+) -> Result<()> {
+    let mut stale = true;
+    let mut drawn = Instant::now();
+    while !shell.out.quit && !told_to_end.load(Ordering::Relaxed) {
+        while let Ok(snapshot) = saw.try_recv() {
+            shell.saw(snapshot);
+            stale = true;
+        }
+        let news = shell.tick();
+        let pace = shell.pace();
+        if stale || news || drawn.elapsed() >= pace {
+            drawn = Instant::now();
+            // The terminal shows it whole, never half drawn.
+            queue!(std::io::stdout(), BeginSynchronizedUpdate)?;
+            terminal.draw(|f| shell.draw(f))?;
+            execute!(std::io::stdout(), EndSynchronizedUpdate)?;
+            stale = false;
+        }
+        // More output is likely on its way: look again soon.
+        let wait = if news { Duration::from_millis(8) } else { pace };
+        let wait = wait.saturating_sub(drawn.elapsed());
+        if event::poll(wait)? {
+            // All that waits, so that a held key never lags behind.
+            loop {
+                stale |= shell.event(&event::read()?);
+                if shell.out.quit || !event::poll(Duration::ZERO)? {
+                    break;
+                }
+            }
+        }
+        if let Some(text) = shell.out.copy.take() {
+            let mut out = std::io::stdout();
+            write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+            out.flush()?;
+        }
+        if let Some(address) = shell.out.open.take() {
+            open(&address);
+        }
+        if std::mem::take(&mut shell.out.refresh) && look.send(()).is_err() {
+            // Nobody is looking any more: do not claim that somebody is.
+            shell.world.looking = false;
+        }
+        if std::mem::take(&mut shell.out.look_changed) {
+            kept::keep_look(theme::now().name, shell.world.motion);
+        }
+        if std::mem::take(&mut shell.out.welcomed) {
+            kept::welcomed();
+        }
+    }
+    Ok(())
+}
+
+/// Whether this is an address a browser can be handed: a web page, spelled
+/// without anything a command line could trip over.
+fn web_address(address: &str) -> bool {
+    let rest = address.strip_prefix("https://").or_else(|| address.strip_prefix("http://"));
+    rest.is_some_and(|rest| {
+        !rest.is_empty()
+            && !rest.starts_with('-')
+            && address
+                .chars()
+                .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '\\' | '`'))
+    })
+}
+
+/// Opens a web page in the browser. Anything else is left alone, and a
+/// machine without a browser is no reason to stop.
+fn open(address: &str) {
+    if !web_address(address) {
+        return;
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = Command::new(opener)
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn enter() -> Result<DefaultTerminal> {
@@ -209,45 +245,6 @@ fn leave() -> Result<()> {
     Ok(ratatui::try_restore()?)
 }
 
-/// Gives a command the whole terminal, then takes it back.
-fn hand_over(terminal: &mut DefaultTerminal, app: &mut App, at: usize) -> Result<()> {
-    let (Some(entry), Some(form)) = (ENTRIES.get(at), app.forms.get(at)) else { return Ok(()) };
-    let args = form.args(entry);
-    leave()?;
-    let mut out = std::io::stdout();
-    writeln!(out, "\x1b[1m$ stockpot {}\x1b[0m\n", screen::quoted(&args))?;
-    let since = Instant::now();
-    let status = Command::new(&app.exe).args(&args).current_dir(&app.dir).status();
-    let took = since.elapsed();
-    let code = match &status {
-        Ok(status) => status.code(),
-        Err(e) => {
-            writeln!(out, "cannot start {}: {e}", app.exe.display())?;
-            None
-        }
-    };
-    let how = match code {
-        Some(0) => "\x1b[32m✓ done\x1b[0m".to_owned(),
-        Some(code) => format!("\x1b[31m✗ exit code {code}\x1b[0m"),
-        None => "\x1b[31m✗ stopped\x1b[0m".to_owned(),
-    };
-    write!(out, "\n{how}  Press Enter to go back to stockpot. ")?;
-    out.flush()?;
-    std::io::stdin().read_line(&mut String::new())?;
-    *terminal = enter()?;
-
-    let mut job = Job::ended(code, took);
-    job.push(b"This ran in the terminal, so its output is not kept here.");
-    app.jobs.insert(at, job);
-    if code == Some(0) {
-        app.say(format!("{} finished", entry.name), Tone::Good);
-        app.celebrate();
-    } else {
-        app.say(format!("{} did not finish", entry.name), Tone::Bad);
-    }
-    Ok(())
-}
-
 /// For the clipboard sequence, which every terminal takes in base64.
 fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -275,12 +272,26 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_goes_by_its_name_and_its_commands() {
-        let tab = |name: &str| tools::TOOLS.iter().position(|tool| named(tool, name));
-        assert_eq!(tab("laptop"), Some(tools::LAPTOP));
-        assert_eq!(tab("restock"), Some(tools::LAPTOP));
-        assert_eq!(tab("garnish"), Some(tools::LINE));
-        assert_eq!(tab("status-line"), Some(tools::LINE));
-        assert_eq!(tab("nope"), None);
+    fn only_a_web_page_is_handed_to_the_browser() {
+        for address in
+            ["https://github.com/justanotherspy/stockpot/pull/4", "http://localhost:8080/x?a=b#c"]
+        {
+            assert!(web_address(address), "{address}");
+        }
+        for address in [
+            "",
+            "https://",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "--help",
+            "https://-x",
+            "javascript:alert(1)",
+            "https://example.com/a b",
+            "https://example.com/\u{1b}[31m",
+            "https://example.com/'x'",
+            "https://example.com/é",
+        ] {
+            assert!(!web_address(address), "{address}");
+        }
     }
 }

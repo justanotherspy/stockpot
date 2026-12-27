@@ -110,6 +110,61 @@ fn a_listing_follows_every_page_on_the_api_host_only() {
     assert!(seen.iter().all(|s| s.auth.as_deref() == Some("Bearer t")));
 }
 
+/// A server whose every page names another.
+fn endless() -> Mock {
+    serve(|line, _, base| {
+        let path = line.trim_start_matches("GET ");
+        let (path, page) = path.split_once("&page=").unwrap_or((path, "1"));
+        let page: usize = page.parse().unwrap();
+        let body = if path.contains("/tags") {
+            format!(r#"[{{"name":"v{page}","commit":{{"sha":"a"}}}}]"#)
+        } else {
+            r#"{"check_runs":[{"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#.to_owned()
+        };
+        (200, vec![("Link", format!("<{base}{path}&page={}>; rel=\"next\"", page + 1))], body)
+    })
+}
+
+#[test]
+fn tags_that_never_end_are_the_first_twenty_pages() {
+    let m = endless();
+    let tags = Client::with_base("t", &m.base).list_action_tags("o", "r").unwrap();
+    assert_eq!(tags.len(), 20);
+    assert_eq!((tags[0].name.as_str(), tags[19].name.as_str()), ("v1", "v20"));
+    assert_eq!(m.seen.lock().unwrap().len(), 20);
+}
+
+#[test]
+fn checks_that_never_end_are_an_error_and_never_a_shorter_answer() {
+    // A commit's checks are a verdict, and the part not read could hold the
+    // red one. The jobs of a run are listed through the same call.
+    let m = endless();
+    let checks = Client::with_base("t", &m.base).other_checks("o", "r", "abc").unwrap_err();
+    assert!(format!("{checks:#}").contains("goes on past 100 pages"), "{checks:#}");
+    assert_eq!(m.seen.lock().unwrap().len(), 100);
+}
+
+#[test]
+fn a_path_that_walks_never_leaves_the_machine() {
+    // The parsers refuse such names; this holds for a caller with its own.
+    let m = serve(|_, _, _| json("[]"));
+    let c = Client::with_base("t", &m.base);
+    let e = c.list_action_tags("..", "..").unwrap_err();
+    assert!(format!("{e:#}").contains("/repos/../../tags"), "it says what was refused: {e:#}");
+    assert!(c.get_pr("o", "r/../../user", 1).is_err());
+    assert!(c.get_pr("o", "r?x=", 1).is_err());
+    assert!(c.get_pr("", "r", 1).is_err());
+    assert!(c.default_branch_sha("o", ".").is_err());
+    assert!(c.job_log("o/..", "r", 1).is_err());
+    assert!(c.list_action_tags("o", "%2e%2e").is_err());
+    assert!(c.file_content("o", "r", "src/../../../../user", "main").is_err());
+    assert!(c.file_content("o", "r#x", "src/a.rs", "").is_err());
+    assert_eq!(m.seen.lock().unwrap().len(), 0, "{:?}", m.seen.lock().unwrap());
+    // What GitHub names is asked for as before.
+    assert!(c.list_action_tags("my_org", "my.repo-1").unwrap().is_empty());
+    assert_eq!(m.seen.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn errors_keep_their_status_and_githubs_words() {
     let m = serve(|line, _, _| match line {
@@ -264,7 +319,10 @@ fn other_checks_leave_actions_out_and_include_old_statuses() {
         if line.contains("/check-runs") {
             json(
                 r#"{"check_runs":[
-                {"name":"ci","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}},
+                {"id":5,"name":"ci","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/actions/runs/9/job/5","app":{"slug":"github-actions"}},
+                {"id":6,"name":"Test report","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/runs/6","app":{"slug":"github-actions"}},
+                {"id":7,"name":"Summary","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/actions/runs/9/job/5","app":{"slug":"github-actions"}},
+                {"id":8,"name":"Lint report","status":"in_progress","conclusion":null,"app":{"slug":"github-actions"}},
                 {"name":"cov","status":"completed","conclusion":"failure","details_url":"u","app":{"slug":"codecov"}},
                 {"name":"slow","status":"queued","conclusion":null,"app":{"slug":"x"}},
                 {"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#,
@@ -278,8 +336,14 @@ fn other_checks_leave_actions_out_and_include_old_statuses() {
     let got = Client::with_base("t", &m.base).other_checks("o", "r", "abc").unwrap();
     let names: Vec<_> =
         got.failed.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect();
-    assert_eq!(names, [("cov", "failure"), ("old", "error")]);
-    assert_eq!((got.pending, got.passed), (vec!["slow".to_owned(), "late".to_owned()], 2));
+    // A job is left to the jobs listing. A check run a workflow posted by
+    // itself is no job, whatever page it points at.
+    assert_eq!(
+        names,
+        [("Test report", "failure"), ("Summary", "failure"), ("cov", "failure"), ("old", "error")]
+    );
+    let pending = ["Lint report", "slow", "late"].map(str::to_owned).to_vec();
+    assert_eq!((got.pending, got.passed), (pending, 2));
 }
 
 #[test]
@@ -323,6 +387,25 @@ fn reviews_come_from_graphql_with_resolution() {
     assert!(resolved.comments.is_empty());
     assert_eq!((open.comments.len(), open.hidden_comments, open.total_comments), (2, 1, 3));
     assert!(m.seen.lock().unwrap().iter().any(|s| s.body.contains("\"after\":\"C2\"")));
+}
+
+#[test]
+fn reviews_that_never_end_are_an_error_and_never_a_shorter_answer() {
+    // GraphQL pages by cursor, and a server that always has another page held
+    // the report for ever. The part not read could hold the review that asks
+    // for changes, so a cut listing is not answered, from REST either.
+    let m = serve(|_, _, _| {
+        json(
+            r#"{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":true,"endCursor":"more"},"nodes":[
+            {"id":"R1","state":"APPROVED","body":"fine","submittedAt":"2026-01-02T03:04:05Z","author":{"login":"bob"}}]}}}}}"#,
+        )
+    });
+    let e = Client::with_base("t", &m.base).pr_reviews("o", "r", 1, 5).unwrap_err();
+    let said = format!("{e:#}");
+    assert!(said.starts_with("graphql: the reviews of o/r#1 go on past 100 pages"), "{said}");
+    let seen = m.seen.lock().unwrap();
+    assert_eq!(seen.len(), 100);
+    assert!(seen.iter().all(|s| s.line == "POST /graphql"), "REST is not asked");
 }
 
 #[test]

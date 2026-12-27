@@ -15,6 +15,7 @@ use axum::{
     serve::ListenerExt,
 };
 use color_eyre::eyre::{Result, WrapErr, bail};
+use jiff::tz::TimeZone;
 use tokio::sync::{Notify, watch};
 
 use crate::{
@@ -43,8 +44,18 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Dead Drop, unless turned off.
     pub dead_drop: Option<DropConfig>,
-    /// garlic's accepted tokens, unless turned off.
-    pub garlic: Option<Tokens>,
+    /// garlic's shared state, unless turned off.
+    pub garlic: Option<GarlicConfig>,
+}
+
+/// The settings of garlic's shared state.
+#[derive(Debug)]
+pub struct GarlicConfig {
+    /// The accepted tokens.
+    pub tokens: Tokens,
+    /// The one time zone every machine's day is kept in (`GARLIC_TZ`). Without
+    /// it a request's day follows the clock of the machine that sent it.
+    pub zone: Option<TimeZone>,
 }
 
 /// Dead Drop's settings.
@@ -101,16 +112,19 @@ pub async fn serve(config: Config) -> Result<()> {
             trust_proxy: drop.trust_proxy,
         })));
     }
-    if let Some(tokens) = config.garlic {
+    if let Some(GarlicConfig { tokens, zone }) = config.garlic {
         if tokens.is_empty() {
             log("GARLIC_AUTH_TOKENS is not set: garlic's shared state answers 401 to everyone");
         }
+        log(&garlic_day(zone.as_ref(), &TimeZone::system()));
         let store = FileStore::open(&data_dir.join("garlic"))
             .wrap_err("cannot open garlic's state directory")?;
+        let one_zone = zone.is_some();
         app = app.merge(state::build_router(AppState {
             store: Arc::new(Store::Files(store)),
             tokens: Arc::new(tokens),
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(zone.map_or_else(SystemClock::local, SystemClock::in_zone)),
+            one_zone,
         }));
     }
 
@@ -139,6 +153,34 @@ pub async fn serve(config: Config) -> Result<()> {
         let _ = delivery.await;
     }
     served.wrap_err("the server failed")
+}
+
+/// One line on whose clock garlic's day goes by, for the log: the wrong zone
+/// moves the daily reset and the bedtime nudge by hours, and nothing else
+/// would show it.
+fn garlic_day(zone: Option<&TimeZone>, own: &TimeZone) -> String {
+    match zone {
+        Some(zone) => {
+            format!("garlic's day is kept in one time zone for every machine: {}", named(zone))
+        }
+        None => format!(
+            "garlic's day follows the clock of the machine that sends the time; a garlic too \
+             old to say what its clock reads goes by this server's time zone ({}). Set \
+             GARLIC_TZ to hold every machine to one zone",
+            named(own)
+        ),
+    }
+}
+
+/// A zone as the log names it. A `TZ` that names no zone the machine knows
+/// gives a zone that keeps UTC's time, and a mistyped name must not pass for
+/// a zone of the server's own.
+fn named(zone: &TimeZone) -> &str {
+    match zone.iana_name() {
+        Some(name) => name,
+        None if zone.is_unknown() => "not found, so UTC: is TZ a zone this machine knows?",
+        None => "its own",
+    }
 }
 
 /// Two servers on one data directory would deliver everything twice. The lock

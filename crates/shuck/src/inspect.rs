@@ -1,7 +1,7 @@
 //! Builds the report of a pull request or a single run: fetch the cheap
 //! metadata, read logs only for new failed or cancelled jobs, distil, cache.
 
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use jiff::Timestamp;
@@ -67,10 +67,6 @@ impl Default for Options {
     }
 }
 
-fn warn(what: &str, e: &color_eyre::Report) {
-    eprintln!("shuck: warning: could not {what}: {e:#}");
-}
-
 fn extract_options(o: &Options) -> Result<logs::Options> {
     let size = |name: &str, n: i64| {
         usize::try_from(n).map_err(|_| eyre!("{name} must be non-negative, got {n}"))
@@ -97,7 +93,9 @@ fn extract_options(o: &Options) -> Result<logs::Options> {
 ///
 /// # Errors
 /// When a flag's value makes no sense, there is no token, or GitHub cannot be
-/// read. Reviews, annotations and logs degrade instead.
+/// read. Reviews, annotations and logs degrade instead: what went wrong is in
+/// the report's `warnings`, and nothing here writes to the terminal, because a
+/// dashboard may own it.
 pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
     let extract = extract_options(o)?;
     let max_command_lines = usize::try_from(o.max_command_lines).map_err(|_| {
@@ -144,6 +142,7 @@ pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
         opts: distil::Options { extract, max_command_lines },
         comment_limit,
         o,
+        warnings: RefCell::default(),
     };
     let mut tgt = tgt.clone();
     if tgt.check_run_id != 0
@@ -154,7 +153,9 @@ pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
         tgt.run_id = run;
         tgt.job_id = job;
     }
-    if tgt.run_id != 0 { app.run_report(&tgt) } else { app.pr_report(&tgt) }
+    let mut report = if tgt.run_id != 0 { app.run_report(&tgt) } else { app.pr_report(&tgt) }?;
+    report.warnings = app.warnings.take();
+    Ok(report)
 }
 
 fn load_offline(tgt: &Target) -> Result<Report> {
@@ -171,9 +172,15 @@ struct App<'a> {
     opts: distil::Options,
     comment_limit: usize,
     o: &'a Options,
+    /// What went wrong without costing the report, for whoever shows it.
+    warnings: RefCell<Vec<String>>,
 }
 
 impl App<'_> {
+    fn warn(&self, what: &str, e: &color_eyre::Report) {
+        self.warnings.borrow_mut().push(format!("could not {what}: {e:#}"));
+    }
+
     fn pr_report(&self, tgt: &Target) -> Result<Report> {
         let Target { owner, repo, .. } = tgt;
         let number = match tgt.number {
@@ -221,7 +228,7 @@ impl App<'_> {
                 // They are all that was asked for.
                 Err(e) if self.o.reviews_only => return Err(e.wrap_err("read the reviews")),
                 Err(e) => {
-                    warn("read the reviews", &e);
+                    self.warn("read the reviews", &e);
                     report.reviews_error = format!("{e:#}");
                 }
             }
@@ -248,7 +255,7 @@ impl App<'_> {
                 }
             }
             if let Err(e) = cache::save(&keep) {
-                warn("write cache", &e);
+                self.warn("write cache", &e);
             }
         }
         Ok(report)
@@ -283,7 +290,7 @@ impl App<'_> {
             self.drill(owner, repo, job);
         }
         let artifacts = self.client.run_artifacts(owner, repo, tgt.run_id).unwrap_or_else(|e| {
-            warn("list artifacts", &e);
+            self.warn("list artifacts", &e);
             Vec::new()
         });
         Ok(Report {
@@ -313,14 +320,14 @@ impl App<'_> {
             && !self.o.no_cache
             && let Err(e) = cache::save_job_log(owner, repo, number, job.id, job.run_attempt, &raw)
         {
-            warn("cache job log", &e);
+            self.warn("cache job log", &e);
         }
     }
 
     fn attach_annotations(&self, owner: &str, repo: &str, job: &mut JobResult) {
         match self.client.job_annotations(owner, repo, job.check_run_id) {
             Ok(found) => job.annotations = found,
-            Err(e) => warn("fetch annotations", &e),
+            Err(e) => self.warn("fetch annotations", &e),
         }
     }
 

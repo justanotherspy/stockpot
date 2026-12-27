@@ -34,22 +34,29 @@ struct Server {
     log: Arc<Mutex<String>>,
 }
 
+/// `stockpot serve` on `data` as a child, with only `env` of the server's own
+/// variables.
+fn serve_command(data: &Path, env: &[(&str, &str)], more: &[&str]) -> Command {
+    let mut args = vec!["--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()];
+    args.extend(more);
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["child", "--exact", "--nocapture"])
+        .env(CHILD_ARGS, args.join("\n"))
+        .env_remove("SLACK_BOT_TOKEN")
+        .env_remove("SLACK_CHANNEL_ID")
+        .env_remove("GARLIC_AUTH_TOKENS")
+        .env_remove("GARLIC_TZ")
+        .env_remove("GLOBAL_HOURLY_CEILING")
+        .envs(env.iter().copied())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
 impl Server {
     fn start(data: &Path, env: &[(&str, &str)], more: &[&str]) -> Self {
-        let mut args = vec!["--listen", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()];
-        args.extend(more);
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["child", "--exact", "--nocapture"])
-            .env(CHILD_ARGS, args.join("\n"))
-            .env_remove("SLACK_BOT_TOKEN")
-            .env_remove("SLACK_CHANNEL_ID")
-            .env_remove("GARLIC_AUTH_TOKENS")
-            .env_remove("GLOBAL_HOURLY_CEILING")
-            .envs(env.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = serve_command(data, env, more).spawn().unwrap();
         let stderr = BufReader::new(child.stderr.take().unwrap());
         let log = Arc::new(Mutex::new(String::new()));
         let (tx, rx) = mpsc::channel();
@@ -366,6 +373,92 @@ fn garlic_state_is_shared_by_token_and_survives_a_restart() {
     assert!(one.contains(r#""accumulated_minutes":5.0"#), "{one}");
     let (_, two) = server.request("GET", "/v1/state", &auth("two"), "");
     assert!(two.contains(r#""accumulated_minutes":0.0"#), "{two}");
+}
+
+/// How far east of UTC, in hours, a clock reads `hour` right now.
+fn east_where_it_is(hour: i64) -> i64 {
+    let utc_hour = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 % 24);
+    let east = (hour - utc_hour.unwrap()).rem_euclid(24);
+    if east > 12 { east - 24 } else { east }
+}
+
+/// Three hours of work that end now, and what the server made of the day.
+fn three_hours(server: &Server, token: &str, east: Option<i64>) -> f64 {
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+    let mut day = json!({"intervals": [
+        {"session_id": "a", "kind": "agent", "start": now - 10_800.0, "end": now}]});
+    if let Some(east) = east {
+        day["utc_offset_seconds"] = json!(east * 3600);
+    }
+    let (status, answer) =
+        server.post("/v1/intervals", &format!("Authorization: Bearer {token}\r\n"), &day);
+    assert_eq!(status, 200, "{answer}");
+    let body: Value = serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
+    body["state"]["accumulated_minutes"].as_f64().unwrap()
+}
+
+#[test]
+fn garlics_day_is_the_senders_unless_the_server_holds_one_zone() {
+    // The server's clock reads three something at night, an hour or two into
+    // its day. The client's reads noon. Hours that fall on an earlier day are
+    // not counted, so the total says whose day it was.
+    let (night, noon) = (east_where_it_is(3), east_where_it_is(12));
+    // As rules, which need no zone files; a rule's sign is the other way round.
+    let (night_rule, noon_rule) = (format!("NGT{}", -night), format!("NON{}", -noon));
+    let whole = |minutes: f64| (minutes - 180.0).abs() < 0.01;
+    let cut = |minutes: f64| (60.0..179.0).contains(&minutes);
+
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one,two"), ("TZ", night_rule.as_str())];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    assert!(
+        server.log().contains("follows the clock of the machine that sends"),
+        "{}",
+        server.log()
+    );
+    let theirs = three_hours(&server, "one", Some(noon));
+    assert!(whole(theirs), "the sender's day: {theirs}");
+    let ours = three_hours(&server, "two", None);
+    assert!(cut(ours), "a sender that does not say goes by the server's zone: {ours}");
+    drop(server);
+
+    // One zone for everyone: GARLIC_TZ, whatever the server's own zone is.
+    let data = tempfile::tempdir().unwrap();
+    let zone = format!("Etc/GMT{:+}", -night);
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("TZ", noon_rule.as_str()), ("GARLIC_TZ", &zone)];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    let line = format!("one time zone for every machine: {zone}");
+    assert!(server.log().contains(&line), "{}", server.log());
+    let held = three_hours(&server, "one", Some(noon));
+    assert!(cut(held), "the server's one zone: {held}");
+}
+
+#[test]
+fn a_garlic_tz_that_names_no_zone_stops_the_server_from_starting() {
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("GARLIC_TZ", "Mars/Olympus_Mons")];
+    let output = serve_command(data.path(), &env, &[]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("stockpot serve: GARLIC_TZ is not a time zone"), "{said}");
+    assert!(!said.contains("Olympus") && !said.contains("listening"), "{said}");
+    // With garlic off the variable is not read.
+    let server = Server::start(data.path(), &env, &["--no-garlic"]);
+    assert_eq!(server.post("/drop", "", &json!({"message": "hi"})).0, 202);
+}
+
+#[test]
+fn a_tz_that_names_no_zone_is_said_at_start() {
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("TZ", "Mars/Olympus_Mons")];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    let line = "this server's time zone (not found, so UTC: is TZ a zone this machine knows?)";
+    assert!(server.log().contains(line), "{}", server.log());
+    // A rule is a zone, though it has no name.
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("TZ", "NGT-3")];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    assert!(server.log().contains("this server's time zone (its own)"), "{}", server.log());
 }
 
 #[test]

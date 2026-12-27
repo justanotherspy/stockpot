@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::{
     env::Env,
     format,
-    manifest::{Manifest, Module},
+    manifest::{Manifest, Module, Script},
 };
 
 /// What a run would do with a module.
@@ -37,6 +37,17 @@ pub struct PlanItem {
     pub age_seconds: Option<u64>,
     /// How long a success counts for, as the manifest says it.
     pub cadence: Option<String>,
+    /// Seconds until a bare run takes it up again, while it is fresh.
+    pub due_in_seconds: Option<u64>,
+    /// Whether it asks for the password: something it runs is run with sudo.
+    pub sudo: bool,
+    /// The tools it needs that are not installed, where the plan can tell.
+    pub needs: Vec<String>,
+    /// The commands a run of it would run, in order, when it has no script.
+    pub commands: Vec<String>,
+    /// The script a run of it would run instead: a file on disk by its path,
+    /// a built-in one by the name the manifest gives it.
+    pub script: Option<String>,
 }
 
 /// Plans a bare run, or with `names` a run of exactly those modules, which
@@ -47,22 +58,36 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
         || manifest.modules.iter().collect(),
         |names| names.iter().filter_map(|name| manifest.get(name)).collect(),
     );
+    // Read once: every script module is held against it.
+    let helpers = sudo_helpers(manifest);
     Ok(modules
         .into_iter()
         .map(|module| {
-            let state = if names.is_none() && fresh(module, &state_dir).is_some() {
-                PlanState::Fresh
-            } else if known_missing(module, manifest, env) {
-                PlanState::Missing
-            } else {
-                PlanState::Due
+            let waits = fresh(module, &state_dir).filter(|_| names.is_none());
+            let needs = missing_tools(module, manifest, env);
+            let state = match (waits, needs.is_empty()) {
+                (Some(_), _) => PlanState::Fresh,
+                (None, false) => PlanState::Missing,
+                (None, true) => PlanState::Due,
             };
+            let window = module.cadence.as_deref().and_then(format::cadence_seconds);
+            let script = module.script.as_deref().map(|script| match manifest.script(script) {
+                Script::Disk(path) | Script::Missing(path) => path.display().to_string(),
+                Script::Embedded(name, _) => name.to_owned(),
+            });
             PlanItem {
                 name: module.name.clone(),
                 description: module.description.clone(),
                 state,
                 age_seconds: age(module, &state_dir).map(|age| u64::try_from(age).unwrap_or(0)),
                 cadence: module.cadence.clone(),
+                due_in_seconds: waits.zip(window).map(|((age, _), window)| {
+                    u64::try_from(window.saturating_sub(age)).unwrap_or(0)
+                }),
+                sudo: needs_sudo(module, manifest, &helpers),
+                needs,
+                commands: if script.is_some() { Vec::new() } else { module.update.clone() },
+                script,
             }
         })
         .collect())
@@ -92,15 +117,89 @@ fn epoch(time: SystemTime) -> Option<i64> {
     }
 }
 
-/// Whether a run is sure to skip the module as not installed.
-fn known_missing(module: &Module, manifest: &Manifest, env: &Env) -> bool {
+/// The tools whose absence makes a run sure to skip the module as not
+/// installed. None when it would run, or when only its script can tell.
+fn missing_tools(module: &Module, manifest: &Manifest, env: &Env) -> Vec<String> {
     let tools = match (&module.script, &module.requires) {
         (Some(script), None) => {
             manifest.script(script).text().and_then(|text| guard(&text)).into_iter().collect()
         }
         _ => module.required_tools(),
     };
-    tools.iter().any(|tool| !env.has_tool(tool))
+    tools.into_iter().filter(|tool| !env.has_tool(tool)).collect()
+}
+
+/// Whether a run of the module asks for the password. The entry's own word
+/// counts first. Without one: whether its commands, its script, or a function
+/// of the library that its script calls, run sudo.
+fn needs_sudo(module: &Module, manifest: &Manifest, helpers: &[String]) -> bool {
+    if let Some(sudo) = module.sudo {
+        return sudo;
+    }
+    let Some(script) = &module.script else {
+        return module.update.iter().any(|line| calls(line, "sudo"));
+    };
+    manifest.script(script).text().is_some_and(|text| {
+        calls(&text, "sudo") || helpers.iter().any(|helper| calls(&text, helper))
+    })
+}
+
+/// The functions of the scripts' library that run sudo, themselves or
+/// through another of them.
+fn sudo_helpers(manifest: &Manifest) -> Vec<String> {
+    let Some(library) = manifest.script("modules/lib.sh").text() else { return Vec::new() };
+    let functions = functions(&library);
+    let mut found: Vec<String> = Vec::new();
+    // As often as a pass still finds one: a helper may call a helper.
+    loop {
+        let before = found.len();
+        for (name, body) in &functions {
+            let runs = calls(body, "sudo") || found.iter().any(|helper| calls(body, helper));
+            if runs && !found.iter().any(|helper| helper == name) {
+                found.push((*name).to_owned());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
+}
+
+/// The functions a bash file defines at its top level, each with its body:
+/// from a line `name() {` to the next line that is only `}`.
+fn functions(script: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
+    let mut open: Option<(&str, String)> = None;
+    for line in script.lines() {
+        match &mut open {
+            Some(_) if line == "}" => found.extend(open.take()),
+            Some((_, body)) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            None => {
+                let name = line.split_once("() {").map(|(name, _)| name).filter(|name| {
+                    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+                // The rest of the line is part of the body: `f() { sudo x; }`.
+                open = name.map(|name| (name, line.to_owned() + "\n"));
+                if line.trim_end().ends_with(" }") {
+                    found.extend(open.take());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether a line of `script` that is not a comment has `word` as a word of
+/// its own, as a command has. Inside a message, `(sudo apt install x)` is not.
+fn calls(script: &str, word: &str) -> bool {
+    script
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| line.split_whitespace().any(|part| part == word))
 }
 
 /// The tool a script's first `command -v` line guards on, when that line is
@@ -208,5 +307,105 @@ mod tests {
         let named = plan(&manifest, &env, Some(&["stale".into(), "fresh".into()])).unwrap();
         assert_eq!(named[0].state, PlanState::Due);
         assert_eq!(named[1].state, PlanState::Missing);
+        assert_eq!(named[1].due_in_seconds, None, "a named module does not wait");
+    }
+
+    /// What a plan says beside the state: what would run, what is missing,
+    /// when a fresh module comes round again.
+    #[test]
+    fn what_a_step_carries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("modules")).unwrap();
+        fs::write(root.join("modules/own.sh"), "sudo true\n").unwrap();
+        fs::write(
+            root.join("m.json"),
+            r#"{"fresh": {"cadence": "1d", "requires": [], "update": ["true"]},
+                "plain": {"requires": ["no-such-tool", "sh"], "update": ["a one", "b two"]},
+                "root": {"requires": [], "update": ["echo hi", "sudo apt-get update"]},
+                "said": {"requires": [], "sudo": true, "update": ["curl x | sh"]},
+                "denied": {"requires": [], "sudo": false, "update": ["sudo true"]},
+                "talks": {"requires": [], "update": ["echo 'run (sudo apt install x)'"]},
+                "script": {"script": "modules/own.sh"},
+                "built": {"script": "modules/helm.sh"}}"#,
+        )
+        .unwrap();
+        let state = root.join("state/devup");
+        fs::create_dir_all(&state).unwrap();
+        let stamp = fs::File::create(state.join("fresh")).unwrap();
+        stamp.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let env = Env {
+            state_home: Some(root.join("state")),
+            path: Some("/usr/bin:/bin".into()),
+            ..Env::default()
+        };
+        let manifest = Manifest::read(Source::File(root.join("m.json"))).unwrap();
+        let items = plan(&manifest, &env, None).unwrap();
+        let by = |name: &str| items.iter().find(|i| i.name == name).unwrap();
+
+        let wait = by("fresh").due_in_seconds.unwrap();
+        assert!((82_790..=82_800).contains(&wait), "a day less the hour it ran ago: {wait}");
+        assert_eq!(by("plain").due_in_seconds, None);
+
+        assert_eq!(by("plain").needs, ["no-such-tool"]);
+        assert_eq!(by("plain").state, PlanState::Missing);
+        assert_eq!(by("plain").commands, ["a one", "b two"]);
+        assert_eq!(by("plain").script, None);
+
+        let sudo: Vec<&str> = items.iter().filter(|i| i.sudo).map(|i| i.name.as_str()).collect();
+        assert_eq!(sudo, ["root", "said", "script", "built"]);
+
+        assert!(by("script").commands.is_empty());
+        assert_eq!(by("script").script, Some(root.join("modules/own.sh").display().to_string()));
+        assert_eq!(by("built").script.as_deref(), Some("modules/helm.sh"));
+    }
+
+    /// The built-in modules that ask for the password, so that a script that
+    /// starts to, or stops, shows up here and in what the plan tells people.
+    #[test]
+    fn the_embedded_modules_that_need_sudo() {
+        let manifest = Manifest::read(Source::Embedded).unwrap();
+        let helpers = sudo_helpers(&manifest);
+        assert_eq!(helpers, ["restore_tree", "swap_tree"]);
+        let sudo: Vec<&str> = manifest
+            .modules
+            .iter()
+            .filter(|module| needs_sudo(module, &manifest, &helpers))
+            .map(|module| module.name.as_str())
+            .collect();
+        assert_eq!(
+            sudo,
+            [
+                "apt",
+                "go",
+                "gocryptfs",
+                "kubectl",
+                "helm",
+                "kustomize",
+                "lazygit",
+                "hadolint",
+                "shellcheck",
+                "starship",
+                "nvim",
+                "ollama",
+                "awscli"
+            ]
+        );
+    }
+
+    #[test]
+    fn functions_and_calls() {
+        let script = "# sudo in a comment\nfirst() {\n    sudo install \"$1\"\n}\n\
+                      one() { echo \"${1}\"; }\nopen() { x=${1}\n    first \"$x\"\n}\n\
+                      if true; then\n    echo no\nfi\n";
+        let found = functions(script);
+        let names: Vec<&str> = found.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["first", "one", "open"]);
+        assert!(calls(&found[0].1, "sudo"));
+        assert!(!calls(&found[1].1, "sudo"));
+        assert!(calls(&found[2].1, "first"), "the body runs on past a brace in its first line");
+        assert!(!calls("# sudo true\necho '(sudo apt install x)'\n", "sudo"));
+        assert!(calls("  sudo -v\n", "sudo"));
+        assert!(!calls("pseudo sudoers\n", "sudo"));
     }
 }

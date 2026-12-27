@@ -198,6 +198,14 @@ pub enum Command {
     },
     /// Print a diagnostic report: versions, settings, config, cache, environment, glyphs.
     Doctor,
+    /// Keep cells free on the right of every row for what stands beside the prompt (writes `reserve_right`).
+    Reserve {
+        /// `buddy` (14 cells, for /buddy), `pot` (12, stockpot's pot), `both`
+        /// (26), `off` (0), or a number up to 1024; without it, print what
+        /// is reserved and the width in force.
+        #[arg(value_name = "buddy|pot|both|off|N")]
+        what: Option<String>,
+    },
     /// Inspect or create the configuration.
     Config {
         /// What to do.
@@ -477,6 +485,7 @@ fn run_command() -> Result<()> {
             std::io::stdout().lock().write_all(crate::doctor::report(config_path).as_bytes())?;
             Ok(())
         }
+        Command::Reserve { what } => reserve(what.as_deref(), config_path),
         Command::Gc => {
             let cache = crate::cache::Cache::from_env();
             let n = cache.gc_sessions(crate::cache::GC_MAX_AGE_MS, usize::MAX);
@@ -511,6 +520,7 @@ fn render_stdin(config_path: Option<&Path>) {
         config_path,
         overlay: Overlay::default(),
         columns: env_columns(),
+        footer: env_footer(),
         no_color: config::no_color_env(),
         dim: false,
         workers: true,
@@ -519,7 +529,7 @@ fn render_stdin(config_path: Option<&Path>) {
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(out.as_bytes());
     let _ = stdout.flush();
-    tick_note(&input, req.columns, &out);
+    tick_note(&input, &req, &out);
 }
 
 fn refresh(
@@ -639,7 +649,7 @@ pub(crate) fn refusal(r: Refusal) -> color_eyre::Report {
 /// `GARNISH_DEBUG` set: what the tick was given and what it produced, which
 /// is what a report of "the status line looks wrong" needs and a screenshot
 /// does not carry. Costs one environment read when the hook is off.
-fn tick_note(input: &str, columns: Option<usize>, out: &str) {
+fn tick_note(input: &str, req: &Request<'_>, out: &str) {
     if !crate::debug::enabled() {
         return;
     }
@@ -648,16 +658,27 @@ fn tick_note(input: &str, columns: Option<usize>, out: &str) {
         .map(|line| crate::ansi::display_width(&crate::ansi::strip_ansi(line)))
         .max()
         .unwrap_or(0);
+    let cells = |n: Option<usize>| n.map_or_else(|| "unset".to_owned(), |c| c.to_string());
     crate::debug::log(&format!(
-        "tick stdin={}B columns={} rows={} widest={widest}",
+        "tick stdin={}B columns={} footer={} rows={} widest={widest}",
         input.len(),
-        columns.map_or_else(|| "unset".to_owned(), |c| c.to_string()),
+        cells(req.columns),
+        cells(req.footer),
         out.lines().count(),
     ));
 }
 
 /// Environment variable naming the width when `COLUMNS` is absent.
 pub const COLUMNS_ENV: &str = "GARNISH_COLUMNS";
+
+/// Environment variable carrying the footer row's measured width in cells
+/// (SPEC § 2.1).
+///
+/// It is what Claude Code lays the status line out in once the cells beside
+/// the prompt (`/buddy`, a plugin's drawing) are taken off, before
+/// `statusLine.padding`. A plugin sets it from its `StatusLine` hook;
+/// `Room::of` decides whether the number counts.
+pub const FOOTER_COLUMNS_ENV: &str = "GARNISH_FOOTER_COLUMNS";
 
 /// Environment variable that overrides the "is stdin a terminal" check of
 /// the bare `garnish` (`1` or `0`), so both paths are testable without a
@@ -686,6 +707,19 @@ pub fn env_columns() -> Option<usize> {
     ["COLUMNS", COLUMNS_ENV].iter().find_map(|k| std::env::var(k).ok()?.trim().parse().ok())
 }
 
+/// [`FOOTER_COLUMNS_ENV`] as a number, or `None` when it is unset or not a
+/// whole number: the measured footer every tick passes to its render.
+#[must_use]
+pub fn env_footer() -> Option<usize> {
+    footer_from(std::env::var(FOOTER_COLUMNS_ENV).ok().as_deref())
+}
+
+/// [`env_footer`] for an explicit value of the variable.
+#[must_use]
+pub fn footer_from(value: Option<&str>) -> Option<usize> {
+    value?.trim().parse().ok()
+}
+
 fn preview(path: &Path, config_path: Option<&Path>, args: &RenderArgs) -> Result<()> {
     let mut files: Vec<PathBuf> = if path.is_dir() {
         std::fs::read_dir(path)
@@ -705,6 +739,8 @@ fn preview(path: &Path, config_path: Option<&Path>, args: &RenderArgs) -> Result
     let config_file = read_config_or_quiet(config_path)?;
     let config_path = config_file.as_deref();
     let columns = args.width.or_else(env_columns);
+    // `--width N` is a terminal N wide with nothing measured (SPEC § 4).
+    let footer = if args.width.is_some() { None } else { env_footer() };
     let mut stdout = std::io::stdout().lock();
     for file in files {
         let input = std::fs::read_to_string(&file)
@@ -716,6 +752,7 @@ fn preview(path: &Path, config_path: Option<&Path>, args: &RenderArgs) -> Result
             config_path,
             overlay: overlay.clone(),
             columns,
+            footer,
             no_color: config::no_color_env(),
             // Drawn as the screen draws it: every row faint (SPEC § 2.1).
             dim: true,
@@ -724,6 +761,74 @@ fn preview(path: &Path, config_path: Option<&Path>, args: &RenderArgs) -> Result
         };
         stdout.write_all(render::render(&req).as_bytes())?;
     }
+    Ok(())
+}
+
+/// `garnish reserve [buddy|pot|both|off|N]` (SPEC § 7): set the config's
+/// `reserve_right`, or with no argument say what is reserved and the width
+/// in force.
+fn reserve(what: Option<&str>, config_path: Option<&Path>) -> Result<()> {
+    use crate::reserve::{KEY, Unset, WORDS};
+    let mut stdout = std::io::stdout().lock();
+    let Some(word) = what else {
+        let path = read_config_or_quiet(config_path)?;
+        let loaded = config::load(path.as_deref(), &SCHEMAS);
+        let cells = loaded.config.reserve_right;
+        let named = crate::reserve::named(cells).map_or(String::new(), |n| format!(" ({n})"));
+        writeln!(stdout, "{KEY} = {cells}{named}")?;
+        let footer = std::env::var(FOOTER_COLUMNS_ENV).ok();
+        let width = crate::doctor::width_row(env_columns(), footer.as_deref(), &loaded.config);
+        writeln!(stdout, "width {width}")?;
+        return Ok(());
+    };
+    let Some(cells) = crate::reserve::cells(word) else {
+        let words = WORDS.map(|(name, cells)| format!("{name} ({cells})")).join(", ");
+        eprintln!(
+            "unknown reserve {word:?}; expected {words} or a number of cells up to {}",
+            config::MAX_CELLS
+        );
+        return Err(Quiet.into());
+    };
+    let target = config_target_or_quiet(config_path)?;
+    let by_hand = |path: &Path| {
+        eprintln!(
+            "{}: could not set `{KEY}` without touching another line; set `{KEY} = {cells}` by hand, above the first [table]",
+            crate::ansi::plain_text(&path.display().to_string())
+        );
+        color_eyre::Report::from(Quiet)
+    };
+    let existing = match std::fs::read(&target) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", target.display())),
+    };
+    let (text, existed) = match existing {
+        // No file yet: the annotated default, so the key arrives with its
+        // neighbours and their comments.
+        None => (preset_text(TopPreset::Default.name())?, false),
+        Some(bytes) => {
+            let unparsable =
+                |problem: String| refusal(Refusal::Unparsable { path: target.clone(), problem });
+            let text =
+                String::from_utf8(bytes).map_err(|_| unparsable("not valid UTF-8".to_owned()))?;
+            (text, true)
+        }
+    };
+    let edited = match crate::reserve::set(&text, cells) {
+        Ok(edited) => edited,
+        Err(Unset::Unparsable(problem)) => {
+            return Err(refusal(Refusal::Unparsable { path: target, problem }));
+        }
+        Err(Unset::Unplaceable) => return Err(by_hand(&target)),
+    };
+    let named = crate::reserve::named(cells).map_or(String::new(), |n| format!(" ({n})"));
+    if existed && edited == text {
+        writeln!(stdout, "{KEY} is already {cells}{named} in {}", target.display())?;
+        return Ok(());
+    }
+    let backup = crate::install::write_config(&target, &edited, existed).map_err(refusal)?;
+    writeln!(stdout, "{KEY} = {cells}{named}")?;
+    writeln!(stdout, "{}", crate::install::wrote_line(&target, backup.as_deref()))?;
     Ok(())
 }
 

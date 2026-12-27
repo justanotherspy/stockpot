@@ -9,6 +9,7 @@ starship_version() { starship --version 2>/dev/null | awk 'NR==1 {print $2}'; }
 section_starship() {
     # The same file that starship's installer fetches, put where it puts it.
     command -v starship >/dev/null || return 90
+    intel_only starship || return 1
     local current latest tmp rc=0
     current="$(starship_version)"
     latest="$(github_latest_tag starship/starship)" || return 1

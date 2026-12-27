@@ -21,12 +21,17 @@ shuck-monitor.workspace = true
 devup.workspace = true
 freezer.workspace = true
 serve.workspace = true
+pantry.workspace = true
+skim.workspace = true
+sous.workspace = true
 jiff.workspace = true
+pty-process.workspace = true
 ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
 unicode-width.workspace = true
+vt100.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

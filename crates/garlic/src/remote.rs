@@ -1,13 +1,23 @@
-//! Client for the optional self-hosted garlic backend.
+//! Client for the optional shared-state server, `stockpot serve`.
 //!
-//! When `GARLIC_URL` and `GARLIC_TOKEN` are both set, garlic routes its state
-//! through the backend instead of the local `state.toml`, so several machines
-//! and ephemeral cloud environments can share one daily total. The backend owns
-//! *state*; the *config* that governs time accounting stays on the client and
-//! is sent with each request (see `backend/README.md`).
+//! garlic always accounts time on this machine, into `state.toml`. When
+//! `GARLIC_URL` and `GARLIC_TOKEN` are both set it also sends the day's closed
+//! intervals, as absolute Unix time spans, to the server they name. The server
+//! merges the intervals of every machine that sends the same token into one
+//! daily total and answers with it, so several machines and ephemeral cloud
+//! environments can share one total. A reset and a pause of nudges are passed
+//! on the same way. When that happens is `sync.rs`'s business.
 //!
-//! The server clock is authoritative, so the client never sends timestamps —
-//! it just reports which event happened and lets the backend account for time.
+//! The server keeps the shared *state*. The *config* stays on this machine,
+//! and each request carries its time settings (of which `stockpot serve` reads
+//! the reset hour and the thresholds), with how far this machine's clock is
+//! from UTC: which day it is and which hour is bedtime are the user's to say,
+//! and the server's own time zone is rarely theirs. The requests, the answer
+//! and the rule for the day are written down in `crates/serve/README.md`.
+//!
+//! The token goes out over `https://` only, or to this machine, and a redirect
+//! is not followed. An answer is data: what cannot be read as one is reported
+//! by where it went wrong, never repeated.
 
 use std::time::Duration;
 
@@ -31,9 +41,10 @@ pub struct Remote {
     refusal: Option<String>,
 }
 
-/// The envelope every backend state endpoint returns. `state` deserializes
-/// straight into the CLI's [`State`] because the backend mirrors its field
-/// names exactly.
+/// The envelope every state endpoint of the server returns. `state`
+/// deserializes straight into the CLI's [`State`]: the server uses the same
+/// field names for what it keeps, leaves out what only one machine knows
+/// (the turns in flight), and may add a note of its own, which is passed by.
 #[derive(Debug, Deserialize)]
 pub struct RemoteResponse {
     pub state: State,
@@ -91,30 +102,21 @@ impl Remote {
         self.refusal.clone().map_or(Ok(()), Err)
     }
 
-    /// The subset of config the backend understands, as a JSON body.
+    /// The subset of config the backend understands, as a JSON body, with what
+    /// this machine's clock reads: the backend's own time zone is rarely the
+    /// user's, and the day and the bedtime hour must follow the user's.
     fn config_body(config: &Config) -> serde_json::Value {
         serde_json::json!({
             "max_prompt_gap_minutes": config.max_prompt_gap_minutes,
             "max_generation_minutes": config.max_generation_minutes,
             "reset_hour": config.reset_hour,
             "nudge_thresholds_minutes": config.nudge_thresholds_minutes,
+            "utc_offset_seconds": utc_offset_seconds(),
         })
     }
 
     fn auth(&self) -> String {
         format!("Bearer {}", self.token)
-    }
-
-    /// `GET /v1/state` — current state, applying any daily rollover server-side.
-    pub fn get_state(&self, reset_hour: i64) -> Result<RemoteResponse, String> {
-        self.allowed()?;
-        let url = format!("{}/v1/state?reset_hour={reset_hour}", self.base_url);
-        let answer = self
-            .agent
-            .get(&url)
-            .header("Authorization", &self.auth())
-            .call();
-        read_answer(&url, answer)
     }
 
     /// `POST /v1/intervals` — merge this client's locally-accounted closed
@@ -163,6 +165,11 @@ impl Remote {
     }
 }
 
+/// How far this machine's clock is ahead of UTC right now, in seconds.
+fn utc_offset_seconds() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
+}
+
 type Answer = Result<ureq::http::Response<ureq::Body>, ureq::Error>;
 
 fn read_answer(url: &str, answer: Answer) -> Result<RemoteResponse, String> {
@@ -198,7 +205,11 @@ fn is_https(url: &str) -> bool {
         .is_ok_and(|uri| uri.scheme_str() == Some("https"))
 }
 
-fn is_loopback(url: &str) -> bool {
+/// Whether `url` names this machine: `localhost`, or a loopback address.
+/// Decided by the host alone, so `localhost.example.com` and
+/// `localhost@example.com` are not. The server's own outgoing client asks the
+/// same question here, so there is one answer.
+pub fn is_loopback(url: &str) -> bool {
     let Ok(uri) = url.parse::<Uri>() else {
         return false;
     };
@@ -231,12 +242,12 @@ mod tests {
     fn trims_trailing_slash_from_base_url() {
         let server = MockServer::start();
         let m = server.mock(|when, then| {
-            when.method(GET).path("/v1/state");
+            when.method(POST).path("/v1/intervals");
             then.status(200).body(state_body(10.0));
         });
         // Base URL with a trailing slash must not produce a double slash.
         let remote = Remote::new(&format!("{}/", server.base_url()), "tok").unwrap();
-        let resp = remote.get_state(2).unwrap();
+        let resp = remote.push_intervals(&config(), &[], false).unwrap();
         m.assert();
         assert!((resp.state.accumulated_minutes - 10.0).abs() < 0.01);
     }
@@ -253,7 +264,7 @@ mod tests {
                 .json_body_includes(r#"{"nudge_thresholds_minutes":[30,60,90,120,150,180,210,240]}"#)
                 .json_body_includes(r#"{"intervals":[{"session_id":"sess-1","kind":"agent"}]}"#);
             then.status(200).body(
-                r#"{"state":{"date":"2026-05-23","accumulated_minutes":61.0,"last_event_time":1.0,"nudges_given":[60],"ignored":false,"bedtime_nudge_given":false,"history":[]},"crossed_threshold":60,"bedtime":false}"#,
+                r#"{"state":{"date":"2026-05-23","accumulated_minutes":61.0,"nudges_given":[60],"ignored":false,"bedtime_nudge_given":false,"history":[]},"crossed_threshold":60,"bedtime":false}"#,
             );
         });
         let remote = Remote::new(&server.base_url(), "secret").unwrap();
@@ -307,7 +318,11 @@ mod tests {
         ] {
             let remote = Remote::new(url, "tok").unwrap();
             assert!(remote.refusal().is_some(), "{url}");
-            for answer in [remote.get_state(2), remote.reset(&config())] {
+            for answer in [
+                remote.push_intervals(&config(), &[], false),
+                remote.reset(&config()),
+                remote.ignore(&config(), None),
+            ] {
                 assert!(answer.unwrap_err().contains("https://"), "{url}");
             }
         }
@@ -323,10 +338,42 @@ mod tests {
     }
 
     #[test]
+    fn loopback_is_decided_by_the_host() {
+        for url in [
+            "http://127.0.0.1:8787/drop",
+            "http://127.9.9.9/",
+            "http://localhost/",
+            "HTTP://LOCALHOST:8787",
+            "http://[::1]:80/",
+            "https://localhost/",
+        ] {
+            assert!(is_loopback(url), "{url}");
+        }
+        for url in [
+            "https://slack.com/api",
+            "http://10.0.0.1/",
+            "http://0.0.0.0/",
+            "http://localhost.evil.example/",
+            "http://localhost@evil.example/",
+            "http://evil.example/localhost",
+            "http://[::2]/",
+            "",
+        ] {
+            assert!(!is_loopback(url), "{url}");
+        }
+        // No scheme: the host is still this machine. No request can be made
+        // of such a URL, so nothing is sent anywhere.
+        assert!(is_loopback("localhost"));
+        let remote = Remote::new("localhost", "tok").unwrap();
+        let err = remote.reset(&config()).unwrap_err();
+        assert!(err.starts_with("localhost/v1/reset: "), "{err}");
+    }
+
+    #[test]
     fn a_redirect_is_not_followed() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.path("/v1/state");
+            when.path("/v1/intervals");
             then.status(302)
                 .header("Location", server.url("/elsewhere"));
         });
@@ -335,7 +382,7 @@ mod tests {
             then.status(200).body(state_body(1.0));
         });
         let remote = Remote::new(&server.base_url(), "tok").unwrap();
-        let err = remote.get_state(2).unwrap_err();
+        let err = remote.push_intervals(&config(), &[], false).unwrap_err();
         assert!(err.contains("redirect"), "got: {err}");
         elsewhere.assert_calls(0);
     }
@@ -344,18 +391,18 @@ mod tests {
     fn a_malformed_answer_is_not_repeated() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.path("/v1/state");
+            when.path("/v1/reset");
             then.status(200).body(r#"{"state":"\u001b]0;owned\u0007"}"#);
         });
         let remote = Remote::new(&server.base_url(), "tok").unwrap();
-        let err = remote.get_state(2).unwrap_err();
+        let err = remote.reset(&config()).unwrap_err();
         assert!(err.contains("line 1"), "got: {err}");
         assert!(!err.contains("owned") && !err.contains('\u{1b}'), "{err}");
     }
 
     fn state_body(minutes: f64) -> String {
         format!(
-            r#"{{"state":{{"date":"2026-05-23","accumulated_minutes":{minutes},"last_event_time":0.0,"nudges_given":[],"ignored":false,"bedtime_nudge_given":false,"history":[]}},"crossed_threshold":null,"bedtime":false}}"#
+            r#"{{"state":{{"date":"2026-05-23","accumulated_minutes":{minutes},"day_began":1779501600.0,"nudges_given":[],"ignored":false,"bedtime_nudge_given":false,"history":[]}},"crossed_threshold":null,"bedtime":false}}"#
         )
     }
 }

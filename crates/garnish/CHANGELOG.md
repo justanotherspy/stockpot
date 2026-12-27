@@ -3,6 +3,69 @@
 User-visible changes per release. The tag message for a release is this
 file's section for it. `WORKLOG.md` holds the day-by-day detail.
 
+## Unreleased
+
+*The timed fetch (`fetch_interval`)*
+
+- A repository's own git config can no longer get a command run by the
+  fetch. A remote helper or a credential helper that is not installed is
+  looked up by git as an alias, a shell command in that file; the fetch is
+  now refused, with the key named in `garnish doctor`, when the
+  repository's config sets `remote.<name>.vcs` or an alias named
+  `remote-…`, `credential-…` or `http-…`, when the remote's address has
+  the `<helper>::` form, or when the remote is a remote group (whose
+  remotes git fetches with their own `uploadpack`).
+- Your credential helpers no longer answer over a connection the
+  repository describes. A repository whose own config sets any `http.*`
+  key (a proxy, `sslVerify`, `curloptResolve`, a cookie file) or
+  `remote.<name>.proxy` is not fetched on the timer, and `garnish doctor`
+  names the key. Set such a key in your own git config instead (for one
+  host: `http.<url>.proxy`).
+- Your own `GIT_ALLOW_PROTOCOL` only narrows the transports of the fetch
+  (`file`, `https`, `http`, `ssh`): a list widened for another tool no
+  longer lets a `git://` remote start the repository's `core.gitProxy`.
+- Your credential helpers and your `core.sshCommand` are used wherever you
+  keep them. A helper in `~/.config/git/config` beside a `~/.gitconfig`, or
+  given through `GIT_CONFIG_COUNT`, was dropped by the fetch, and an ssh
+  command kept there was replaced by plain `ssh`.
+- Nothing of your git settings is on the fetch's command line any more,
+  where `ps` showed a credential helper's line to everyone on the machine,
+  and a failed fetch is described by its own arguments: `garnish doctor`
+  printed those settings after a timeout. A login written into a remote's
+  address is not shown either.
+- A branch whose upstream is an address and not a remote
+  (`branch.<name>.remote = https://user:token@host/repo.git`, as
+  `git push -u <address>` writes it) has no upstream for `sync`. The
+  address, login included, was drawn by `show_upstream`, kept in the cache,
+  and with `fetch_interval` put on git's command line.
+- With `GIT_TRACE=1` (or another trace bound for stderr, or
+  `GIT_CURL_VERBOSE`) exported in the shell that started Claude Code, a
+  failed fetch recorded git's trace as its error, and `garnish doctor`
+  printed it, with the login of a remote's address in it. Such a trace no
+  longer reaches the gits that garnish runs; a trace into a file or a
+  socket still does.
+- A repository whose own config sets any `credential.*` key is not fetched
+  on the timer, and `garnish doctor` names the key. Keep such a key in your
+  own git config (for one host: `credential.<url>.helper`).
+- A repository whose own config sets any `hook.*` key is not fetched on the
+  timer either: git 2.54 and later run a hook written into the config
+  (`hook.<name>.command`) wherever the hooks directory points.
+- The fetch needs git 2.26 or later, the first that says which file a
+  setting comes from. With an older git it is refused and `garnish doctor`
+  says so.
+- With an empty or relative entry in `PATH` (`.`, a leading `:`), the
+  fetch could run a file called `ssh` from the repository: garnish found
+  `git` on the absolute entries only, but git looked for its own helpers on
+  all of them, in the repository's directory. Every git that garnish runs
+  now gets the absolute entries only.
+- A failed fetch no longer removes temporary packs it did not write. Every
+  `tmp_pack_*` written since the fetch began that no visible process had
+  open was removed after any failure, which could take the pack of a
+  `git pull` or `gc` running beside it, or of a git in a container on the
+  same checkout, and that command then failed. Now only a fetch killed at
+  its timeout is cleaned up after, and only the packs its own processes
+  had open (Linux).
+
 ## 0.3.1 — 2026-09-28 (PLAN Phases 19–23)
 
 The first binary release: prebuilt archives for Linux and macOS (x86_64

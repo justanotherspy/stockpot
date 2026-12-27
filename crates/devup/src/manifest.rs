@@ -92,6 +92,9 @@ pub struct Module {
     pub script: Option<String>,
     /// The command that prints the tool's bash completions.
     pub completions: Option<String>,
+    /// Whether it asks for the password, where the entry says so. Without
+    /// that, the plan reads it from the commands and the script.
+    pub sudo: Option<bool>,
 }
 
 impl Module {
@@ -115,6 +118,7 @@ impl Module {
             // The original asks whether it is empty, not whether it is there.
             script: text(field("script")).filter(|script| !script.is_empty()),
             completions: text(field("completions").get("generate").unwrap_or(&Value::Null)),
+            sudo: field("sudo").as_bool(),
         }
     }
 
@@ -274,14 +278,22 @@ mod tests {
         let manifest = embedded();
         let parsed: Vec<&str> = manifest.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(parsed, names);
-        assert_eq!(names.len(), 31);
+        assert_eq!(names.len(), 30);
         for (name, entry) in raw {
             let entry = entry.as_object().unwrap();
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
             for key in entry.keys() {
                 assert!(
-                    ["description", "requires", "update", "script", "completions", "cadence"]
-                        .contains(&key.as_str()),
+                    [
+                        "description",
+                        "requires",
+                        "update",
+                        "script",
+                        "completions",
+                        "cadence",
+                        "sudo"
+                    ]
+                    .contains(&key.as_str()),
                     "{name}.{key}"
                 );
             }
@@ -289,6 +301,42 @@ mod tests {
                 assert!(crate::format::cadence_seconds(cadence.as_str().unwrap()).is_some());
             }
         }
+    }
+
+    /// After `stockpot link` these names are stockpot itself, which Homebrew or
+    /// cargo upgrades as one. A module that asks one of them to upgrade itself
+    /// is refused by it, and so fails on every run.
+    #[test]
+    fn no_module_asks_stockpot_to_upgrade_itself() {
+        let own = ["stockpot", "garlic", "garnish", "shuck", "restock", "devup"];
+        for module in &embedded().modules {
+            assert!(!own.contains(&module.name.as_str()), "{}", module.name);
+            for command in &module.update {
+                let tool = command.split_whitespace().next().unwrap_or_default();
+                assert!(!own.contains(&tool), "{}: {command}", module.name);
+            }
+        }
+    }
+
+    /// A script that is fetched and handed to sh with nothing to check it
+    /// against is trusted with whatever it runs as. Where that is root, the
+    /// module's line in the plan says so before anyone says yes.
+    #[test]
+    fn a_module_that_runs_an_unchecked_script_as_root_says_so() {
+        let manifest = embedded();
+        let mut found = Vec::new();
+        for module in &manifest.modules {
+            let text = module
+                .script
+                .as_deref()
+                .and_then(|script| SCRIPTS.iter().find(|(path, _)| *path == script))
+                .map_or("", |(_, text)| *text);
+            if module.sudo == Some(true) && text.contains("run_installer ") {
+                assert!(module.description.contains("not checked"), "{}", module.description);
+                found.push(module.name.as_str());
+            }
+        }
+        assert_eq!(found, ["ollama"]);
     }
 
     #[test]

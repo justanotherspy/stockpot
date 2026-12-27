@@ -1,8 +1,49 @@
 {
   "name": "stockpot",
-  "version": "0.1.0",
-  "description": "One binary for the whole session: time spent and break nudges (garlic), CI failures and review comments as they happen (shuck), and read-only tools Claude can call for your time, CI, action pins and toolchain. Replaces the garlic and shuck plugins; needs the stockpot binary on PATH.",
-  "author": { "name": "justanotherspy" },
+  "version": "0.2.0",
+  "description": "Your day, your CI, your cloud agents and your sous on one stove. A live panel and status views drawn by a mod, so they show in the desktop app as well as the terminal, the machine's own companion beside the prompt, and Spymaster one press away when CI goes red. Brings the CI monitor, the MCP server and a skill for the stockpot binary. Needs the stockpot binary; /stockpot demo shows it without.",
+  "author": {
+    "name": "justanotherspy",
+    "url": "https://github.com/justanotherspy"
+  },
+  "homepage": "https://github.com/justanotherspy/stockpot/tree/main/plugins/stockpot",
+  "repository": "https://github.com/justanotherspy/stockpot",
   "license": "MIT",
-  "keywords": ["ci", "time-tracking", "statusline", "mcp", "cli"]
+  "keywords": ["mod", "statusline", "ci", "time-tracking", "panel", "mcp", "claude-code"],
+  "engines": { "claude-code": ">=2.1.347" },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "band": {
+      "type": "string",
+      "title": "Band above the prompt",
+      "description": "The status row above the prompt, in every app. \"alerts\" stays away until CI is red or an agent needs you.",
+      "options": ["line", "tickets", "gauges", "alerts", "off"],
+      "default": "line"
+    },
+    "corner": {
+      "type": "string",
+      "title": "Beside the prompt",
+      "description": "A small drawing to the right of the prompt, in the desktop app and the fullscreen terminal. \"sous\" is this machine's own companion; it turns into the pot when the stockpot binary has no sous yet.",
+      "options": ["sous", "pot", "meter", "off"],
+      "default": "sous"
+    },
+    "card": {
+      "type": "boolean",
+      "title": "Floating card in the desktop app",
+      "description": "Opens a small card over the chat when a session starts in the desktop app.",
+      "default": false
+    },
+    "rows": {
+      "type": "boolean",
+      "title": "Row under your status line",
+      "description": "Adds a row below whatever your statusLine command prints. Terminal only.",
+      "default": false
+    },
+    "nudges": {
+      "type": "boolean",
+      "title": "Break nudges",
+      "description": "Shows garlic's break nudges above the prompt.",
+      "default": true
+    }
+  }
 }

@@ -159,6 +159,7 @@ right   = ["limit5h", "limit7d", "cost"]
 | session | `session` `api` `cache` `clock` |
 | identity | `session_name` `vim` `agent` `lines` |
 | harness | `version` `sandbox` `voice` `account` |
+| company | `sous` |
 | yours | `text.<name>`: a fixed string in a box, any number of them |
 
 The harness group reports on Claude Code itself: `version` prints the
@@ -168,6 +169,33 @@ while Bash sandboxing or voice dictation is on in your settings, and
 cached module, refreshed in the background). Between modules,
 `[frame] separator_color` paints every separator in a theme role, a colour,
 or `inherit` (the colour of the module before it).
+
+`sous` is the face of this machine's sous, the companion `stockpot sous`
+shows whole. It is in no preset, so add it to a row yourself:
+
+```toml
+[[row]]
+modules = ["model", "context"]
+right   = ["sous"]
+
+[modules.sous]
+say       = "strained"   # never | strained | always
+show_name = false
+```
+
+The face is a few plain characters, such as `(o_o)`. It looks worried,
+and says a short line, while a rate limit is nearly used up, the context
+window is nearly full or the session has run for three hours; before six
+in the morning it sleeps. It costs two small file reads a tick and starts
+no program. On macOS it needs `SOUS_SEED` set, because the machine's id
+cannot be read from a file there.
+
+`stockpot line` shows the same sous at the end of the row it adds under
+these, in whatever room the time and the checks leave, and there it also
+speaks up when a check has failed or the day's work is done. The table
+above decides that row too: `enabled = false` under `[modules.sous]`
+takes the sous out of it, and a config that puts `sous` on a row of its
+own shows it there and not twice.
 
 A text module is the one thing you define yourself: plain text (escape
 sequences are stripped) in a box of fixed width, so it doubles as a
@@ -392,6 +420,15 @@ so the two stay in step; an explicit `animate` wins over the setting, and
   narrower than the terminal, plus 2 cells per unit of `statusLine.padding`.
   garnish subtracts the 4 on its own; if `statusLine.padding` is set in
   `settings.json`, set `padding` in the config to twice that value.
+- **Right edge cut since `/buddy` (or a plugin's drawing) stands beside
+  the prompt** → what stands there narrows the status line and Claude Code
+  does not tell the command. Keep the cells free: `garnish reserve buddy`
+  (14 cells), `garnish reserve pot` (12, stockpot's pot), `garnish reserve
+  both` (26), a number of your own, or `garnish reserve off`. It writes
+  `reserve_right` in the config and nothing else. A plugin that knows the
+  real width can report it in `GARNISH_FOOTER_COLUMNS`; garnish then uses
+  the measurement and leaves `reserve_right` out. `garnish doctor` prints
+  the width in force and how it came about.
 - **Too much for one row** → `overflow = "ticker"` scrolls a left group that
   is wider than the box, one cell per tick (`ticker_step`), wrapping around
   after `ticker_gap`; the right group stays put. It moves as often as Claude

@@ -125,6 +125,16 @@ fn action_parse_ref_table() {
         ("/repo", None),
         ("owner/repo@", None),
         ("", None),
+        ("my_org/my.repo-1@v1", Some(("my_org", "my.repo-1", "", "v1"))),
+        // A name that could choose another path of the API is no name.
+        ("../..@v1", None),
+        ("actions/..", None),
+        ("./checkout@v4", None),
+        ("actions/checkout?per_page=1@v4", None),
+        ("actions/checkout#x@v4", None),
+        ("act ions/checkout", None),
+        ("actions/check%2Fout", None),
+        ("actions/check\u{202e}out", None),
     ] {
         let got = action::parse_ref(s).ok();
         let got = got.as_ref().map(|r| {
@@ -135,6 +145,10 @@ fn action_parse_ref_table() {
     assert_eq!(
         action::parse_ref("nope").unwrap_err().to_string(),
         "invalid action \"nope\" (expected owner/action[@version])"
+    );
+    assert_eq!(
+        action::parse_ref("../..@v1").unwrap_err().to_string(),
+        "invalid action \"../..@v1\" (an owner and an action are letters, digits, '.', '_' and '-')"
     );
 }
 

@@ -89,6 +89,9 @@ fn no_command_is_left_out() {
         (&["garnish"], &["render"]),
         (&["garnish", "config"], &[]),
         (&["garnish", "skills"], &[]),
+        // One line for a script, and the lists a bare `wear`, `colour` or
+        // `manner` prints as well.
+        (&["sous"], &["say", "face", "hats", "colours", "manners"]),
     ] {
         let mut args = tool.to_vec();
         args.push("--help");

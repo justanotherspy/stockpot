@@ -105,17 +105,7 @@ fn write_top_level(out: &mut String, cfg: &Config, annotated: bool) {
         "TTL periods a cached value may be overdue before it is styled stale (>= 1).",
     );
     let _ = writeln!(out, "stale_after = {}", cfg.stale_after);
-    comment(
-        out,
-        annotated,
-        "Extra cells subtracted from the width, on top of the 4 Claude Code's box",
-    );
-    comment(
-        out,
-        annotated,
-        "always takes; set 2 x statusLine.padding when that setting is non-zero.",
-    );
-    let _ = writeln!(out, "padding = {}", cfg.padding);
+    write_room(out, cfg, annotated);
     comment(
         out,
         annotated,
@@ -173,6 +163,27 @@ fn write_top_level(out: &mut String, cfg: &Config, annotated: bool) {
     let _ = writeln!(out, "{prefix}durations = {}", toml_string(cfg.durations.name()));
     let _ = writeln!(out);
     write_format(out, cfg, annotated);
+}
+
+/// The two keys that take cells off the width (SPEC § 2.1): `padding` and
+/// `reserve_right`.
+fn write_room(out: &mut String, cfg: &Config, annotated: bool) {
+    for line in [
+        "Extra cells subtracted from the width, on top of the 4 Claude Code's box",
+        "always takes; set 2 x statusLine.padding when that setting is non-zero.",
+    ] {
+        comment(out, annotated, line);
+    }
+    let _ = writeln!(out, "padding = {}", cfg.padding);
+    for line in [
+        "Cells kept free on the right of every row for what stands beside the",
+        "prompt: 14 for /buddy, 12 for stockpot's pot, 26 for both, 0 for nothing.",
+        "`garnish reserve buddy|pot|both|off|N` writes it. Ignored while a plugin",
+        "reports the measured width in GARNISH_FOOTER_COLUMNS.",
+    ] {
+        comment(out, annotated, line);
+    }
+    let _ = writeln!(out, "reserve_right = {}", cfg.reserve_right);
 }
 
 /// The `[format]` table (SPEC § 4, Number formats), after the top-level keys.
@@ -648,7 +659,7 @@ fn toml_list(items: &[String]) -> String {
 
 /// The fixture that shows a module best, where it is not the
 /// `subscription-full` every other sample renders from.
-const SAMPLE_FIXTURES: [(&str, &str); 8] = [
+const SAMPLE_FIXTURES: [(&str, &str); 9] = [
     ("branch", "worktree-session"),
     ("worktree", "worktree-session"),
     ("pr", "pr-approved"),
@@ -657,6 +668,8 @@ const SAMPLE_FIXTURES: [(&str, &str); 8] = [
     ("vim", "vim"),
     ("agent", "agent"),
     ("style", "output-style"),
+    // A context window at 96%: the default preset has a line to show.
+    ("sous", "ctx-1m-96"),
 ];
 
 /// The modules that show a settings key (SPEC § 3.8), whose samples are
@@ -1028,7 +1041,7 @@ pub fn config_page() -> String {
     let _ = writeln!(o, "# Configuration reference\n");
     let _ = writeln!(
         o,
-        "garnish reads `--config`, else `$GARNISH_CONFIG`, else `$XDG_CONFIG_HOME/garnish/garnish.toml` (`~/.config/garnish/garnish.toml`), else `~/.garnish.toml`. Without a file the built-in `default` preset is used. `garnish config init`, `garnish setup` and `garnish install` write the file found this way, and the XDG one only when there is none. When the `statusLine.command` Claude Code runs passes its own `--config` (and neither `--config` nor `$GARNISH_CONFIG` names another), that file is the one every command but the status line itself uses: `config path`, `config check`, `config show`, `config init`, `preview`, `doctor`, `setup` and `install`. `garnish config init` writes an annotated file; `garnish config check` validates it; `garnish config show` prints the fully resolved result.\n"
+        "garnish reads `--config`, else `$GARNISH_CONFIG`, else `$XDG_CONFIG_HOME/garnish/garnish.toml` (`~/.config/garnish/garnish.toml`), else `~/.garnish.toml`. Without a file the built-in `default` preset is used. `garnish config init`, `garnish setup`, `garnish reserve` and `garnish install` write the file found this way, and the XDG one only when there is none. When the `statusLine.command` Claude Code runs passes its own `--config` (and neither `--config` nor `$GARNISH_CONFIG` names another), that file is the one every command but the status line itself uses: `config path`, `config check`, `config show`, `config init`, `preview`, `doctor`, `setup`, `reserve` and `install`. `garnish config init` writes an annotated file; `garnish config check` validates it; `garnish config show` prints the fully resolved result.\n"
     );
     let _ = writeln!(
         o,
@@ -1112,6 +1125,12 @@ fn top_level_section(o: &mut String) {
         o,
         "| `padding` | integer | `{}` | Extra cells subtracted from the width, on top of the 4 Claude Code's box always takes; set `2 × statusLine.padding` when that setting is non-zero. |",
         d.padding
+    );
+    let _ = writeln!(
+        o,
+        "| `reserve_right` | integer ≤ {} | `{}` | Cells kept free on the right of every row for what stands beside the prompt, which narrows Claude Code's footer without telling the command: `14` for `/buddy`, `12` for stockpot's pot, `26` for both. `garnish reserve buddy\\|pot\\|both\\|off\\|N` writes it. Never more than half the row; not applied while `GARNISH_FOOTER_COLUMNS` carries the measured width (see [Environment](#environment)). |",
+        crate::config::MAX_CELLS,
+        d.reserve_right
     );
     let _ = writeln!(
         o,
@@ -1406,7 +1425,18 @@ fn environment_section(o: &mut String) {
     );
     let _ = writeln!(
         o,
+        "| `{}` | The footer row's real width in cells, once what stands beside the prompt (`/buddy`, a plugin's drawing) is taken off: `COLUMNS − 4` less those cells, before `statusLine.padding`. Claude Code does not tell the command, so a plugin sets it from its `StatusLine` hook. A whole number of at least {} counts, and then the box is `min(COLUMNS − 4, it) − padding` and `reserve_right` is not subtracted; anything else is ignored. It never takes more than half the row. `garnish doctor` shows the width in force and why. |",
+        crate::cli::FOOTER_COLUMNS_ENV,
+        crate::config::MIN_WIDTH
+    );
+    let _ = writeln!(
+        o,
         "| `NO_COLOR` | Disables escape codes under `color = \"auto\"` when set and not empty (no-color.org). |"
+    );
+    let _ = writeln!(
+        o,
+        "| `{}` | Read only when the [`sous`](modules/sous.md) module is placed: text that stands in for the machine's id, so the sous is the one that text makes and no id file is read. The only way to have a sous in the status line on macOS. `stockpot sous` reads the same variable. |",
+        ::sous::seed::SEED_ENV
     );
     let _ = writeln!(
         o,
@@ -1799,6 +1829,7 @@ mod tests {
             ("stale_style", d.stale_style.name().to_owned()),
             ("stale_after", d.stale_after.to_string()),
             ("padding", d.padding.to_string()),
+            ("reserve_right", d.reserve_right.to_string()),
             ("align", d.align.to_string()),
             ("right_justify", d.right_justify.name().to_owned()),
             ("hide_empty_rows", d.hide_empty_rows.to_string()),

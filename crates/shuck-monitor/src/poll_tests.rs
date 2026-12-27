@@ -190,8 +190,34 @@ fn a_cancelled_run_is_never_called_passing() {
     }
     assert_eq!(of(&events, Kind::CiFinished).len(), 1, "{events:?}");
     assert!(events[0].body.contains("build"), "{events:?}");
-    let (_, again) = poll(&fake, st, at(420));
+    assert_eq!((st.verdict.as_str(), st.green), ("finished", false));
+    let (st, again) = poll(&fake, st, at(420));
     assert!(again.is_empty(), "a verdict is said once: {again:?}");
+
+    // Another app going red after it is still news.
+    fake.set(|c| c.other = vec![vercel()]);
+    let (st, events) = poll(&fake, st, at(480));
+    assert_eq!(of(&events, Kind::CiFailed).len(), 1, "{events:?}");
+    assert_eq!(st.verdict, "failed");
+}
+
+#[test]
+fn a_cancelled_job_that_is_run_again_and_passes_is_news() {
+    let fake = fake();
+    fake.set(|c| {
+        c.passed = 1;
+        c.cancelled = vec![cancelled(2, 99, "build")];
+    });
+    let (st, _) = poll(&fake, going(), at(360));
+    assert_eq!(st.verdict, "finished");
+    fake.set(|c| {
+        c.passed = 2;
+        c.cancelled.clear();
+    });
+    let (st, events) = poll(&fake, st, at(420));
+    assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
+    assert_eq!((st.verdict.as_str(), st.green), ("passed", true));
+    assert!(poll(&fake, st, at(480)).1.is_empty(), "once");
 }
 
 #[test]
@@ -304,6 +330,7 @@ fn a_run_that_never_ran_a_job_is_not_a_pass() {
     assert_eq!(of(&events, Kind::CiFinished).len(), 1, "{events:?}");
     assert!(events[0].body.contains("approval"), "{events:?}");
     assert!(!st.green);
+    assert_eq!(st.verdict, "finished");
 }
 
 #[test]
