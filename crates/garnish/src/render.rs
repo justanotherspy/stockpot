@@ -51,6 +51,11 @@ pub struct Tick {
     pub color: bool,
     /// The payload, when it parsed.
     pub payload: Option<Payload>,
+    /// What `[modules.sous]` asks for, when the caller's row may show the
+    /// sous (SPEC § 3.9): `None` when the module is switched off, when a row
+    /// of the config already shows it, and when the payload did not parse.
+    /// Nothing was read for it.
+    pub sous: Option<crate::modules::sous::Aside>,
 }
 
 /// Render a full tick. Never fails (SPEC § 5).
@@ -82,6 +87,7 @@ pub fn tick(req: &Request<'_>) -> Tick {
                 width: room.width,
                 color: !req.no_color,
                 payload: None,
+                sous: None,
             };
         }
     };
@@ -109,6 +115,7 @@ pub fn tick(req: &Request<'_>) -> Tick {
         text,
         width: loaded.config.width(req.columns, req.footer),
         color: loaded.config.color.mode(req.no_color) != ColorMode::Never,
+        sous: crate::modules::sous::Aside::of(&loaded.config, &clock),
         payload: Some(payload),
     }
 }
@@ -273,6 +280,11 @@ pub struct Clock {
     /// from [`Clock::from_env`]: [`render`] takes it from its [`Request`],
     /// so a caller that names a width of its own names this too.
     pub footer: Option<usize>,
+    /// Whose sous the `sous` module draws (SPEC § 3.9): the machine's from
+    /// [`Clock::from_env`], whose id and choices are read only when the
+    /// module is placed; a sample under the pinned clock, which reads
+    /// nothing.
+    pub sous: crate::modules::sous::Whose,
 }
 
 impl Clock {
@@ -295,6 +307,7 @@ impl Clock {
             settings_keys: None,
             config_file: None,
             footer: None,
+            sous: crate::modules::sous::Whose::Machine,
         }
     }
 
@@ -319,6 +332,7 @@ impl Clock {
             settings_keys: None,
             config_file: None,
             footer: None,
+            sous: crate::modules::sous::Whose::Sample,
         }
     }
 
@@ -463,6 +477,8 @@ pub fn context<'a>(
         // tick does, never spawning a worker that could not write.
         workers: clock.workers && cache.refused().is_none(),
         config_file: clock.config_file.clone(),
+        whose: clock.sous,
+        sous: std::cell::OnceCell::new(),
     };
     // SPEC § 4.2, strongest first: `GARNISH_ANIMATE=0` freezes, an explicit
     // `animate` decides, else Claude Code's prefersReducedMotion freezes,
@@ -1816,7 +1832,7 @@ mod tests {
         let out = render_plain(&payload, &loaded(&all_on_one), Some(120));
         assert_eq!(out.lines().count(), 1, "{out}");
         assert_eq!(display_width(out.trim_end()), 116, "{out}");
-        assert!(out.contains('…'), "twenty-five modules do not fit in 116 cells: {out}");
+        assert!(out.contains('…'), "twenty-six modules do not fit in 116 cells: {out}");
     }
 
     #[test]

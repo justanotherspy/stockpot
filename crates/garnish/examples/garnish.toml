@@ -1254,6 +1254,40 @@ icon = "accent2"
 # name — The address or user.
 name = "text"
 
+# sous — The machine's sous: its face, and a line when the session is strained.
+[modules.sous]
+# preset: minimal | default | full; refresh: 0, this module renders every tick
+enabled = true
+# preset = "default"
+refresh = 0
+# hide (list of empty) — states that hide the module; `empty` is what hide_when_empty hides, and the two combine
+hide = []
+# label (string ≤ 4096 chars) — Dim text before the value.
+label = ""
+# prefix (string ≤ 4096 chars) — Text before the module.
+prefix = ""
+# suffix (string ≤ 4096 chars) — Text after the module.
+suffix = ""
+# hide_when_empty (bool) — Hide the module when it has nothing to show (else a dim `–`, `-` in the ascii set).
+hide_when_empty = true
+# max_width (integer ≤ 1024) — Cut the whole module (label, prefix and suffix included) to this many cells with `…`, before alignment and before the line is cut; 0 = unlimited.
+max_width = 0
+# say (`never` | `strained` | `always`) — When its line follows the face: `never`; `strained`, only while a rate limit, the context window or the session's length weighs on it; or `always`, the mood's line the rest of the time. [minimal="never" default="strained" full="always"]
+# say = "strained"
+# show_name (bool) — Show its name after the face. [minimal=false default=false full=true]
+# show_name = false
+# own_color (bool) — Draw the face in the colour chosen with `stockpot sous`, as one of the terminal's 16 colours (`cream` is the `face` colour). Off, the face is the `face` colour. [minimal=true default=true full=true]
+# own_color = true
+[modules.sous.colors]
+# face — The face, with `own_color` off or for a `cream` sous.
+face = "accent"
+# name — Its name.
+name = "text"
+# line — The line of a mood.
+line = "muted"
+# strained — The line while the session is strained.
+strained = "warn"
+
 # text.<name> — Static text in a box of fixed width; define any number as `[modules.text.<name>]`.
 # Place it on a line as "text.<name>"; any number may exist.
 # [modules.text.motd]

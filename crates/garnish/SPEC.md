@@ -21,7 +21,7 @@ do not notice it.
 - **Fast**: a warm tick averages < 3 ms (p99 < 8 ms) in release; cold < 30 ms.
 - **Never blocks**: anything slow (git ahead/behind, dirty state, optional
   `git fetch`) runs in a detached worker; the tick renders cached data.
-- **Composable**: 25 modules plus static text modules, any of them on any
+- **Composable**: 26 modules plus static text modules, any of them on any
   line, each with `minimal` / `default` / `full` presets; lines are columns
   of modules or stacks, with titles and boxes (§ 4.3).
 - **Beautiful**: Nerd Font glyphs, smooth gradient bars, framed lines, named
@@ -470,8 +470,8 @@ only 7-bit blank, is trimmed away).
 
 ### 3.7 Text modules
 
-The 25 built-in modules (§ 3.1–3.5, § 3.8) are the only ones that read the
-payload, a settings file or the cache, or run anything. **Text modules** are
+The 26 built-in modules (§ 3.1–3.5, § 3.8, § 3.9) are the only ones that
+read the payload, a settings file or the cache, or run anything. **Text modules** are
 the one user-defined kind: a fixed string in a box of configurable width,
 declared under `[modules.text.<name>]`, placed as `text.<name>`, any number
 of them; they run nothing, read no file, touch no cache.
@@ -551,6 +551,82 @@ color = "muted"
   the `session-badges` gallery preset (§ 12). Generated pages show
   `sandbox` and `voice` on from keys the pinned clock seeds (§ 9) and
   `account` with a note that the worker fills it in.
+
+### 3.9 The sous
+
+| id | shows | minimal | default | full | refresh |
+|---|---|---|---|---|---|
+| `sous` | the machine's sous (stockpot's companion) | its face | its face, and a line while the session is strained | its face, its name and a line always | 0 (two small files, read at most once per tick) |
+
+**Why a 26th module.** The set stays fixed (§ 1): `sous` is no plugin kind
+and runs nothing. It was added on 2026-12-27 because garnish is drawn as
+part of stockpot, whose companion has a face made for one row, and what the
+sous has to react to in a status line (context filling up, a long session,
+a rate limit running out) is the payload this crate already parses. Its
+drawings, moods and every line it can say are the `sous` crate's (a path
+dependency: no network, no process); garnish reads its two inputs and
+places the answer.
+
+- **Whose.** Every machine has one sous: its species and the colour and
+  eyes it was born with come from a hash of the machine's id, and its name,
+  colour, eyes and manner are what `stockpot sous` keeps. Only when the
+  module is placed, and once however often, the tick reads `SOUS_SEED`
+  (set and not blank, it stands in for the id and no id file is read), else
+  `/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the host name
+  (`/etc/hostname`, `/proc/sys/kernel/hostname`), 4 KiB of a file at most;
+  then `${XDG_CONFIG_HOME:-~/.config}/stockpot/sous.json`, 64 KiB at most
+  (an empty or relative `XDG_CONFIG_HOME` is ignored, § 5). Both go through
+  `read_regular`. The id and its hash are never printed, cached or logged.
+  A choices file that is missing, too long or not a JSON object gives the
+  sous as it was born; an id file over the cap gives no sous at all, since
+  one made of part of it would be somebody else's.
+- **No program.** On macOS the id is only to be had by running `ioreg`, so
+  there the module shows nothing unless `SOUS_SEED` is set
+  (`hide_when_empty = false` prints the placeholder of § 3.6): a seed made
+  of anything else would be another sous than the one `stockpot sous`
+  shows.
+- **What it makes of the session**, from the payload and the tick's clock
+  alone (the rule and the thresholds are `sous::status`'s): the fuller of
+  `rate_limits.five_hour` and `seven_day` at 90 % or more, else
+  `context_window.used_percentage` at 80 % or more, else
+  `cost.total_duration_ms` of three hours or more; none of those, it is
+  asleep before 06:00 local and otherwise in the mood of the hour.
+  Percentages are rounded as `whole` prints them. `spend_limit` is left
+  out: it can sit at its ceiling for the rest of a month, and a face that
+  worries for weeks says nothing.
+- **Options.** `say = "never" | "strained" | "always"`: when its line
+  follows the face: never, only while something presses on it (here, one
+  of the three that weigh on the session), or always (the mood's line the
+  rest of the time). A line is one
+  of the `sous` crate's hardcoded ones, 44 cells at most, in the manner its
+  person chose; a `quiet` sous has none. `show_name` puts its name after
+  the face. `own_color` (default on) draws the face in the colour its
+  person chose, as one of the 16 ANSI colours so that it follows the
+  terminal's palette (`cream` is `colors.face`); off, the face is
+  `colors.face`. The line is `colors.line`, or `colors.strained` while the
+  session is.
+- **Motion.** With animations on (§ 4.2) an unstrained face goes through
+  its mood's frames by the tick's clock (a blink for one second in nine,
+  a snore at night); frozen, and for every strained face, it is one frame.
+  A species' face is as wide in every frame.
+- **Pinned renders** (docs, goldens, the setup screen's pinned pane) draw a
+  sample sous made of a fixed seed and read nothing (§ 9).
+- Not in a built-in preset's rows or a gallery preset: add it to a row by
+  hand or in `garnish setup`.
+- **A caller's own row.** `stockpot line` shows the sous in the row it
+  draws under garnish's, and `[modules.sous]` decides that too.
+  `render::tick` hands its caller `say`, `show_name`, `own_color` and the
+  tick's day and hour (`modules::sous::Aside`), made of the config and the
+  clock with nothing read. It hands over nothing when the table says
+  `enabled = false`, or when a row of the config already places `sous`:
+  one face is enough. The caller reads the sous itself (`Whose::find`, the
+  same two reads, so a plain `garnish` tick without the module still reads
+  neither) and draws by the same rule (`Shown::of`), told what else it
+  knows. There a failed check and a day's work done press on the sous as a
+  strain does, so under `say = "strained"` its line follows then too; the
+  module never sees either, because the payload carries neither. The
+  table's colours are not handed over: that row is painted in its caller's
+  own.
 
 ## 4. Configuration
 
@@ -1434,7 +1510,7 @@ per-module render cost.
   worker, which still writes its entry; 32 concurrent ticks → one worker;
   GC bounds.
 - **Config matrix**: every preset × icon set × fixture, every frame style,
-  one module per line (25 rows, `hide_empty_lines = false`) and all on one
+  one module per line (26 rows, `hide_empty_lines = false`) and all on one
   (cut with `…`) → no panic, right line count, width ≤ `COLUMNS − 4`;
   goldens under `tests/golden/` (`UPDATE_GOLDEN=1` regenerates), rendered
   `--color never` unless a config fixture's `# color:` says otherwise
@@ -1495,6 +1571,7 @@ per-module render cost.
 | `GARNISH_NO_SPAWN` | record intended worker spawns instead of spawning |
 | `GARNISH_COLUMNS` | width override when `COLUMNS` is absent |
 | `GARNISH_FOOTER_COLUMNS` | not a test hook but a real input, listed here with the rest: the footer row's measured width in cells (§ 2.1), set by a Claude Code plugin; a whole number of at least 10 counts, anything else is ignored |
+| `SOUS_SEED` | not a test hook either: the `sous` crate's stand-in for the machine's id (§ 3.9), read only when the `sous` module is placed; every test that runs the binary with the module placed sets it, and `XDG_CONFIG_HOME` to a directory of its own |
 | `GARNISH_DEBUG` | write `<cache>/debug.log` |
 | `GARNISH_ANIMATE` | `0` freezes every animation at frame 0 for the session and cuts a ticker line with `…` (§ 4.2) |
 | `GARNISH_MANAGED_SETTINGS` | the managed settings file read first in the settings chain (§ 2.3, § 4.2, `doctor`) instead of the platform's (`/etc/claude-code/managed-settings.json`; on macOS `/Library/Application Support/ClaudeCode/managed-settings.json`), without the platform's `managed-settings.d` drop-ins and without any beside it (§ 4); empty means no managed file, which every test that runs the binary sets, and a relative path is ignored (§ 4) |
@@ -1676,7 +1753,7 @@ ordinary `garnish.toml` of § 4.
   or last saved), so an undone edit leaves nothing to save and `q` does
   not ask. The hint bar is a row of buttons, a click pressing its key.
 - **Module picker.** Fuzzy and initialism search (`sy` → `sync`, `sn` →
-  `session_name`) over the 25 ids, the config's `text.<name>` tables and
+  `session_name`) over the 26 ids, the config's `text.<name>` tables and
   *New text module…*, each with its `garnish modules` summary; the new
   entry asks a name (§ 3.7 rule), creates the table with schema defaults
   and opens its form. Removing a text module's last placement (chip, line,

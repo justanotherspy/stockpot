@@ -159,6 +159,7 @@ right   = ["limit5h", "limit7d", "cost"]
 | session | `session` `api` `cache` `clock` |
 | identity | `session_name` `vim` `agent` `lines` |
 | harness | `version` `sandbox` `voice` `account` |
+| company | `sous` |
 | yours | `text.<name>`: a fixed string in a box, any number of them |
 
 The harness group reports on Claude Code itself: `version` prints the
@@ -168,6 +169,33 @@ while Bash sandboxing or voice dictation is on in your settings, and
 cached module, refreshed in the background). Between modules,
 `[frame] separator_color` paints every separator in a theme role, a colour,
 or `inherit` (the colour of the module before it).
+
+`sous` is the face of this machine's sous, the companion `stockpot sous`
+shows whole. It is in no preset, so add it to a row yourself:
+
+```toml
+[[row]]
+modules = ["model", "context"]
+right   = ["sous"]
+
+[modules.sous]
+say       = "strained"   # never | strained | always
+show_name = false
+```
+
+The face is a few plain characters, such as `(o_o)`. It looks worried,
+and says a short line, while a rate limit is nearly used up, the context
+window is nearly full or the session has run for three hours; before six
+in the morning it sleeps. It costs two small file reads a tick and starts
+no program. On macOS it needs `SOUS_SEED` set, because the machine's id
+cannot be read from a file there.
+
+`stockpot line` shows the same sous at the end of the row it adds under
+these, in whatever room the time and the checks leave, and there it also
+speaks up when a check has failed or the day's work is done. The table
+above decides that row too: `enabled = false` under `[modules.sous]`
+takes the sous out of it, and a config that puts `sous` on a row of its
+own shows it there and not twice.
 
 A text module is the one thing you define yourself: plain text (escape
 sequences are stripped) in a box of fixed width, so it doubles as a

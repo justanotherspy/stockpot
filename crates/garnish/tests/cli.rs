@@ -2251,3 +2251,61 @@ fn reserve_writes_the_one_key_and_keeps_the_rest_of_the_file() {
         assert_eq!(read(), text, "left as it was");
     }
 }
+
+/// SPEC § 3.9: the `sous` module through the binary. `SOUS_SEED` stands in
+/// for the machine's id, the choices come from stockpot's directory under
+/// `XDG_CONFIG_HOME`, the payload decides the face, and a choices file
+/// that is no such file never costs the row: the sous is then as born.
+#[test]
+fn the_sous_module_draws_the_sous_of_the_seed_and_its_choices() {
+    use sous::{Mood, Seed, Sous, Strain, Today, prefs::Prefs};
+    const SEED: &str = "pepper-7f3a";
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let xdg = home.join("xdg");
+    let choices = xdg.join("stockpot").join("sous.json");
+    std::fs::create_dir_all(choices.parent().unwrap()).unwrap();
+    let config = home.join("g.toml");
+    let rows = "color = \"never\"\n[frame]\nstyle = \"none\"\nfill = false\n[[row]]\nmodules = [\"sous\"]\n[modules.sous]\nshow_name = true\n";
+    std::fs::write(&config, rows).unwrap();
+    let env = [("SOUS_SEED", SEED), ("XDG_CONFIG_HOME", xdg.to_str().unwrap()), ("TZ", "UTC")];
+    let calm = include_str!("fixtures/payloads/subscription-full.json");
+    let full = include_str!("fixtures/payloads/ctx-1m-96.json");
+    let row = |payload: &str| tick(&config, home, payload, &env).trim_end().to_owned();
+
+    // The sous `stockpot sous` shows for that seed, by the crate's own rule.
+    let seed =
+        || Seed::quiet(&|name| (name == "SOUS_SEED").then(|| SEED.to_owned()), &|_| None).unwrap();
+    let face = |me: &Sous, frame| me.face(frame).lines.remove(0);
+    let born = Sous::of(seed(), Prefs::default());
+    // `GARNISH_NOW` is 16:00 UTC on 2025-02-01, the first second of a count.
+    let today = Today::at(jiff::civil::date(2025, 2, 1), 16);
+    let as_born = format!("{} {}", face(&born, Mood::Steady.frame()), born.name);
+    assert_eq!(row(calm), as_born);
+
+    // No choices that can be read: a directory in the file's place, text
+    // that is not JSON, JSON that is not an object.
+    std::fs::create_dir(&choices).unwrap();
+    assert_eq!(row(calm), as_born);
+    std::fs::remove_dir(&choices).unwrap();
+    for junk in ["not json", "[1, 2]", ""] {
+        std::fs::write(&choices, junk).unwrap();
+        assert_eq!(row(calm), as_born, "{junk:?}");
+    }
+
+    // Its person's choices, and a session that weighs on it.
+    std::fs::write(&choices, "{\"name\": \"Roux\", \"manner\": \"dry\"}").unwrap();
+    let mine = Sous::of(seed(), Prefs::parse("{\"name\": \"Roux\", \"manner\": \"dry\"}"));
+    assert_eq!(row(calm), format!("{} Roux", face(&mine, Mood::Steady.frame())));
+    let said = mine.said_of(Strain::Context, &today);
+    assert_ne!(said, "");
+    assert_eq!(row(full), format!("{} Roux {said}", face(&mine, Strain::Context.frame())));
+
+    // The seed is never in the row, and another seed keeps the same choices.
+    assert!(!row(full).contains("7f3a") && !row(calm).contains("7f3a"));
+    let other =
+        [("SOUS_SEED", "salt-91bc"), ("XDG_CONFIG_HOME", xdg.to_str().unwrap()), ("TZ", "UTC")];
+    let salted = tick(&config, home, calm, &other);
+    assert!(salted.trim_end().ends_with(" Roux") && !salted.contains("91bc"), "{salted}");
+}

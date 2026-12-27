@@ -659,7 +659,7 @@ fn toml_list(items: &[String]) -> String {
 
 /// The fixture that shows a module best, where it is not the
 /// `subscription-full` every other sample renders from.
-const SAMPLE_FIXTURES: [(&str, &str); 8] = [
+const SAMPLE_FIXTURES: [(&str, &str); 9] = [
     ("branch", "worktree-session"),
     ("worktree", "worktree-session"),
     ("pr", "pr-approved"),
@@ -668,6 +668,8 @@ const SAMPLE_FIXTURES: [(&str, &str); 8] = [
     ("vim", "vim"),
     ("agent", "agent"),
     ("style", "output-style"),
+    // A context window at 96%: the default preset has a line to show.
+    ("sous", "ctx-1m-96"),
 ];
 
 /// The modules that show a settings key (SPEC § 3.8), whose samples are
@@ -1126,7 +1128,7 @@ fn top_level_section(o: &mut String) {
     );
     let _ = writeln!(
         o,
-        "| `reserve_right` | integer 0–{} | `{}` | Cells kept free on the right of every row for what stands beside the prompt, which narrows Claude Code's footer without telling the command: `14` for `/buddy`, `12` for stockpot's pot, `26` for both. `garnish reserve buddy\\|pot\\|both\\|off\\|N` writes it. Never more than half the row; not applied while `GARNISH_FOOTER_COLUMNS` carries the measured width (see [Environment](#environment)). |",
+        "| `reserve_right` | integer ≤ {} | `{}` | Cells kept free on the right of every row for what stands beside the prompt, which narrows Claude Code's footer without telling the command: `14` for `/buddy`, `12` for stockpot's pot, `26` for both. `garnish reserve buddy\\|pot\\|both\\|off\\|N` writes it. Never more than half the row; not applied while `GARNISH_FOOTER_COLUMNS` carries the measured width (see [Environment](#environment)). |",
         crate::config::MAX_CELLS,
         d.reserve_right
     );
@@ -1430,6 +1432,11 @@ fn environment_section(o: &mut String) {
     let _ = writeln!(
         o,
         "| `NO_COLOR` | Disables escape codes under `color = \"auto\"` when set and not empty (no-color.org). |"
+    );
+    let _ = writeln!(
+        o,
+        "| `{}` | Read only when the [`sous`](modules/sous.md) module is placed: text that stands in for the machine's id, so the sous is the one that text makes and no id file is read. The only way to have a sous in the status line on macOS. `stockpot sous` reads the same variable. |",
+        ::sous::seed::SEED_ENV
     );
     let _ = writeln!(
         o,

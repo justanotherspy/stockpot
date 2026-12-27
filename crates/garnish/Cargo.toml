@@ -19,6 +19,9 @@ rayon = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: `garnish install` must not reorder the user's settings.json keys.
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
+# The `sous` module (SPEC § 3.9): the companion's drawings, moods and lines.
+# A workspace crate that runs nothing and uses no network.
+sous = { path = "../sous" }
 # preserve_order: `setup` edits the file as a table and writes it back in the
 # order it was written (indexmap is already in the tree through serde_json).
 toml = { version = "1.1.5", features = ["preserve_order"] }
