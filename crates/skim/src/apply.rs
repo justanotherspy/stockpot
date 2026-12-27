@@ -227,6 +227,17 @@ fn after(
                     )
                 }
                 (Act::Comment, Err(_)) => format!("The comment is at {}", said("html_url")),
+                (Act::Review, read) => {
+                    let state = said("state").to_lowercase().replace('_', " ");
+                    let state = if state.is_empty() { "sent".to_owned() } else { state };
+                    match read {
+                        Ok(pull) if pull.merged => format!(
+                            "Your review of {name} is in ({state}), and it is merged. {}",
+                            said("html_url")
+                        ),
+                        _ => format!("Your review of {name} is in ({state}). {}", said("html_url")),
+                    }
+                }
                 (_, Ok(_)) => match session.pull_now(&step.owner, &step.repo, *number) {
                     Ok((pull, _)) if pull.merged => {
                         format!("{name} is approved, and it is merged.")

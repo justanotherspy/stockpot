@@ -11,6 +11,7 @@ use shuck_gh::write::{MergeMethod, Request};
 use crate::{
     load::PullDetail,
     model::{Kind, PullSummary, Readiness, Repo, Verdict},
+    pending::{self, Pending},
 };
 
 /// What kind of change a step makes.
@@ -23,6 +24,9 @@ pub enum Act {
     Approve,
     /// Comment on a pull request.
     Comment,
+    /// Submit a review of a pull request: a verdict, a summary and the
+    /// comments on lines, in one request.
+    Review,
     /// Change a setting of the repository.
     Fix,
 }
@@ -302,20 +306,144 @@ pub struct Acts {
     pub merge: Option<Option<MergeMethod>>,
     /// Comment on it with this text.
     pub comment: Option<String>,
+    /// Submit a review of it.
+    pub review: Option<Reviewing>,
     /// Only if its head is still this commit (a full id, or its start).
     pub head: Option<String>,
+}
+
+/// A review to submit: what `skim pr --review` asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reviewing {
+    /// What it says of the pull request as a whole.
+    pub verdict: pending::Verdict,
+    /// The review's own text.
+    pub summary: String,
+    /// The comments on lines that were kept for this pull request, with
+    /// the commit they were written against.
+    pub pending: Pending,
 }
 
 impl Acts {
     /// Whether anything was asked for.
     #[must_use]
     pub const fn any(&self) -> bool {
-        self.approve || self.merge.is_some() || self.comment.is_some()
+        self.approve || self.merge.is_some() || self.comment.is_some() || self.review.is_some()
     }
 }
 
+/// Why a review cannot be planned as it stands, or the step that submits
+/// it. The comments go in the same request as the verdict, so one that
+/// GitHub would refuse costs the whole review: such a review is held here.
+fn review_step(detail: &PullDetail, asked: &Reviewing, alone: Vec<String>) -> Result<Step, String> {
+    let pull = &detail.summary;
+    let name = detail.name();
+    let notes = &asked.pending.notes;
+    let summary = asked.summary.trim();
+    let written_at = asked.pending.head_sha.as_str();
+    if !notes.is_empty() && !written_at.is_empty() && written_at != pull.head_sha {
+        return Err(format!(
+            "Your {} comment(s) were written at {} and its head is now {}. Open it in the screen (stockpot ui, Repos) to keep or drop them.",
+            notes.len(),
+            short_sha(written_at),
+            short_sha(&pull.head_sha)
+        ));
+    }
+    let lost = asked.pending.lost(&detail.files);
+    if !lost.is_empty() {
+        let lines: Vec<String> =
+            lost.iter().map(|note| format!("{}:{}", note.path, note.line)).collect();
+        return Err(format!(
+            "{} comment(s) are on lines that are not in the diff ({}). Drop or move them first.",
+            lost.len(),
+            lines.join(", ")
+        ));
+    }
+    match asked.verdict {
+        pending::Verdict::RequestChanges if summary.is_empty() => {
+            return Err(
+                "A review that requests changes needs a summary: add --summary TEXT.".to_owned()
+            );
+        }
+        pending::Verdict::Comment if summary.is_empty() && notes.is_empty() => {
+            return Err(
+                "A review that only comments needs a summary (--summary TEXT) or a comment on a line."
+                    .to_owned(),
+            );
+        }
+        // The same door as a bare approval: see below.
+        pending::Verdict::Approve
+            if pull.readiness.state == Readiness::Held && !pull.auto_merge.is_empty() =>
+        {
+            return Err(format!(
+                "Auto-merge is armed ({}), so an approval could merge it, and it is held: {}",
+                pull.auto_merge, pull.readiness.why
+            ));
+        }
+        _ => {}
+    }
+    let draft = asked.pending.draft(asked.verdict, summary);
+    let request = Request::review(&detail.owner, &detail.repo, pull.number, &pull.head_sha, &draft)
+        .map_err(|e| e.to_string())?;
+    let files: std::collections::BTreeSet<&str> =
+        draft.comments.iter().map(|note| note.path.as_str()).collect();
+    let on = match (draft.comments.len(), files.len()) {
+        (0, _) => "No comments on lines.".to_owned(),
+        (n, 1) => format!("{n} comment(s) on lines of 1 file."),
+        (n, f) => format!("{n} comment(s) on lines of {f} files."),
+    };
+    Ok(Step {
+        owner: detail.owner.clone(),
+        repo: detail.repo.clone(),
+        act: Act::Review,
+        title: format!(
+            "submit a review on {name}: {}, {}",
+            asked.verdict.says(),
+            match draft.comments.len() {
+                1 => "1 comment".to_owned(),
+                n => format!("{n} comments"),
+            }
+        ),
+        detail: format!(
+            "At {}. {on} {}",
+            short_sha(&pull.head_sha),
+            if summary.is_empty() {
+                "No summary.".to_owned()
+            } else {
+                format!("A summary of {} character(s).", summary.chars().count())
+            }
+        ),
+        request,
+        risk: match asked.verdict {
+            pending::Verdict::Approve if pull.auto_merge.is_empty() => {
+                "Your approval may be the last thing a merge was waiting for.".to_owned()
+            }
+            pending::Verdict::Approve => format!(
+                "Auto-merge is armed ({}): GitHub may merge it as soon as you approve.",
+                pull.auto_merge
+            ),
+            pending::Verdict::RequestChanges => {
+                "It blocks the merge until you approve or the review is dismissed.".to_owned()
+            }
+            pending::Verdict::Comment => {
+                "Everyone who watches the pull request is told.".to_owned()
+            }
+        },
+        reversible: true,
+        undo: "Dismiss the review on GitHub, and edit or delete its comments there. That does not undo a merge it allowed."
+            .to_owned(),
+        ground: Ground::Pull {
+            number: pull.number,
+            head_sha: pull.head_sha.clone(),
+            must: Must::Open,
+        },
+        command: alone,
+    })
+}
+
 /// The plan for what was asked of one pull request: the comment first,
-/// then the approval, then the merge. `command` is what the person typed.
+/// then the review or the approval, then the merge. `command` is what the
+/// person typed.
 #[must_use]
 pub fn pull_actions(detail: &PullDetail, acts: &Acts, command: &[String]) -> Plan {
     let pull = &detail.summary;
@@ -367,6 +495,16 @@ pub fn pull_actions(detail: &PullDetail, acts: &Acts, command: &[String]) -> Pla
             Err(e) => held.push(Held { subject: format!("comment on {name}"), why: e.to_string() }),
         }
     }
+    if let Some(asked) = &acts.review {
+        let mut flags = vec!["--review", asked.verdict.word()];
+        if !asked.summary.trim().is_empty() {
+            flags.extend(["--summary", asked.summary.trim()]);
+        }
+        match review_step(detail, asked, alone(&flags)) {
+            Ok(step) => steps.push(step),
+            Err(why) => held.push(Held { subject: format!("review {name}"), why }),
+        }
+    }
     // An approval can be the last thing an armed auto-merge waits for, so
     // approving what is held would merge it by another door.
     let armed_and_held = pull.readiness.state == Readiness::Held && !pull.auto_merge.is_empty();
@@ -412,15 +550,15 @@ pub fn pull_actions(detail: &PullDetail, acts: &Acts, command: &[String]) -> Pla
             Err(e) => held.push(Held { subject: format!("approve {name}"), why: e.to_string() }),
         }
     }
+    let approves = acts.approve
+        || acts.review.as_ref().is_some_and(|r| r.verdict == pending::Verdict::Approve);
     if let Some(asked) = acts.merge {
         match merge_step(owner, repo, pull, &detail.merge_methods, asked) {
             Ok(step) => steps.push(step),
-            Err(why) if acts.approve && pull.readiness.state == Readiness::Blocked => {
-                held.push(Held {
-                    subject: format!("merge {name}"),
-                    why: format!("{why} Apply the approval, then plan the merge again."),
-                })
-            }
+            Err(why) if approves && pull.readiness.state == Readiness::Blocked => held.push(Held {
+                subject: format!("merge {name}"),
+                why: format!("{why} Apply the approval, then plan the merge again."),
+            }),
             Err(why) => held.push(Held { subject: format!("merge {name}"), why }),
         }
     }
@@ -649,7 +787,7 @@ mod tests {
             approve: true,
             merge: Some(None),
             comment: Some("looks right".into()),
-            head: None,
+            ..Acts::default()
         };
         let plan = pull_actions(&detail(Readiness::Ready), &acts, &pr_typed());
         let lines: Vec<_> = plan.steps.iter().map(|s| s.request.line()).collect();
@@ -672,6 +810,112 @@ mod tests {
             plan.steps[0].command.join("|"),
             format!("skim|pr|o/r#12|--comment|looks right|--head|{}|--apply", sha('a'))
         );
+    }
+
+    /// A pull request whose diff is one file with an added, a removed and
+    /// an unchanged line, and a review of it with a comment on each.
+    fn reviewed(verdict: pending::Verdict, summary: &str) -> (PullDetail, Acts) {
+        let mut d = detail(Readiness::Blocked);
+        d.files = vec![crate::diff::FileDiff {
+            path: "src/a.rs".into(),
+            hunks: crate::diff::parse("@@ -1,2 +1,2 @@\n one\n-two\n+2"),
+            ..crate::diff::FileDiff::default()
+        }];
+        let mut kept = Pending::new("o", "r", 12, &sha('a'));
+        kept.put("src/a.rs", 2, "RIGHT", "why 2?");
+        kept.put("src/a.rs", 2, "LEFT", "two was fine");
+        let asked = Reviewing { verdict, summary: summary.to_owned(), pending: kept };
+        (d, Acts { review: Some(asked), ..Acts::default() })
+    }
+
+    #[test]
+    fn a_review_is_one_request_with_the_verdict_the_summary_and_every_comment() {
+        let (d, acts) = reviewed(pending::Verdict::RequestChanges, "not yet");
+        let plan = pull_actions(&d, &acts, &pr_typed());
+        assert!(plan.held.is_empty() && !plan.short, "{:?}", plan.held);
+        let [step] = plan.steps.as_slice() else { panic!("{:?}", plan.steps) };
+        assert_eq!(step.act, Act::Review);
+        assert_eq!(step.title, "submit a review on o/r#12: request changes, 2 comments");
+        assert_eq!(step.request.line(), "POST /repos/o/r/pulls/12/reviews");
+        let body = step.request.body.as_ref().unwrap();
+        assert_eq!(body["event"], "REQUEST_CHANGES");
+        assert_eq!(body["body"], "not yet");
+        assert_eq!(body["commit_id"], sha('a'));
+        let sent: Vec<_> = body["comments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c["path"].as_str().unwrap(),
+                    c["line"].as_u64().unwrap(),
+                    c["side"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(sent, [("src/a.rs", 2, "RIGHT"), ("src/a.rs", 2, "LEFT")]);
+        assert_eq!(step.ground, Ground::Pull { number: 12, head_sha: sha('a'), must: Must::Open });
+        assert!(step.reversible);
+        assert_eq!(
+            step.command.join("|"),
+            format!(
+                "skim|pr|o/r#12|--review|request-changes|--summary|not yet|--head|{}|--apply",
+                sha('a')
+            )
+        );
+        // What would be sent is part of the digest: one more word in a
+        // comment is another plan.
+        let (d2, mut acts2) = reviewed(pending::Verdict::RequestChanges, "not yet");
+        acts2.review.as_mut().unwrap().pending.put("src/a.rs", 2, "RIGHT", "why 2 here?");
+        assert_ne!(pull_actions(&d2, &acts2, &pr_typed()).digest, plan.digest);
+    }
+
+    #[test]
+    fn a_review_github_would_refuse_is_held_with_the_reason() {
+        let why = |d: &PullDetail, acts: &Acts| {
+            let plan = pull_actions(d, acts, &pr_typed());
+            assert!(plan.steps.is_empty() && plan.short, "{:?}", plan.steps);
+            assert_eq!(plan.held[0].subject, "review o/r#12");
+            plan.held[0].why.clone()
+        };
+        // A comment on a line that is not in the diff.
+        let (d, mut acts) = reviewed(pending::Verdict::Comment, "");
+        acts.review.as_mut().unwrap().pending.put("src/a.rs", 90, "RIGHT", "where?");
+        assert_eq!(
+            why(&d, &acts),
+            "1 comment(s) are on lines that are not in the diff (src/a.rs:90). Drop or move them first."
+        );
+        // Comments written against another head.
+        let (d, mut acts) = reviewed(pending::Verdict::Comment, "");
+        acts.review.as_mut().unwrap().pending.head_sha = sha('b');
+        assert!(
+            why(&d, &acts).starts_with(
+                "Your 2 comment(s) were written at bbbbbbb and its head is now aaaaaaa."
+            )
+        );
+        // Requesting changes with nothing said, and a comment that says nothing.
+        let (d, acts) = reviewed(pending::Verdict::RequestChanges, "  ");
+        assert!(why(&d, &acts).starts_with("A review that requests changes needs a summary"));
+        let (d, mut acts) = reviewed(pending::Verdict::Comment, "");
+        acts.review.as_mut().unwrap().pending.notes.clear();
+        assert!(why(&d, &acts).starts_with("A review that only comments needs a summary"));
+        // An approving review is an approval: the armed and held rule holds.
+        let (mut d, acts) = reviewed(pending::Verdict::Approve, "");
+        d.summary.readiness.state = Readiness::Held;
+        d.summary.auto_merge = "squash".into();
+        assert!(why(&d, &acts).starts_with("Auto-merge is armed (squash)"));
+    }
+
+    #[test]
+    fn an_approving_review_with_no_comments_is_planned_and_a_merge_waits_for_it() {
+        let (d, mut acts) = reviewed(pending::Verdict::Approve, "");
+        acts.review.as_mut().unwrap().pending.notes.clear();
+        acts.merge = Some(None);
+        let plan = pull_actions(&d, &acts, &pr_typed());
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].title, "submit a review on o/r#12: approve, 0 comments");
+        assert!(plan.steps[0].request.body.as_ref().unwrap().get("comments").is_none());
+        assert!(plan.held[0].why.ends_with("Apply the approval, then plan the merge again."));
     }
 
     #[test]

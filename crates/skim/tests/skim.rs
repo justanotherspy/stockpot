@@ -23,6 +23,7 @@ use skim::{
     hold::Config,
     load::{Session, Wants},
     model::{Kind, Readiness, Verdict},
+    pending::{Pending, Verdict as PendingVerdict},
     plan::{self, MergeOptions},
 };
 
@@ -230,10 +231,21 @@ impl World {
                 Reply::json(&json!({"merged": true, "sha": sha('f'), "message": "Pull Request successfully merged"}).to_string())
             }
             ("POST", ["repos", "o", "r", "pulls", n, "reviews"]) => {
-                if let Some(pull) = self.pulls.get_mut(&number(n)) {
+                let body: Value = serde_json::from_str(&seen.body).unwrap();
+                let state = match body["event"].as_str() {
+                    Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
+                    Some("COMMENT") => "COMMENTED",
+                    _ => "APPROVED",
+                };
+                if let Some(pull) = self.pulls.get_mut(&number(n))
+                    && state == "APPROVED"
+                {
                     pull["mergeable_state"] = json!("clean");
                 }
-                Reply::json(r#"{"id": 1, "state": "APPROVED"}"#)
+                Reply::json(
+                    &json!({"id": 1, "state": state, "html_url": format!("https://github.com/o/r/pull/{n}#pullrequestreview-1")})
+                        .to_string(),
+                )
             }
             ("POST", ["repos", "o", "r", "issues", n, "comments"]) => {
                 if let Some(pull) = self.pulls.get_mut(&number(n)) {
@@ -307,10 +319,20 @@ impl Fake {
     }
 
     fn skim_in(&self, dir: &Path, words: &[&str]) -> (Result<(), String>, String) {
+        self.run(self.session(), dir, words)
+    }
+
+    /// [`Self::skim`] with pending reviews kept under `state`.
+    fn skim_kept(&self, state: &Path, words: &[&str]) -> (Result<(), String>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        self.run(self.session().with_state(Some(state.to_owned())), dir.path(), words)
+    }
+
+    fn run(&self, session: Session, dir: &Path, words: &[&str]) -> (Result<(), String>, String) {
         let cli =
             Top::try_parse_from(std::iter::once("skim").chain(words.iter().copied())).unwrap().cli;
         let mut out = Vec::new();
-        let done = skim::run_in(&cli, &self.session(), dir, &mut out).map_err(|e| format!("{e:#}"));
+        let done = skim::run_in(&cli, &session, dir, &mut out).map_err(|e| format!("{e:#}"));
         (done, String::from_utf8(out).unwrap())
     }
 }
@@ -846,6 +868,165 @@ fn a_head_that_is_not_the_one_named_changes_nothing() {
     assert!(done.is_err());
     assert!(text.contains("A rebase merge is not allowed here (allowed: squash)."), "{text}");
     assert!(fake.writes().is_empty());
+}
+
+// ── A review with comments on lines ──────────────────────────────────────
+
+/// A review of pull request 1 kept under `state`: a comment on the added
+/// line and one on the removed line of `Cargo.lock`.
+fn kept_review(state: &Path, head: char) -> Pending {
+    let mut kept = Pending::new("o", "r", 1, &sha(head));
+    kept.put("Cargo.lock", 2, "RIGHT", "why c?");
+    kept.put("Cargo.lock", 2, "LEFT", "b was fine");
+    kept.summary = "two questions".to_owned();
+    kept.verdict = Some(PendingVerdict::RequestChanges);
+    kept.save(state).unwrap();
+    kept
+}
+
+#[test]
+fn a_kept_review_is_shown_with_the_pull_request_and_nothing_is_sent() {
+    let fake = Fake::start(busy());
+    let state = tempfile::tempdir().unwrap();
+    kept_review(state.path(), 'a');
+    let (done, text) = fake.skim_kept(state.path(), &["pr", "o/r#1"]);
+    done.unwrap();
+    assert!(
+        text.contains(
+            "Your review, not sent (2 comments)\n  Cargo.lock:2  why c?\n  Cargo.lock:2 (old)  b was fine\n  verdict: request changes\n  summary: two questions\n  See the plan that sends it: stockpot skim pr o/r#1 --review request-changes"
+        ),
+        "{text}"
+    );
+    let (_, json) = fake.skim_kept(state.path(), &["pr", "o/r#1", "--json"]);
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["pending"]["notes"][1]["side"], "LEFT");
+    // Without a place to keep reviews there is nothing to show.
+    assert!(!fake.skim(&["pr", "o/r#1"]).1.contains("Your review"));
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn a_review_is_a_plan_then_one_request_and_then_it_is_no_longer_pending() {
+    let fake = Fake::start(busy());
+    let state = tempfile::tempdir().unwrap();
+    kept_review(state.path(), 'a');
+    let (done, text) =
+        fake.skim_kept(state.path(), &["pr", "o/r#1", "--review", "request-changes"]);
+    done.unwrap();
+    assert!(text.contains(" 1. submit a review on o/r#1: request changes, 2 comments"), "{text}");
+    assert!(text.contains("      sends  POST /repos/o/r/pulls/1/reviews"), "{text}");
+    let head = sha('a');
+    assert!(
+        text.trim_end().ends_with(&format!(
+            "Nothing was changed. To run this plan: stockpot skim pr o/r#1 --review request-changes --summary 'two questions' --head {head} --apply --expect {}",
+            digest_in(&text)
+        )),
+        "{text}"
+    );
+    assert!(fake.writes().is_empty());
+    let kept = Pending::path(state.path(), "o", "r", 1).unwrap();
+    assert!(kept.exists(), "a plan sends nothing and drops nothing");
+
+    let digest = digest_in(&text);
+    let (done, text) = fake.skim_kept(
+        state.path(),
+        &[
+            "pr",
+            "o/r#1",
+            "--review",
+            "request-changes",
+            "--head",
+            &head,
+            "--apply",
+            "--expect",
+            &digest,
+        ],
+    );
+    done.unwrap();
+    assert_eq!(fake.writes(), ["POST /repos/o/r/pulls/1/reviews"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&fake.stub.writes()[0].body).unwrap(),
+        json!({
+            "commit_id": head, "event": "REQUEST_CHANGES", "body": "two questions",
+            "comments": [
+                {"path": "Cargo.lock", "line": 2, "side": "RIGHT", "body": "why c?"},
+                {"path": "Cargo.lock", "line": 2, "side": "LEFT", "body": "b was fine"},
+            ],
+        })
+    );
+    assert!(
+        text.contains(
+            "Your review of o/r#1 is in (changes requested). https://github.com/o/r/pull/1#pullrequestreview-1"
+        ),
+        "{text}"
+    );
+    assert!(!kept.exists(), "what was sent is not pending any more");
+    // Asked again, there are no comments left to send twice.
+    let (done, text) =
+        fake.skim_kept(state.path(), &["pr", "o/r#1", "--review", "comment", "--apply"]);
+    assert!(done.is_err());
+    assert!(text.contains("A review that only comments needs a summary"), "{text}");
+    assert_eq!(fake.writes().len(), 1);
+}
+
+#[test]
+fn a_review_whose_comments_moved_or_changed_is_not_sent() {
+    let fake = Fake::start(busy());
+    let state = tempfile::tempdir().unwrap();
+    let mut kept = kept_review(state.path(), 'a');
+    let (_, text) = fake.skim_kept(state.path(), &["pr", "o/r#1", "--review", "comment"]);
+    let digest = digest_in(&text);
+    // One more word after the plan was shown: the digest no longer fits.
+    kept.put("Cargo.lock", 2, "RIGHT", "why c, really?");
+    kept.save(state.path()).unwrap();
+    let (done, text) = fake.skim_kept(
+        state.path(),
+        &["pr", "o/r#1", "--review", "comment", "--apply", "--expect", &digest],
+    );
+    assert!(done.unwrap_err().contains("The plan is not the one you were shown"), "{text}");
+    // The pull request moved under the comments.
+    fake.change(|w| {
+        w.pulls.get_mut(&1).unwrap()["head"]["sha"] = json!(sha('9'));
+        w.checks.insert(sha('9'), "success");
+    });
+    let (done, text) =
+        fake.skim_kept(state.path(), &["pr", "o/r#1", "--review", "comment", "--apply"]);
+    assert!(done.is_err());
+    assert!(
+        text.contains("Your 2 comment(s) were written at aaaaaaa and its head is now 9999999."),
+        "{text}"
+    );
+    // A kept file that does not parse stops a review, and is left alone.
+    let path = Pending::path(state.path(), "o", "r", 1).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    let (done, _) =
+        fake.skim_kept(state.path(), &["pr", "o/r#1", "--review", "approve", "--apply"]);
+    assert!(done.unwrap_err().contains("is not a pending review"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    assert!(fake.skim_kept(state.path(), &["pr", "o/r#1"]).0.is_ok(), "looking still works");
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn an_approving_review_and_a_merge_are_two_requests_in_order() {
+    let fake = Fake::start(busy());
+    let state = tempfile::tempdir().unwrap();
+    let (done, text) = fake.skim_kept(
+        state.path(),
+        &["pr", "o/r#1", "--review", "approve", "--summary", "thanks", "--merge", "--apply"],
+    );
+    done.unwrap();
+    assert_eq!(fake.writes(), ["POST /repos/o/r/pulls/1/reviews", "PUT /repos/o/r/pulls/1/merge"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&fake.stub.writes()[0].body).unwrap(),
+        json!({"commit_id": sha('a'), "event": "APPROVE", "body": "thanks"})
+    );
+    assert!(text.contains("Your review of o/r#1 is in (approved)."), "{text}");
+    // --approve and --review are two ways to say one thing.
+    assert!(
+        Top::try_parse_from(["skim", "pr", "o/r#1", "--approve", "--review", "approve"]).is_err()
+    );
+    assert!(Top::try_parse_from(["skim", "pr", "o/r#1", "--summary", "x"]).is_err());
 }
 
 // ── Posture and its fixes ────────────────────────────────────────────────

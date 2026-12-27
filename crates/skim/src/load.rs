@@ -20,7 +20,10 @@ use std::{
 use color_eyre::eyre::{Report, Result, WrapErr as _, eyre};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shuck_core::model::{Review, SecuritySeverity, SourceStatus};
+use shuck_core::{
+    distil,
+    model::{FailedStep, Review, SecuritySeverity, SourceStatus},
+};
 use shuck_gh::{
     gh::{Client, api_message, api_status},
     pulls::{Checks, Pull},
@@ -117,6 +120,20 @@ pub struct PullDetail {
     pub unread: Vec<Unread>,
 }
 
+/// One failed job of a commit, with what its log says went wrong.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    /// The job, with its workflow: `CI / test`.
+    pub job: String,
+    /// The job's own name, which is the name of its check.
+    pub check: String,
+    /// The failing steps, each with its excerpt. Text from the log, not
+    /// yet made safe to print.
+    pub steps: Vec<FailedStep>,
+    /// Why there are no steps, when the log was not read.
+    pub note: String,
+}
+
 impl PullDetail {
     /// `owner/repo#12`.
     #[must_use]
@@ -166,6 +183,8 @@ pub struct Session {
     pub pause: Duration,
     /// How many repositories [`Session::many`] reads at once.
     pub workers: usize,
+    /// Where pending reviews are kept, when there is such a place.
+    pub state: Option<PathBuf>,
     /// Presets already fetched in this session, by name.
     presets: Mutex<HashMap<String, Option<Value>>>,
 }
@@ -179,8 +198,16 @@ impl Session {
             config,
             pause: Duration::from_millis(700),
             workers: 6,
+            state: None,
             presets: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The same session, keeping pending reviews under `dir`.
+    #[must_use]
+    pub fn with_state(mut self, dir: Option<PathBuf>) -> Self {
+        self.state = dir;
+        self
     }
 
     /// A session for the person at the keyboard: the token from the
@@ -192,7 +219,8 @@ impl Session {
         let token = shuck_gh::token::resolve("")?;
         let dir = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
         let path = hold::config_path(dir("XDG_CONFIG_HOME"), dir("HOME"));
-        Ok(Self::new(Client::new(&token), Config::load(path.as_deref())?))
+        Ok(Self::new(Client::new(&token), Config::load(path.as_deref())?)
+            .with_state(crate::keep::state_dir_env()))
     }
 
     /// The repositories of `owner` that are not archived, most recently
@@ -728,6 +756,60 @@ impl Session {
             renovate,
             alerts,
         }
+    }
+
+    /// Why the checks of a commit failed: every failed Actions job of
+    /// `sha`, its log read and distilled by shuck's distiller into the
+    /// failing steps and the lines around each error. A log costs a
+    /// download each, so at most `limit` jobs are read; the rest come back
+    /// by name with no steps.
+    ///
+    /// # Errors
+    /// When the jobs of the commit cannot be listed.
+    pub fn failures(
+        &self,
+        owner: &str,
+        name: &str,
+        sha: &str,
+        limit: usize,
+    ) -> Result<Vec<Failure>> {
+        let jobs = self.client.list_jobs(owner, name, sha)?;
+        Ok(jobs
+            .failed
+            .into_iter()
+            .enumerate()
+            .map(|(at, job)| {
+                let label = if job.workflow_name.is_empty() {
+                    job.name.clone()
+                } else {
+                    format!("{} / {}", job.workflow_name, job.name)
+                };
+                if at >= limit {
+                    return Failure { job: label, check: job.name, ..Failure::default() };
+                }
+                match self.client.job_log(owner, name, job.id) {
+                    Ok(raw_log) => Failure {
+                        job: label,
+                        steps: distil::ci_failure(&distil::Input {
+                            job_name: job.name.clone(),
+                            job_conclusion: job.conclusion.clone(),
+                            steps: job.steps.clone(),
+                            raw_log,
+                            options: distil::Options::default(),
+                        })
+                        .failed_steps,
+                        check: job.name,
+                        note: String::new(),
+                    },
+                    Err(e) => Failure {
+                        job: label,
+                        check: job.name,
+                        steps: Vec::new(),
+                        note: format!("its log could not be read ({})", unread("the log", &e).why),
+                    },
+                }
+            })
+            .collect())
     }
 
     /// The posture checks of one repository, read now: what a fix is

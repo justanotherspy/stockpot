@@ -14,13 +14,19 @@
 //!   carry the exact request and the command that applies it alone.
 //! - [`apply::apply`] runs a plan. It is the one place that sends a write.
 //! - [`show`] prints all of it, made safe for a terminal.
+//! - [`pending`] is a review being written: comments on lines, a verdict
+//!   and a summary, kept in a file until `skim pr --review` submits them
+//!   in one request. [`keep`] is where such files live and how they are
+//!   written.
 
 pub mod apply;
 mod cli;
 pub mod diff;
 pub mod hold;
+pub mod keep;
 pub mod load;
 pub mod model;
+pub mod pending;
 pub mod plan;
 pub mod posture;
 pub mod ready;

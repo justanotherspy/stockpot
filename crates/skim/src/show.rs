@@ -15,6 +15,7 @@ use crate::{
     diff::{FileDiff, LineKind},
     load::PullDetail,
     model::{Alerts, Check, PullSummary, Repo, Verdict},
+    pending::Pending,
     plan::{Plan, canonical},
 };
 
@@ -508,6 +509,56 @@ pub fn pull(out: &mut impl Write, detail: &PullDetail, diff: Option<&str>) -> io
         }
     }
     Ok(())
+}
+
+/// The review of `detail` that was written and not sent: its comments on
+/// lines, the verdict and the summary, and the line that plans sending it.
+///
+/// # Errors
+/// When `out` cannot be written.
+pub fn pending(out: &mut impl Write, detail: &PullDetail, pending: &Pending) -> io::Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "\nYour review, not sent ({})",
+        plural(pending.notes.len(), "comment", "comments")
+    )?;
+    let head = &detail.summary.head_sha;
+    if !pending.notes.is_empty() && !pending.head_sha.is_empty() && &pending.head_sha != head {
+        writeln!(
+            out,
+            "  written at {}, and the head is now {}: the lines may have moved",
+            short_sha(&one_line(&pending.head_sha)),
+            short_sha(&one_line(head))
+        )?;
+    }
+    for note in &pending.notes {
+        let side = if note.side == "LEFT" { " (old)" } else { "" };
+        let off = if note.is_on(&detail.files) { "" } else { "  [not in the diff now]" };
+        writeln!(
+            out,
+            "  {}:{}{side}  {}{off}",
+            one_line(&note.path),
+            note.line,
+            one_line(&note.body)
+        )?;
+    }
+    if let Some(verdict) = pending.verdict {
+        writeln!(out, "  verdict: {}", verdict.says())?;
+    }
+    if !pending.summary.trim().is_empty() {
+        writeln!(out, "  summary: {}", one_line(pending.summary.trim()))?;
+    }
+    let words = [
+        "skim".to_owned(),
+        "pr".to_owned(),
+        detail.name(),
+        "--review".to_owned(),
+        pending.verdict.unwrap_or_default().word().to_owned(),
+    ];
+    writeln!(out, "  See the plan that sends it: {}", command_line(&words))
 }
 
 fn source_words(name: &str, count: usize, source: &SecuritySource) -> String {

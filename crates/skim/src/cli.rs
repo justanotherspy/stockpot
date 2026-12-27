@@ -21,7 +21,8 @@ use crate::{
     apply::{self, StepReport},
     load::{PullDetail, Session, Wants},
     model::Repo,
-    plan::{self, Acts, MergeOptions, Plan},
+    pending::{Pending, Verdict},
+    plan::{self, Acts, Ground, MergeOptions, Plan, Reviewing},
     show,
 };
 
@@ -171,8 +172,14 @@ pub struct PrArgs {
     #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
     pub diff: Option<String>,
     /// Plan to approve it
-    #[arg(long)]
+    #[arg(long, conflicts_with = "review")]
     pub approve: bool,
+    /// Plan to submit a review, with the comments on lines you kept in the screen
+    #[arg(long, value_name = "VERDICT", value_enum)]
+    pub review: Option<Verdict>,
+    /// With --review: the review's own text (default: the one kept with the comments)
+    #[arg(long, value_name = "TEXT", requires = "review")]
+    pub summary: Option<String>,
     /// Plan to merge it: --merge, or --merge=squash, --merge=merge, --merge=rebase
     #[arg(
         long,
@@ -231,6 +238,9 @@ struct Answer<'a> {
     failed: Vec<Failed>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pull: Option<&'a PullDetail>,
+    /// A review of that pull request that was written and not sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending: Option<&'a Pending>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan: Option<&'a Plan>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,6 +427,20 @@ fn carry_out(
         });
     }
     let report = apply::apply(session, made);
+    // A review that went in takes its pending comments with it: they are
+    // on GitHub now, and sending them again would say everything twice.
+    for (step, _) in made
+        .steps
+        .iter()
+        .zip(&report)
+        .filter(|(step, sent)| step.act == plan::Act::Review && sent.outcome.is_done())
+    {
+        if let (Some(dir), Ground::Pull { number, .. }) = (&session.state, &step.ground)
+            && let Err(e) = Pending::forget(dir, &step.owner, &step.repo, *number)
+        {
+            writeln!(out, "The review was sent, but its pending copy is still here: {e:#}")?;
+        }
+    }
     if json {
         show::json(out, &Answer { plan: Some(made), report: Some(&report), ..answer })?;
     } else {
@@ -529,21 +553,47 @@ fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> R
     let (target, diff) = target_and_diff(args)?;
     let (owner, repo, number) = pull_target(dir, target)?;
     let detail = session.pull(&owner, &repo, number)?;
+    // What was kept in the screen for this pull request. A file that does
+    // not parse stops a review here, and only tells when just looking.
+    let kept = match &session.state {
+        Some(dir) => Pending::load(dir, &owner, &repo, number),
+        None => Ok(None),
+    };
+    let (review, waiting) = match args.review {
+        Some(verdict) => {
+            let pending = kept?
+                .unwrap_or_else(|| Pending::new(&owner, &repo, number, &detail.summary.head_sha));
+            let summary = args.summary.clone().unwrap_or_else(|| pending.summary.clone());
+            (Some(Reviewing { verdict, summary, pending }), None)
+        }
+        None => (None, kept.ok().flatten()),
+    };
     let acts = Acts {
         approve: args.approve,
         merge: args.merge.map(How::method),
         comment: args.comment.clone(),
+        review,
         head: args.head.clone(),
     };
-    let answer = Answer { schema: show::SCHEMA, pull: Some(&detail), ..Answer::default() };
+    let answer = Answer {
+        schema: show::SCHEMA,
+        pull: Some(&detail),
+        pending: waiting.as_ref(),
+        ..Answer::default()
+    };
     if !acts.any() {
         if args.change.apply {
-            bail!("--apply needs something to do: --approve, --merge or --comment TEXT");
+            bail!(
+                "--apply needs something to do: --approve, --review VERDICT, --merge or --comment TEXT"
+            );
         }
         if args.json {
             show::json(out, &answer)?;
         } else {
             show::pull(out, &detail, diff)?;
+            if let Some(pending) = &waiting {
+                show::pending(out, &detail, pending)?;
+            }
         }
         return Ok(());
     }
@@ -551,6 +601,12 @@ fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> R
     typed.push(detail.name());
     if let Some(text) = &args.comment {
         typed.extend(["--comment".to_owned(), text.clone()]);
+    }
+    if let Some(asked) = &acts.review {
+        typed.extend(["--review".to_owned(), asked.verdict.word().to_owned()]);
+        if !asked.summary.trim().is_empty() {
+            typed.extend(["--summary".to_owned(), asked.summary.trim().to_owned()]);
+        }
     }
     if args.approve {
         typed.push("--approve".to_owned());
