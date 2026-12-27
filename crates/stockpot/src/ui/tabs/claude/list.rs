@@ -42,6 +42,11 @@ const SOURCE: &str = "claude.plugins.source";
 /// The last choice of the marketplaces: one that is not known yet.
 const ANOTHER: &str = "Add a marketplace";
 
+/// What is said to an address that carries a secret.
+const SECRET_IN_ADDRESS: &str = "That address carries a password, a token or a query, and a \
+                                 secret never goes on a command line. Give the plain address \
+                                 and let a git credential helper hold the secret.";
+
 /// What a list is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -1021,6 +1026,11 @@ impl View for List {
                 if source.is_empty() {
                     return Act::None;
                 }
+                // The address ends up on a command line, so one with a
+                // secret in it is not even kept in the plan.
+                if pantry::mask::url(source) != source {
+                    return Act::Say(SECRET_IN_ADDRESS.to_owned(), Tone::Warn);
+                }
                 self.toggle(Change::AddMarketplace {
                     source: source.to_owned(),
                     scope: Scope::User,
@@ -1260,6 +1270,19 @@ mod tests {
             page.planned.last(),
             Some(&Change::AddMarketplace { source: "dan/more".into(), scope: Scope::User })
         );
+        // An address with a secret in it is refused before it is kept anywhere.
+        let planned = page.planned.len();
+        for secret in
+            ["https://dan:hunter2@example.com/more.git", "https://example.com/m?key=hunter2"]
+        {
+            let Act::Say(why, Tone::Warn) = page.reply(&Reply::Text(SOURCE, secret.into()), &cx)
+            else {
+                panic!("{secret} was taken")
+            };
+            assert!(why.contains("command line") && !why.contains("hunter2"), "{why}");
+        }
+        assert_eq!(page.planned.len(), planned);
+        assert!(!drawn(&mut page, 120, 30, &cx).contains("hunter2"));
         // The other lists leave these answers alone.
         let mut hooks = List::new(Kind::Hooks, kitchen.shared());
         assert!(matches!(hooks.reply(&Reply::Picked(MARKET, 0), &cx), Act::None));
