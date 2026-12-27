@@ -187,6 +187,11 @@ fn command(args: &Thaw) -> String {
     }
     let flags = [(args.overwrite, "--overwrite"), (args.passphrase_stdin, "--passphrase-stdin")];
     words.extend(flags.iter().filter(|(on, _)| *on).map(|(_, flag)| (*flag).to_owned()));
+    // A path may begin with a dash, and must not be read as an option then:
+    // a file called --overwrite would turn the plan into another one.
+    if args.items.iter().any(|item| item.starts_with('-')) {
+        words.push("--".to_owned());
+    }
     words.extend(args.items.iter().map(|item| quoted(item)));
     words.join(" ")
 }
@@ -800,6 +805,9 @@ mod tests {
             "stockpot thaw --apply --from /media/dan/safe --snapshot abcd --overwrite keys \
              '.config/my app'"
         );
+        // A path that looks like an option stays a path.
+        let odd = Thaw { items: vec!["keys".into(), "--overwrite".into()], ..Thaw::default() };
+        assert_eq!(command(&odd), "stockpot thaw --apply -- keys --overwrite");
     }
 
     #[test]
