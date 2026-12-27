@@ -162,7 +162,10 @@ garlic setup --remove-hooks
 ```
 
 It removes only garlic's own entries and leaves the rest of your settings
-alone. The plugin also notices leftover hooks and offers to remove them. Having
+alone. A `settings.json` that is not valid JSON is not touched: garlic says
+what is wrong with it and exits 1, and so does a plain `garlic setup` that
+takes the plugin, since the hooks may still be in there. Fix the file and run
+it again. The plugin also notices leftover hooks and offers to remove them. Having
 both does not double your time (the day's total is a union of intervals, and a
 repeated event adds nothing), but you would get each nudge twice.
 
