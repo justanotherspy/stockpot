@@ -39,6 +39,11 @@ file's section for it. `WORKLOG.md` holds the day-by-day detail.
 - The fetch needs git 2.26 or later, the first that says which file a
   setting comes from. With an older git it is refused and `garnish doctor`
   says so.
+- With an empty or relative entry in `PATH` (`.`, a leading `:`), the
+  fetch could run a file called `ssh` from the repository: garnish found
+  `git` on the absolute entries only, but git looked for its own helpers on
+  all of them, in the repository's directory. Every git that garnish runs
+  now gets the absolute entries only.
 - A failed fetch no longer removes temporary packs it did not write. Every
   `tmp_pack_*` written since the fetch began that no visible process had
   open was removed after any failure, which could take the pack of a

@@ -1288,7 +1288,9 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   through `git::run_program` (pipes drained on threads, 1 MiB stdout and
   64 KiB stderr kept, the rest discarded; kill on timeout: 2 s local, 300 s
   `fetch`, 20 s off Linux). `git` is the first executable on an *absolute* `PATH` entry,
-  looked up once. Every call clears `core.fsmonitor`, sets
+  looked up once, and is given a `PATH` of the absolute entries only: it
+  starts ssh, credential helpers and a shell by name in the repository,
+  where an empty or relative entry is a file the checkout ships. Every call clears `core.fsmonitor`, sets
   `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`
   (no lazy fetch running the repository's `uploadpack`; honoured since the
   May 2024 security releases), and removes `GIT_DIR`, `GIT_WORK_TREE`,

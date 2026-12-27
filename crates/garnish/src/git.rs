@@ -1083,6 +1083,21 @@ fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     )
 }
 
+/// A `PATH` for a child that runs in a repository: the absolute entries of
+/// `path`, in their order.
+///
+/// git starts programs of its own by name (ssh, a credential helper, the
+/// shell of an alias) and finds them as [`find_program`] must not: an empty
+/// or relative entry is the directory git runs in, so `<repository>/ssh`
+/// would run. With no absolute entry left it is the usual two directories,
+/// since an empty `PATH` is the current directory to some systems.
+fn absolute_path(path: &std::ffi::OsStr) -> std::ffi::OsString {
+    std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
+        .ok()
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or_else(|| "/usr/bin:/bin".into())
+}
+
 /// `git`, looked up once per process by [`find_program`].
 fn git_program() -> Result<&'static Path, String> {
     static GIT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -1202,8 +1217,8 @@ fn drain<R: std::io::Read + Send + 'static>(
 /// fake gits). Its stdin is null and both pipes are drained with a cap,
 /// git's environment is cut down to the repository `cwd` names (no
 /// `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or kin from the harness),
-/// and git is told never to prompt, lock optionally, fetch lazily or
-/// translate.
+/// its `PATH` to the absolute entries (`absolute_path`), and git is told
+/// never to prompt, lock optionally, fetch lazily or translate.
 ///
 /// # Errors
 /// When the program cannot be started or waited on, times out, or (with
@@ -1248,6 +1263,14 @@ fn run_watched(
     }
     for (key, value) in env {
         cmd.env(key, value);
+    }
+    let path = env
+        .iter()
+        .rev()
+        .find_map(|(key, value)| (*key == "PATH").then(|| value.to_os_string()))
+        .or_else(|| std::env::var_os("PATH"));
+    if let Some(path) = path {
+        cmd.env("PATH", absolute_path(&path));
     }
     let mut child = cmd.spawn().map_err(Failure::Start)?;
     // Drain both pipes on their own threads: a child that writes more than
@@ -1498,9 +1521,9 @@ const fn fetch_args(remote: &str) -> [&str; 8] {
 ///   that fails makes ssh ask a program instead, and fail (OpenSSH 8.4 and
 ///   later; an older ssh ignores both).
 ///
-/// - the ssh command is the user's own ([`own_ssh`]), given in a variable
+/// - the ssh command is the user's own (`own_ssh`), given in a variable
 ///   that beats the file. Hooks, `core.askPass` and
-///   `core.alternateRefsCommand` are off, and only [`FETCH_PROTOCOLS`] are
+///   `core.alternateRefsCommand` are off, and only `FETCH_PROTOCOLS` are
 ///   allowed, which leaves out `ext::` and `core.gitProxy` whatever the
 ///   user's own list allows;
 /// - some settings cannot be overridden from outside, only seen: a remote
@@ -1510,11 +1533,14 @@ const fn fetch_args(remote: &str) -> [&str; 8] {
 ///   the `--upload-pack` given here, and `http.*` and `credential.*` have
 ///   more keys than anyone can list. So git is first asked for every setting
 ///   with its scope and for the remote's address, and the fetch is refused
-///   when the repository's own settings hold one of these ([`steered`],
-///   [`helper_of`]). [`FETCH_PINS`] stands behind that. The user's own
+///   when the repository's own settings hold one of these (`steered`,
+///   `helper_of`). `FETCH_PINS` stands behind that. The user's own
 ///   settings are used as git reads them, wherever they are kept: nothing of
 ///   theirs is copied to a command line, where another user of the machine
-///   could read it and a failure would quote it.
+///   could read it and a failure would quote it;
+/// - a fetch killed at the timeout has the temporary packs it was receiving
+///   removed, those its own processes had open and no others
+///   (`open_partial_packs`).
 ///
 /// # Errors
 /// Propagates git failures; refuses a remote that is not a plain name, and
@@ -2882,6 +2908,37 @@ mod tests {
         assert_eq!(find_program("plain", Some(bin.as_os_str())), None, "not executable");
         assert_eq!(find_program("tool.d", Some(bin.as_os_str())), None, "a directory");
         assert_eq!(find_program("tool", None), None);
+    }
+
+    /// git starts its own helpers by name (ssh, a credential helper, the
+    /// shell), from the `PATH` it is given, in the repository. An empty or
+    /// relative entry there is that repository: a file the checkout ships.
+    #[test]
+    fn the_programs_git_starts_are_not_looked_up_in_the_repository() {
+        let (d, work) = repo();
+        let ran = d.path().join("ran");
+        let theirs = format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", ran.display());
+        std::fs::create_dir(work.join("tools")).unwrap();
+        script(&work, "ssh", &theirs);
+        script(&work.join("tools"), "ssh", &theirs);
+        git(&work, &["remote", "add", "far", "ssh://example.invalid/x.git"]);
+        let path = std::env::var("PATH").unwrap();
+        for relative in [format!(".:{path}"), format!(":{path}"), format!("tools:{path}")] {
+            let mut here = Ambient { ssh: None, ..sealed(d.path(), "") };
+            here.extra.push(("PATH", relative.clone().into()));
+            assert!(fetch_as(&work, "far", Duration::from_secs(10), &here).is_err());
+            assert!(!ran.exists(), "PATH={relative} ran the repository's ssh");
+        }
+        let says = script(d.path(), "says-path", "#!/bin/sh\nprintf '%s' \"$PATH\"\n");
+        let path_given = |path: &str| {
+            let env = [("PATH", std::ffi::OsStr::new(path))];
+            let t = Duration::from_secs(5);
+            let finished = run_program(&says, &work, &[], &env, t, Stdout::Read).unwrap();
+            String::from_utf8(finished.stdout).unwrap()
+        };
+        assert_eq!(path_given(".:/usr/bin::bin:/bin:"), "/usr/bin:/bin");
+        assert_eq!(path_given("/usr/bin:/bin"), "/usr/bin:/bin");
+        assert_eq!(path_given(".:bin"), "/usr/bin:/bin");
     }
 
     /// The dirty check never hashes a worktree file, so a filter driver
