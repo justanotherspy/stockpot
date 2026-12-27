@@ -161,7 +161,7 @@ pub const ENTRIES: &[Entry] = &[
         BACKUPS,
         "Backup plan",
         &["freeze", "--plan"],
-        "What a backup would hold and what it would skip.",
+        "What a backup would hold, where it would go and what it would skip. Writes nothing.",
         &[
             field(
                 "groups",
@@ -169,18 +169,35 @@ pub const ENTRIES: &[Entry] = &[
                 "none picked: those from last time",
             ),
             field("include", Kind::Text("--include"), "one more file or folder in your home"),
+            field("to", Kind::Text("--to"), "the backup folder; empty for the last one used"),
+            JSON,
         ],
     ),
     asking(
         show(
             BACKUPS,
             "Back up",
-            &["freeze"],
-            "Back up into an encrypted folder and check it. It asks for the passphrase.",
+            &["freeze", "--apply"],
+            "Make the backup the plan shows and read all of it back. It asks for the passphrase \
+             unless the keyring keeps it.",
             &[
-                field("groups", Kind::Many(Some("--groups"), groups), "none picked: it asks"),
+                field(
+                    "groups",
+                    Kind::Many(Some("--groups"), groups),
+                    "none picked: those from last time",
+                ),
                 field("include", Kind::Text("--include"), "one more file or folder in your home"),
                 field("to", Kind::Text("--to"), "the backup folder; empty for the last one used"),
+                field(
+                    "keep passphrase",
+                    Kind::Switch("--keep-passphrase"),
+                    "leave the passphrase with the system keyring from this backup on",
+                ),
+                field(
+                    "when there",
+                    Kind::Switch("--when-there"),
+                    "when the backup folder is away, say so and stop without an error",
+                ),
             ],
         ),
         "Make a backup now?",
@@ -189,18 +206,62 @@ pub const ENTRIES: &[Entry] = &[
     asking(
         show(
             BACKUPS,
+            "Forget the passphrase",
+            &["freeze", "--forget-passphrase", "--apply"],
+            "Take the backup's passphrase out of the system keyring again. The backup stays as \
+             it is, and the next one asks for the passphrase.",
+            &[field("to", Kind::Text("--to"), "the backup folder; empty for the last one used")],
+        ),
+        "Take the passphrase out of the keyring?",
+        &[],
+    ),
+    show(
+        BACKUPS,
+        "Backups in the folder",
+        &["thaw", "--list"],
+        "The backups in the folder and what is in one. It asks for the passphrase unless the \
+         keyring keeps it.",
+        &[
+            field("from", Kind::Text("--from"), "the backup folder; empty for the last one used"),
+            field(
+                "snapshot",
+                Kind::Text("--snapshot"),
+                "an id from the list; empty for the newest",
+            ),
+            JSON,
+        ],
+    ),
+    show(
+        BACKUPS,
+        "Restore plan",
+        &["thaw", "--plan"],
+        "What a restore would bring back, where, and what is in its way. Writes nothing.",
+        &[
+            field("items", Kind::Words, "groups or paths, such as keys or .config/nvim"),
+            field(
+                "overwrite",
+                Kind::Switch("--overwrite"),
+                "plan to replace files that are there already",
+            ),
+            field("from", Kind::Text("--from"), "the backup folder; empty for the last one used"),
+            field("to", Kind::Text("--to"), "where files go; empty for a new folder in your home"),
+            field(
+                "snapshot",
+                Kind::Text("--snapshot"),
+                "an id from the list; empty for the newest",
+            ),
+            JSON,
+        ],
+    ),
+    asking(
+        show(
+            BACKUPS,
             "Restore",
-            &["thaw"],
-            "Restore a backup, all of it or a part. It asks for the passphrase.",
+            &["thaw", "--apply"],
+            "Restore a backup, all of it or a part. Files that are already there are kept: the \
+             Restore page is where they can be replaced, after a typed word.",
             &[
                 field("items", Kind::Words, "groups or paths, such as keys or .config/nvim"),
-                field("list", Kind::Switch("--list"), "only list the backups and what is in one"),
-                field("plan", Kind::Switch("--plan"), "only show what would be restored"),
-                field(
-                    "overwrite",
-                    Kind::Switch("--overwrite"),
-                    "replace files that are there already",
-                ),
                 field(
                     "from",
                     Kind::Text("--from"),
@@ -219,21 +280,22 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Restore files from a backup?",
-        &["--plan", "--list"],
+        &[],
     ),
     show(
         HARDWARE,
-        "Firmware",
-        &["stove"],
-        "Firmware updates that are waiting. Installs nothing.",
-        &[],
+        "Firmware plan",
+        &["stove", "--plan"],
+        "Firmware updates that are waiting and the checks that go before them. Installs nothing.",
+        &[field("devices", Kind::Words, "only these, by name or id"), JSON],
     ),
     asking(
         show(
             HARDWARE,
             "Update firmware",
             &["stove", "--apply"],
-            "Install firmware updates, after checking power and the last backup, and asking.",
+            "Install firmware updates, after the checks, a word about the last backup, and the \
+             word it asks you to type.",
             &[field("devices", Kind::Words, "only these, by name or id")],
         ),
         "Install firmware updates? The laptop may restart.",
