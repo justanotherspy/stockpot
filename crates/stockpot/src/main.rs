@@ -320,7 +320,8 @@ fn shared(cli: Cli) -> ExitCode {
         // A reader that stopped reading (`stockpot | head`) is not a failure.
         Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("stockpot: {e:#}");
+            // An error may quote a server or a file.
+            eprintln!("stockpot: {}", shuck_core::plain::plain(&format!("{e:#}")));
             ExitCode::from(2)
         }
     }

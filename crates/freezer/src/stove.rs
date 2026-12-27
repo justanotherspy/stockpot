@@ -315,10 +315,16 @@ fn fwupdmgr(program: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// Asks fwupd what is waiting, for as long as `limit`. Nothing on a machine
-/// without fwupd.
+/// Asks fwupd what is waiting, for as long as `limit`. A machine without
+/// fwupd is one where nothing is known, which is not the same as nothing
+/// waiting.
 pub(crate) fn waiting(limit: Duration) -> Result<Vec<Update>> {
-    on_path(FWUPD).map_or_else(|| Ok(Vec::new()), |fwupd| pending(&fwupd, Some(limit)))
+    waiting_by(on_path(FWUPD), limit)
+}
+
+fn waiting_by(fwupd: Option<PathBuf>, limit: Duration) -> Result<Vec<Update>> {
+    let fwupd = fwupd.ok_or_else(|| eyre!("not known, fwupd is not installed"))?;
+    pending(&fwupd, Some(limit))
 }
 
 /// Asks fwupd what is waiting, for as long as `limit` in all. Changes
@@ -618,6 +624,14 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_without_fwupd_is_not_one_with_nothing_waiting() {
+        let why = waiting_by(None, Duration::ZERO).unwrap_err().to_string();
+        assert!(why.contains("not known"), "{why}");
+        let laptop = crate::Laptop { firmware_note: Some(why), ..Default::default() };
+        assert_eq!(laptop.firmware_line(), "not known, fwupd is not installed");
+    }
 
     const JSON: &str = r#"Loading...
 {"Devices": [
