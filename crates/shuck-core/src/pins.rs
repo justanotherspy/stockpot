@@ -9,8 +9,7 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, HashMap},
     fmt::Write as _,
-    fs,
-    io::{self, Read as _},
+    fs, io,
     path::Path,
 };
 
@@ -20,6 +19,7 @@ use serde::Serialize;
 
 use crate::{
     Error, action,
+    files::{self, Refused},
     golang::{self, quote},
     semver,
 };
@@ -327,22 +327,17 @@ fn dir_entries(root: &Path, rel: &str, dirs: bool) -> Result<Vec<String>, Error>
 }
 
 fn add_file(out: &mut BTreeMap<String, Vec<u8>>, root: &Path, rel: String) -> Result<(), Error> {
-    let full = root.join(&rel);
-    let info = match fs::metadata(&full) {
-        Ok(info) => info,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(Error::new(format!("stat {rel}: {e}"))),
-    };
-    // A link can lead to a pipe or a device, which never ends.
-    if !info.is_file() || info.len() > MAX_WORKFLOW_FILE_SIZE {
-        return Ok(());
+    // A link can lead to a pipe or a device, which never ends, and the file
+    // can be swapped for one after any check of its path: the read itself
+    // refuses what is not a regular file of a sane size.
+    match files::read_regular(&root.join(&rel), MAX_WORKFLOW_FILE_SIZE) {
+        Ok(Some(data)) => {
+            out.insert(rel, data);
+            Ok(())
+        }
+        Ok(None) | Err(Refused::NotRegular | Refused::TooLarge(_)) => Ok(()),
+        Err(Refused::Io(e)) => Err(Error::new(format!("read {rel}: {e}"))),
     }
-    let mut data = Vec::new();
-    fs::File::open(&full)
-        .and_then(|file| file.take(MAX_WORKFLOW_FILE_SIZE).read_to_end(&mut data))
-        .map_err(|e| Error::new(format!("read {rel}: {e}")))?;
-    out.insert(rel, data);
-    Ok(())
 }
 
 fn is_yaml(name: &str) -> bool {
