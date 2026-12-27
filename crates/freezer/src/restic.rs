@@ -10,7 +10,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use serde::Deserialize;
 
-use crate::home::{Home, is_program, on_path, path_file, say, size};
+use crate::home::{Home, is_program, on_path, path_file, say, size, tool};
 
 /// The first restic whose restore can leave existing files alone.
 const OLDEST: (u32, u32) = (0, 17);
@@ -375,7 +375,7 @@ pub(crate) fn repo_in(dir: &Path) -> Option<PathBuf> {
 /// Bytes free on the disk of `dir`, when `df` can tell.
 pub(crate) fn free(dir: &Path) -> Option<u64> {
     let args = [OsStr::new("--output=avail"), OsStr::new("-B1"), dir.as_os_str()];
-    let out = Command::new("df").args(args).stderr(Stdio::null()).output().ok()?;
+    let out = tool("df")?.args(args).stderr(Stdio::null()).output().ok()?;
     String::from_utf8_lossy(&out.stdout).lines().nth(1)?.trim().parse().ok()
 }
 

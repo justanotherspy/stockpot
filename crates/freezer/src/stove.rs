@@ -6,18 +6,17 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::mpsc,
-    time::Duration,
+    process::Command,
+    time::{Duration, Instant},
 };
 
-use color_eyre::eyre::{Result, WrapErr as _, bail};
+use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use devup::plain;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     Freeze, Stove, ask, freeze,
-    home::{Home, on_path, quoted, say},
+    home::{Home, answer, on_path, quoted, say, tool},
     record::{Standing, standing},
 };
 
@@ -110,7 +109,7 @@ struct Row<'a> {
 /// and says why when nothing can be known.
 pub(crate) fn firmware(home: &Home, limit: Duration) -> Firmware {
     let command = command(&[]);
-    if on_path("fwupdmgr").is_none() {
+    if on_path(FWUPD).is_none() {
         let note = "fwupd is not installed here, and it is what updates firmware on Linux.";
         return Firmware {
             note: Some(note.into()),
@@ -157,20 +156,21 @@ fn command(devices: &[String]) -> String {
 }
 
 pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
-    if on_path("fwupdmgr").is_none() {
+    let Some(fwupd) = on_path(FWUPD) else {
         if args.json {
             say(serde_json::to_string_pretty(&firmware(home, Duration::ZERO))?);
             return Ok(());
         }
         bail!("fwupdmgr is not installed, and it is what updates firmware on Linux");
-    }
+    };
     if args.apply && !ask::someone() {
         bail!("--apply needs a terminal: firmware is never installed without asking");
     }
     if let Some(word) = args.word.as_deref().filter(|word| *word != WORD) {
         bail!("--word takes the word the last question asks for, and '{word}' is not it");
     }
-    let updates = pick(pending()?, &args.devices)?;
+    // Someone at a terminal waits for as long as they like.
+    let updates = pick(pending(&fwupd, None)?, &args.devices)?;
     let plan = look(home, updates, command(&args.devices));
     if args.json {
         return print_json(&plan);
@@ -277,12 +277,13 @@ fn backed_up(home: &Home, backup: Standing) -> Result<bool> {
 
 /// Lets fwupd install them, one at a time, with its own questions.
 fn install(updates: &[Update]) -> Result<()> {
+    let fwupd = on_path(FWUPD).ok_or_else(|| eyre!("fwupdmgr is no longer installed"))?;
     let mut failed = Vec::new();
     let mut done = 0;
     for update in updates {
         say(format_args!("\n{} {} -> {}", update.name, update.current, update.new));
         let status =
-            fwupdmgr(&["update", &update.id, "--no-reboot-check", "--no-unreported-check"])
+            fwupdmgr(&fwupd, &["update", &update.id, "--no-reboot-check", "--no-unreported-check"])
                 .status()
                 .wrap_err("running fwupdmgr")?;
         match status.code() {
@@ -302,8 +303,13 @@ fn install(updates: &[Update]) -> Result<()> {
     Ok(())
 }
 
-fn fwupdmgr(args: &[&str]) -> Command {
-    let mut command = Command::new("fwupdmgr");
+/// The program that speaks to fwupd.
+const FWUPD: &str = "fwupdmgr";
+
+/// A run of the fwupdmgr at `program`: the one found on PATH, by its whole
+/// path, and no other of that name.
+fn fwupdmgr(program: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
     // The words of its listing are read below.
     command.args(args).env("LC_ALL", "C.UTF-8");
     command
@@ -312,32 +318,29 @@ fn fwupdmgr(args: &[&str]) -> Command {
 /// Asks fwupd what is waiting, for as long as `limit`. Nothing on a machine
 /// without fwupd.
 pub(crate) fn waiting(limit: Duration) -> Result<Vec<Update>> {
-    if on_path("fwupdmgr").is_none() {
-        return Ok(Vec::new());
-    }
-    let (send, answer) = mpsc::channel();
-    std::thread::spawn(move || send.send(pending()));
-    answer.recv_timeout(limit).unwrap_or_else(|_| bail!("fwupd did not answer"))
+    on_path(FWUPD).map_or_else(|| Ok(Vec::new()), |fwupd| pending(&fwupd, Some(limit)))
 }
 
-/// Asks fwupd what is waiting. Changes nothing.
-fn pending() -> Result<Vec<Update>> {
+/// Asks fwupd what is waiting, for as long as `limit` in all. Changes
+/// nothing, and leaves no fwupdmgr running when the time is up.
+fn pending(fwupd: &Path, limit: Option<Duration>) -> Result<Vec<Update>> {
+    let started = Instant::now();
     let ask = |json: bool| {
         let mut command =
-            fwupdmgr(&["get-updates", "--no-unreported-check", "--no-metadata-check"]);
+            fwupdmgr(fwupd, &["get-updates", "--no-unreported-check", "--no-metadata-check"]);
         if json {
             command.arg("--json");
         }
-        command.stdin(Stdio::null()).output().wrap_err("running fwupdmgr")
+        let left = limit.map(|limit| limit.saturating_sub(started.elapsed()));
+        answer(&mut command, left)?.ok_or_else(|| eyre!("fwupd did not answer"))
     };
     let out = ask(true)?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    match out.status.code() {
+    let text = out.out;
+    match out.code {
         Some(0) => {}
         Some(NOTHING) => return Ok(Vec::new()),
         _ => {
-            let why = String::from_utf8_lossy(&out.stderr);
-            let why = if why.trim().is_empty() { text } else { why };
+            let why = if out.err.trim().is_empty() { &text } else { &out.err };
             bail!("fwupd cannot say what is waiting: {}", plain(why.trim()));
         }
     }
@@ -346,7 +349,7 @@ fn pending() -> Result<Vec<Update>> {
     if updates.iter().any(|update| update.urgency.is_none())
         && let Ok(out) = ask(false)
     {
-        let known = urgencies(&String::from_utf8_lossy(&out.stdout));
+        let known = urgencies(&out.out);
         for update in &mut updates {
             let key = (update.id.clone(), update.new.clone());
             update.urgency = update.urgency.take().or_else(|| known.get(&key).cloned());
@@ -505,9 +508,10 @@ impl Machine {
             .lines()
             .any(|line| !line.trim_start().starts_with('#') && line.contains("tpm2-device="))
             || on_path("clevis-luks-list").is_some();
-        let disks = Command::new("lsblk").args(["--noheadings", "--output", "FSTYPE"]).output();
+        let disks = tool("lsblk")
+            .and_then(|mut lsblk| lsblk.args(["--noheadings", "--output", "FSTYPE"]).output().ok());
         machine.luks =
-            disks.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("crypto_LUKS"));
+            disks.is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains("crypto_LUKS"));
         machine.secure_boot = fs::read_dir(root.join("sys/firmware/efi/efivars"))
             .into_iter()
             .flatten()
@@ -671,6 +675,50 @@ MAKER 123
         let listing = "Device ID: aa11\nNew version: 1.2\nUrgency: Hi\x1b[5mgh\n";
         let known = urgencies(listing);
         assert_eq!(known.get(&("aa11".into(), "1.2".into())).map(String::as_str), Some("Hi[5mgh"));
+    }
+
+    /// A stand-in for fwupdmgr that runs `script`.
+    fn fwupd(dir: &Path, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("fwupdmgr");
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// The Home tab asks every minute: a fwupd that hangs is given up on in
+    /// the time it was given, for both of its questions together.
+    #[test]
+    fn a_fwupd_that_does_not_answer_is_not_waited_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hangs = fwupd(tmp.path(), "exec sleep 60");
+        let started = Instant::now();
+        let said = pending(&hangs, Some(Duration::from_millis(300))).unwrap_err();
+        assert_eq!(format!("{said:#}"), "fwupd did not answer");
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// The program that was found is the one that is asked, with what it
+    /// says on both streams read.
+    #[test]
+    fn what_is_waiting_is_asked_of_the_fwupdmgr_that_was_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let json = tmp.path().join("json");
+        fs::write(&json, JSON).unwrap();
+        let script = format!(
+            "case \"$*\" in *--json*) cat '{}';; *) echo 'Device ID: aa11'; echo 'New version: 1.2'; \
+             echo 'Urgency: High';; esac",
+            json.display()
+        );
+        let updates = pending(&fwupd(tmp.path(), &script), Some(Duration::from_secs(120))).unwrap();
+        let names: Vec<_> = updates.iter().map(|update| update.name.as_str()).collect();
+        assert_eq!(names, ["Engine", "Reader"]);
+        assert_eq!(updates[0].urgency.as_deref(), Some("High"));
+
+        let refuses = fwupd(tmp.path(), "echo 'no \x1b[2Jdaemon' >&2; exit 1");
+        let said = pending(&refuses, None).unwrap_err();
+        assert_eq!(format!("{said:#}"), "fwupd cannot say what is waiting: no [2Jdaemon");
+        assert!(pending(&fwupd(tmp.path(), "exit 2"), None).unwrap().is_empty());
     }
 
     #[test]

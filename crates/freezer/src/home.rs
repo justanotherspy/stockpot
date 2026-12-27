@@ -3,12 +3,14 @@
 use std::{
     ffi::OsStr,
     fs,
-    io::Write as _,
+    io::{Read, Write as _},
     os::unix::{
         ffi::OsStrExt as _,
         fs::{DirBuilderExt as _, PermissionsExt as _},
     },
     path::{Component, Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
@@ -108,8 +110,82 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// Whether this name is an executable on `PATH`.
 pub(crate) fn on_path(tool: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(tool)).find(|file| is_program(file))
+    search(&std::env::var_os("PATH")?, tool)
+}
+
+/// `tool` in the folders `path` lists. One that is not absolute is passed
+/// by: what it names depends on where someone stands, and a checkout could
+/// put a `restic` there to be handed the passphrase.
+fn search(path: &OsStr, tool: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(tool))
+        .find(|file| is_program(file))
+}
+
+/// A command that runs `tool` by the full path it has on PATH, so that the
+/// one that was found is the one that runs.
+pub(crate) fn tool(tool: &str) -> Option<Command> {
+    on_path(tool).map(Command::new)
+}
+
+/// What a program printed, and how it ended.
+pub(crate) struct Said {
+    /// Its exit code, when it ended by itself.
+    pub code: Option<i32>,
+    /// What it wrote to stdout.
+    pub out: String,
+    /// What it wrote to stderr.
+    pub err: String,
+}
+
+/// Runs `command` with nothing to read, and takes what it prints. With a
+/// `limit`, a program that is still going by then is stopped and waited for,
+/// and the answer is `None`: whoever asks again every minute leaves no
+/// program behind each time.
+pub(crate) fn answer(command: &mut Command, limit: Option<Duration>) -> Result<Option<Said>> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .wrap_err_with(|| format!("running {}", command.get_program().to_string_lossy()))?;
+    heard(child, limit)
+}
+
+/// What `child` has said by the time it ends, or `None` once `limit` has
+/// passed and it was stopped.
+fn heard(mut child: Child, limit: Option<Duration>) -> Result<Option<Said>> {
+    // Read as it goes: a program with much to say must not wait for us.
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    };
+    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let started = Instant::now();
+    let status = loop {
+        let Some(limit) = limit else { break child.wait()? };
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Ok(Some(Said {
+        code: status.code(),
+        out: out.join().unwrap_or_default(),
+        err: err.join().unwrap_or_default(),
+    }))
 }
 
 /// Whether `file` can be run.
@@ -254,6 +330,49 @@ mod tests {
         assert_eq!(size(1500), "1.5 kB");
         assert_eq!(size(999_999), "1.0 MB");
         assert_eq!(size(30_000_000_000), "30.0 GB");
+    }
+
+    /// A program is found in the absolute folders of PATH, and in no other.
+    #[test]
+    fn a_folder_on_the_path_that_is_not_absolute_is_passed_by() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        fs::write(dir.join("restic"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(dir.join("restic"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(dir.join("notes"), "not a program").unwrap();
+        // The same folder, as it reads from where the test stands.
+        let here = std::env::current_dir().unwrap();
+        let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(dir.strip_prefix("/").unwrap());
+        assert!(relative.is_relative() && is_program(&relative.join("restic")));
+
+        let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
+        assert_eq!(search(&path(&[&relative]), "restic"), None);
+        assert_eq!(search(&path(&[&relative, &dir]), "restic"), Some(dir.join("restic")));
+        assert_eq!(search(&path(&[Path::new(""), Path::new("."), &dir]), "notes"), None);
+    }
+
+    /// Giving up on a program is not enough: it is stopped, and waited for.
+    #[test]
+    fn a_program_that_does_not_answer_in_time_is_stopped() {
+        let child = Command::new("sleep").arg("60").stdout(Stdio::piped()).spawn().unwrap();
+        let pid = child.id().to_string();
+        let started = Instant::now();
+        assert!(heard(child, Some(Duration::from_millis(200))).unwrap().is_none());
+        assert!(started.elapsed() < Duration::from_secs(30));
+        let there = Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap();
+        assert!(!there.success(), "the program is still running");
+    }
+
+    /// More than a pipe holds, on both streams, and the exit code with it.
+    #[test]
+    fn a_program_that_answers_is_heard_whole() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 200000 /dev/zero | tr '\\0' a; echo oops >&2; exit 3"]);
+        let said = answer(&mut command, Some(Duration::from_secs(120))).unwrap().unwrap();
+        assert_eq!((said.code, said.out.len(), said.err.as_str()), (Some(3), 200_000, "oops\n"));
+        let said = answer(&mut command, None).unwrap().unwrap();
+        assert_eq!((said.code, said.out.len()), (Some(3), 200_000));
     }
 
     #[test]

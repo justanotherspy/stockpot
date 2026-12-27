@@ -6,12 +6,15 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use serde::Serialize;
 
-use crate::{home::size, stove::Mark};
+use crate::{
+    home::{size, tool},
+    stove::Mark,
+};
 
 /// One thing known about the laptop.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -33,13 +36,15 @@ pub struct Fact {
 pub(crate) fn read() -> Vec<Fact> {
     let root = std::env::var_os("STOCKPOT_ROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     // POSIX output, so that macOS and Linux read the same.
-    let df = Command::new("df")
-        .args(["-P", "-k"])
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
+    let df = tool("df")
+        .and_then(|mut df| {
+            df.args(["-P", "-k"])
+                .env("LC_ALL", "C")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()
+        })
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
     facts(&root, df.as_deref())
 }
