@@ -104,8 +104,8 @@ pub struct SendPage {
     alias: String,
     /// The command that was asked about and waits for its yes.
     pending: Option<Vec<String>>,
-    /// Whether a drop is on its way.
-    sending: bool,
+    /// The drop that is on its way: what it says and the host it goes to.
+    sending: Option<(String, String)>,
     /// What the last send came to.
     last: Option<(String, Tone)>,
     /// Where each row was drawn, for the mouse: the line, and which row.
@@ -124,7 +124,7 @@ impl SendPage {
             message: String::new(),
             alias: String::new(),
             pending: None,
-            sending: false,
+            sending: None,
             last: None,
             spots: Vec::new(),
         }
@@ -195,7 +195,7 @@ impl SendPage {
     fn wrong(&self) -> Option<String> {
         let length = self.length();
         let name = js_len(&self.alias);
-        if self.sending {
+        if self.sending.is_some() {
             Some("A drop is on its way: one at a time".to_owned())
         } else if self.message.is_empty() {
             Some("There is no message yet: enter on Message writes one".to_owned())
@@ -217,11 +217,13 @@ impl SendPage {
     /// The words after `stockpot` that send the drop as it stands.
     fn words(&self) -> Vec<String> {
         let mut words = vec!["drop".to_owned()];
+        // A value goes in the same word as its option: a name that starts
+        // with a dash is still a name, and never an option of its own.
         if !self.alias.is_empty() {
-            words.extend(["--alias".to_owned(), self.alias.clone()]);
+            words.push(format!("--alias={}", self.alias));
         }
         if let Some(url) = self.source.endpoint.to_pass() {
-            words.extend(["--endpoint".to_owned(), url.to_owned()]);
+            words.push(format!("--endpoint={url}"));
         }
         // After `--` a message may start with a dash, or be `queue`.
         words.extend(["--".to_owned(), self.message.clone()]);
@@ -302,7 +304,7 @@ impl SendPage {
                 })
             },
         );
-        let send = if self.sending {
+        let send = if self.sending.is_some() {
             (accent("on its way"), Span::default())
         } else if self.wrong().is_some() {
             (faint("not ready"), Span::default())
@@ -496,7 +498,7 @@ impl View for SendPage {
             Reply::Yes(SEND) => {
                 let Some(words) = self.pending.take() else { return Act::None };
                 let words: Vec<&str> = words.iter().map(String::as_str).collect();
-                self.sending = true;
+                self.sending = Some((self.message.clone(), self.source.endpoint.host()));
                 self.last = None;
                 Act::Run(quiet("Send a drop", &words, SEND))
             }
@@ -505,15 +507,17 @@ impl View for SendPage {
                 Act::None
             }
             Reply::Ran(SEND, code) => {
-                self.sending = false;
-                let host = self.source.endpoint.host();
+                // What went is what was asked about, whatever was typed since.
+                let (message, host) = self.sending.take().unwrap_or_default();
                 self.last = Some(if *code == Some(0) {
-                    let sent = count(self.length(), "character");
-                    self.message.clear();
+                    let sent = count(js_len(&message), "character");
+                    if self.message == message {
+                        self.message.clear();
+                    }
                     (format!("Sent: {sent} went to {host}."), Tone::Good)
                 } else {
                     let how = code.map_or_else(
-                        || "the command was stopped".to_owned(),
+                        || "the command did not run to its end".to_owned(),
                         |code| format!("stockpot drop ended with {code}"),
                     );
                     (
@@ -549,7 +553,7 @@ impl View for SendPage {
     }
 
     fn busy(&self) -> bool {
-        self.sending
+        self.sending.is_some()
     }
 
     fn commands(&self) -> Vec<(String, String)> {
@@ -692,7 +696,7 @@ mod tests {
                 "This sends 22 characters to 127.0.0.1:8787.",
                 "It is signed Ada Lovelace.",
                 "Once sent it cannot be taken back.",
-                "Runs: stockpot drop --alias 'Ada Lovelace' --",
+                "Runs: stockpot drop '--alias=Ada Lovelace' --",
                 "  'Meet me by the walk-in'",
             ]
         );
@@ -703,7 +707,7 @@ mod tests {
         press(&mut page, KeyCode::End);
         let Act::Ask(_) = press(&mut page, KeyCode::Enter) else { panic!("it asks") };
         let Act::Run(run) = reply(&mut page, &Reply::Yes(SEND)) else { panic!("it runs") };
-        assert_eq!(run.args, ["drop", "--alias", "Ada Lovelace", "--", "Meet me by the walk-in"]);
+        assert_eq!(run.args, ["drop", "--alias=Ada Lovelace", "--", "Meet me by the walk-in"]);
         assert!(run.quiet && run.program.is_none());
         assert_eq!(run.title, "Send a drop");
         assert!(page.busy());
@@ -735,10 +739,27 @@ mod tests {
         assert!(text.contains("✗ Not sent: stockpot drop ended with 1."), "{text}");
         assert!(text.contains(" Message   Still here"), "{text}");
         reply(&mut page, &Reply::Ran(SEND, None));
-        assert!(drawn(&mut page, 100, 20).contains("Not sent: the command was stopped."));
+        assert!(
+            drawn(&mut page, 100, 20).contains("Not sent: the command did not run to its end.")
+        );
         // Writing again clears the old news.
         typed(&mut page, MESSAGE, "Again");
         assert!(!drawn(&mut page, 100, 20).contains("Not sent"));
+    }
+
+    #[test]
+    fn a_message_written_while_a_drop_is_on_its_way_is_kept() {
+        let (_dir, mut page) = ready();
+        typed(&mut page, MESSAGE, "The first one");
+        press(&mut page, KeyCode::Char('s'));
+        reply(&mut page, &Reply::Yes(SEND));
+        // The next one is written before the first has landed.
+        typed(&mut page, MESSAGE, "The second one, longer");
+        assert!(matches!(reply(&mut page, &Reply::Ran(SEND, Some(0))), Act::Redraw));
+        let text = drawn(&mut page, 100, 20);
+        assert!(text.contains("✓ Sent: 13 characters went to 127.0.0.1:8787."), "{text}");
+        assert!(text.contains(" Message   The second one, longer"), "{text}");
+        assert!(!page.busy());
     }
 
     #[test]
@@ -785,12 +806,14 @@ mod tests {
         let Act::Ask(ask) = press(&mut page, KeyCode::Char('s')) else { panic!("it asks") };
         assert_eq!(
             ask.lines[ask.lines.len() - 2..],
-            ["Runs: stockpot drop --alias --help31m --", "  '--endpoint[2J http://evil queue'"]
+            ["Runs: stockpot drop --alias=--help31m --", "  '--endpoint[2J http://evil queue'"]
         );
         let Act::Run(run) = reply(&mut page, &Reply::Yes(SEND)) else { panic!("it runs") };
-        // The message is one word after `--`, whatever it starts with.
-        assert_eq!(run.args[..4], ["drop", "--alias", "--help31m", "--"]);
-        assert_eq!(run.args.len(), 5);
+        // The name rides in its option's own word, so `--help` signs the
+        // drop and asks for no help. The message is one word after `--`,
+        // whatever it starts with.
+        assert_eq!(run.args[..3], ["drop", "--alias=--help31m", "--"]);
+        assert_eq!(run.args.len(), 4);
 
         // A long message is quoted short in the plan and sent whole.
         let (_dir, mut page) = ready();
@@ -825,14 +848,11 @@ mod tests {
         assert_eq!(ask.lines[2], "Plain http: anyone on the way there can read it.");
         assert_eq!(
             ask.lines[ask.lines.len() - 2..],
-            ["Runs: stockpot drop --endpoint", "  http://drops.example.com/drop -- hello"]
+            ["Runs: stockpot drop", "  --endpoint=http://drops.example.com/drop -- hello"]
         );
         assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Run(run) = reply(&mut page, &Reply::Yes(SEND)) else { panic!("it runs") };
-        assert_eq!(
-            run.args,
-            ["drop", "--endpoint", "http://drops.example.com/drop", "--", "hello"]
-        );
+        assert_eq!(run.args, ["drop", "--endpoint=http://drops.example.com/drop", "--", "hello"]);
         // The prompt gives a typed address back to change, and empty undoes it.
         page.rows.at = 2;
         let Act::Prompt(goes) = press(&mut page, KeyCode::Enter) else { panic!("a prompt") };
@@ -855,8 +875,8 @@ mod tests {
         assert!(ask.lines.len() >= 6, "{:?}", ask.lines);
         // What runs is whole all the same.
         let Act::Run(run) = reply(&mut page, &Reply::Yes(SEND)) else { panic!("it runs") };
-        assert_eq!(run.args[4], far);
-        assert_eq!(run.args[6].len(), MAX_MESSAGE_CHARS);
+        assert_eq!(run.args[2], format!("--endpoint={far}"));
+        assert_eq!(run.args[4].len(), MAX_MESSAGE_CHARS);
     }
 
     #[test]
