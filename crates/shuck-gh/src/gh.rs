@@ -73,6 +73,37 @@ pub fn api_status(err: &EyreReport) -> Option<u16> {
     err.chain().find_map(|e| e.downcast_ref::<ApiError>()).map(|e| e.status)
 }
 
+/// GitHub's own words for a refusal, when it was GitHub that refused. The
+/// same status means different things on different paths, and only the
+/// message tells them apart ("Branch not protected" is not "no access").
+#[must_use]
+pub fn api_message(err: &EyreReport) -> Option<&str> {
+    err.chain().find_map(|e| e.downcast_ref::<ApiError>()).map(|e| e.message.as_str())
+}
+
+/// What GitHub answered to one request, whatever the status.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Answer {
+    /// HTTP status.
+    pub status: u16,
+    /// The body as JSON; null when there was none or it was not JSON.
+    pub body: Value,
+}
+
+impl Answer {
+    /// Whether the status is a 2xx.
+    #[must_use]
+    pub const fn ok(&self) -> bool {
+        self.status >= 200 && self.status < 300
+    }
+
+    /// GitHub's `message`, empty when the answer has none.
+    #[must_use]
+    pub fn message(&self) -> String {
+        text(&self.body, "/message")
+    }
+}
+
 /// Whether `err` is a GitHub 404.
 #[must_use]
 pub fn is_not_found(err: &EyreReport) -> bool {
@@ -217,7 +248,7 @@ pub(crate) fn items<'a>(v: &'a Value, path: &str) -> &'a [Value] {
 }
 
 /// Percent-encodes a query value, or a path when `keep_slash`.
-fn enc(s: &str, keep_slash: bool) -> String {
+pub(crate) fn enc(s: &str, keep_slash: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || (keep_slash && b == b'/') {
@@ -439,6 +470,63 @@ impl Client {
     pub(crate) fn json(&self, path: &str) -> Result<Value> {
         let mut resp = self.get(&format!("{}{path}", self.base))?;
         Ok(serde_json::from_slice(&body(&mut resp)?)?)
+    }
+
+    /// Sends one request to `path` (from the leading slash) and answers with
+    /// whatever came back, at any status. It is sent once: a redirect is not
+    /// followed and nothing is tried again, so a write cannot happen twice.
+    pub(crate) fn once(
+        &self,
+        method: &'static str,
+        path: &str,
+        send: Option<&Value>,
+    ) -> Result<Answer> {
+        let url = format!("{}{path}", self.base);
+        let mut req = ureq::http::Request::builder()
+            .method(method)
+            .uri(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if !self.token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.token));
+        }
+        let bytes = match send {
+            Some(v) => {
+                req = req.header("Content-Type", "application/json");
+                serde_json::to_vec(v)?
+            }
+            None => Vec::new(),
+        };
+        let req = req.body(bytes).wrap_err_with(|| format!("{method} {url}"))?;
+        let req = self
+            .agent
+            .configure_request(req)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build();
+        let mut resp = self.agent.run(req).wrap_err_with(|| format!("{method} {url}"))?;
+        let status = resp.status().as_u16();
+        let body =
+            body(&mut resp).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Ok(Answer { status, body })
+    }
+
+    /// The typed error for an answer of [`Client::once`] that was not what the
+    /// call hoped for, with GitHub's status and words.
+    pub(crate) fn refusal(&self, method: &'static str, path: &str, answer: &Answer) -> ApiError {
+        let errors = items(&answer.body, "/errors")
+            .iter()
+            .map(|e| e.as_str().map_or_else(|| text(e, "/message"), str::to_owned))
+            .filter(|m| !m.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        ApiError {
+            method,
+            url: format!("{}{path}", self.base),
+            status: answer.status,
+            message: answer.message(),
+            errors,
+        }
     }
 
     /// GETs every page of a listing, joining the arrays found at `list`.
