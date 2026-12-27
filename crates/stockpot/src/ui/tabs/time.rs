@@ -1,9 +1,17 @@
 //! The Time tab: the hours you and your agents put in, and the nudges to stop.
 
+pub(super) mod address;
+mod history;
+mod seen;
+mod settings;
+pub(super) mod shapes;
+mod today;
+pub(super) mod watch;
+
 use super::menu::Menu;
 use crate::ui::{
     kit::sections::Sections,
-    view::{Cx, Tone, View},
+    view::{Run, View},
 };
 
 /// A few words about the tab, over its list of commands.
@@ -12,13 +20,29 @@ pub const ABOUT: &str = "How long you and your agents have been at it today and 
 /// The picture that goes with it.
 pub const SCENE: usize = 3;
 
-/// The tab's first page.
+/// The tab's first page: today, the days before it, the settings, and the
+/// commands.
 pub fn page() -> Box<dyn View> {
-    let commands = Menu::new(super::TIME, ABOUT, SCENE).with_badge(badge);
-    Box::new(Sections::new("Time", vec![Box::new(commands)]))
+    let source = seen::Source::real();
+    Box::new(Sections::new(
+        "Time",
+        vec![
+            Box::new(today::Today::new(source.clone())),
+            Box::new(history::History::new(source.clone())),
+            Box::new(settings::Settings::new(source)),
+            Box::new(Menu::new(super::TIME, ABOUT, SCENE)),
+        ],
+    ))
 }
 
-/// What the tab bar says about it.
-fn badge(cx: &Cx<'_>) -> Option<(String, Tone)> {
-    cx.snapshot.time.nudges_paused.then(|| ("paused".to_owned(), Tone::Plain))
+/// A garlic command that runs out of sight: `stockpot` and then `words`.
+/// The shell says how it went, and shows it when it failed.
+fn quiet(title: &str, words: &[&str], tag: &'static str) -> Run {
+    Run {
+        title: title.to_owned(),
+        args: words.iter().map(ToString::to_string).collect(),
+        tag,
+        quiet: true,
+        ..Run::default()
+    }
 }

@@ -359,11 +359,15 @@ pub const ENTRIES: &[Entry] = &[
             JSON,
         ],
     ),
-    show(
-        TIME,
-        "Pause nudges",
-        &["garlic", "ignore"],
-        "Turn break nudges off for today, or on again.",
+    asking(
+        show(
+            TIME,
+            "Pause nudges",
+            &["garlic", "ignore"],
+            "Turn break nudges off for today, or on again.",
+            &[],
+        ),
+        "Turn today's nudges off, or back on if they are off?",
         &[],
     ),
     asking(
@@ -378,11 +382,15 @@ pub const ENTRIES: &[Entry] = &[
         "Change this setting?",
         &[],
     ),
-    show(
-        TIME,
-        "Sync",
-        &["garlic", "sync"],
-        "Push the time tracked here to the shared backend.",
+    asking(
+        show(
+            TIME,
+            "Sync",
+            &["garlic", "sync"],
+            "Push the time tracked here to the shared backend.",
+            &[],
+        ),
+        "Send today's tracked time to the shared backend?",
         &[],
     ),
     asking(

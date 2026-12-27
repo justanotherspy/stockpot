@@ -1,0 +1,145 @@
+//! Shapes the kit does not have yet: a bar in several colours, a row of
+//! marks under it, and a line with something at each end.
+
+use ratatui::{
+    style::{Color, Style},
+    text::{Line, Span},
+};
+
+use crate::{theme, ui::kit::text::cells};
+
+/// The cell a share of `width` ends at.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "cells on a screen"
+)]
+pub fn edge(width: usize, share: f64) -> usize {
+    let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+    (((width as f64) * share).round() as usize).min(width)
+}
+
+/// A bar `width` cells long. Each part is filled in its colour, one after
+/// the other, as its share of `whole`; what is left stays empty. The bar is
+/// `width` cells whatever the numbers are.
+pub fn parts_bar(width: usize, parts: &[(f64, Color)], whole: f64) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut used = 0;
+    let mut sum = 0.0;
+    for &(amount, colour) in parts {
+        if amount.is_finite() && amount > 0.0 {
+            sum += amount;
+        }
+        let to = if whole > 0.0 { edge(width, sum / whole) } else { 0 };
+        if to > used {
+            spans.push(Span::styled("█".repeat(to - used), Style::new().fg(colour)));
+            used = to;
+        }
+    }
+    spans.push(Span::styled("░".repeat(width - used), Style::new().fg(theme::faint())));
+    spans
+}
+
+/// A row `width` cells long with a mark under each share of a bar above it.
+/// A later mark takes the cell of an earlier one.
+pub fn marks(width: usize, marks: &[(f64, &'static str, Color)]) -> Line<'static> {
+    let mut row: Vec<Option<(&'static str, Color)>> = vec![None; width];
+    for &(share, mark, colour) in marks {
+        let at = edge(width, share).saturating_sub(1);
+        if let Some(cell) = row.get_mut(at) {
+            *cell = Some((mark, colour));
+        }
+    }
+    Line::from(
+        row.into_iter()
+            .map(|cell| match cell {
+                Some((mark, colour)) => Span::styled(mark, Style::new().fg(colour)),
+                None => Span::raw(" "),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// How many cells some spans take.
+pub fn width_of(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| cells(span.content.as_ref())).sum()
+}
+
+/// `left` at the start of a line `width` cells long and `right` at its end.
+/// When both do not fit with a gap between them, only `left` is drawn.
+pub fn spread(
+    mut left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+) -> Line<'static> {
+    let taken = width_of(&left) + width_of(&right);
+    if !right.is_empty() && taken + 2 <= width {
+        left.push(Span::raw(" ".repeat(width - taken)));
+        left.extend(right);
+    }
+    Line::from(left)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(spans: &[Span<'_>]) -> String {
+        spans.iter().map(|span| span.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn a_bar_in_parts_is_as_wide_as_asked_whatever_the_numbers() {
+        let cases: [(&[(f64, Color)], f64); 6] = [
+            (&[(1.0, Color::Red), (1.0, Color::Blue)], 4.0),
+            (&[(10.0, Color::Red), (10.0, Color::Blue)], 4.0),
+            (&[(f64::NAN, Color::Red), (-3.0, Color::Blue)], 4.0),
+            (&[(1.0, Color::Red)], 0.0),
+            (&[(1.0, Color::Red)], f64::INFINITY),
+            (&[], 1.0),
+        ];
+        for width in [0, 1, 7, 40] {
+            for (parts, whole) in cases {
+                assert_eq!(width_of(&parts_bar(width, parts, whole)), width, "{parts:?} {whole}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_part_gets_its_share_in_turn() {
+        let bar =
+            parts_bar(20, &[(60.0, Color::Red), (30.0, Color::Blue), (30.0, Color::Green)], 240.0);
+        let lengths: Vec<(usize, Option<Color>)> =
+            bar.iter().map(|span| (cells(span.content.as_ref()), span.style.fg)).collect();
+        assert_eq!(
+            lengths,
+            [
+                (5, Some(Color::Red)),
+                (3, Some(Color::Blue)),
+                (2, Some(Color::Green)),
+                (10, Some(theme::faint())),
+            ]
+        );
+        assert_eq!(text(&bar), format!("{}{}", "█".repeat(10), "░".repeat(10)));
+    }
+
+    #[test]
+    fn marks_sit_under_the_cell_their_share_ends_in() {
+        let row =
+            marks(10, &[(0.5, "a", Color::Red), (1.0, "b", Color::Red), (7.0, "c", Color::Red)]);
+        assert_eq!(text(&row.spans), "    a    c");
+        assert_eq!(text(&marks(0, &[(0.5, "a", Color::Red)]).spans), "");
+        assert_eq!(text(&marks(3, &[(0.0, "a", Color::Red)]).spans), "a  ");
+    }
+
+    #[test]
+    fn the_right_end_is_dropped_before_it_crowds_the_left() {
+        let left = || vec![Span::raw("left")];
+        let right = || vec![Span::raw("right")];
+        assert_eq!(text(&spread(left(), right(), 14).spans), "left     right");
+        assert_eq!(text(&spread(left(), right(), 11).spans), "left  right");
+        assert_eq!(text(&spread(left(), right(), 10).spans), "left");
+        assert_eq!(text(&spread(left(), Vec::new(), 10).spans), "left");
+    }
+}
