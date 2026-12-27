@@ -7,6 +7,15 @@
 //! began. The event half is gone. Every garlic since 0.3.2 accounts time
 //! itself and sends closed intervals, so the server opens and closes none.
 //!
+//! The rules garlic itself goes by are not written out again here. The sweep
+//! that unions intervals is [`garlic::intervals`], and when a stored day still
+//! stands, how one is closed into the history, which thresholds a total
+//! crosses and which hour is bedtime are [`garlic::day`]: the functions the
+//! `garlic` command calls. What is the server's own is in this file: which
+//! date a moment belongs to on a clock a request can bring ([`Clock`]), what a
+//! rollover records ([`apply_rollover`]), and the merge of several machines'
+//! days ([`merge_intervals`]).
+//!
 //! Every function is synchronous and side-effect free apart from mutating the
 //! `State` it is handed, which lets the storage layer run them inside a locked
 //! read-modify-write critical section. Time is read through the [`Clock`]
@@ -15,98 +24,17 @@
 
 use std::{collections::HashSet, sync::Arc};
 
+use garlic::{
+    day,
+    intervals::{breakdown, push_interval},
+};
 use jiff::{
     Timestamp, ToSpan,
     civil::{Date, DateTime, Time},
     tz::{Offset, TimeZone},
 };
 
-use super::model::{HISTORY_MAX, HistoryEntry, Interval, Kind, State, TimeConfig};
-
-/// Intervals closer than this (seconds) are treated as abutting for coalescing.
-const COALESCE_EPSILON_SECS: f64 = 1.0;
-
-/// Per-day derived totals (minutes): union total, per-kind unions, and the
-/// concurrent (2+ sessions) wall-clock time tracked as a neutral fact.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct DayBreakdown {
-    /// Time with at least one session active.
-    pub total: f64,
-    /// Time with some agent generating.
-    pub agent: f64,
-    /// Time spent reading, thinking or typing in some session.
-    pub user: f64,
-    /// Time with two or more sessions active.
-    pub overlap: f64,
-}
-
-/// Sweep-line over closed intervals; unions overlapping time so two parallel
-/// agents over the same wall-clock hour count once, and reports concurrency.
-pub fn breakdown(intervals: &[Interval]) -> DayBreakdown {
-    let mut events: Vec<(f64, i32, Kind)> = Vec::with_capacity(intervals.len() * 2);
-    for iv in intervals {
-        if iv.end <= iv.start {
-            continue;
-        }
-        events.push((iv.start, 1, iv.kind));
-        events.push((iv.end, -1, iv.kind));
-    }
-    if events.is_empty() {
-        return DayBreakdown::default();
-    }
-    events.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let (mut total, mut agent, mut user, mut overlap) = (0.0, 0.0, 0.0, 0.0);
-    let (mut active, mut active_agent, mut active_user) = (0i32, 0i32, 0i32);
-    let mut last: Option<f64> = None;
-    for (t, delta, kind) in events {
-        if let Some(prev) = last {
-            let dt = t - prev;
-            if dt > 0.0 {
-                if active >= 1 {
-                    total += dt;
-                }
-                if active >= 2 {
-                    overlap += dt;
-                }
-                if active_agent >= 1 {
-                    agent += dt;
-                }
-                if active_user >= 1 {
-                    user += dt;
-                }
-            }
-        }
-        active += delta;
-        match kind {
-            Kind::Agent => active_agent += delta,
-            Kind::User => active_user += delta,
-        }
-        last = Some(t);
-    }
-    DayBreakdown {
-        total: total / 60.0,
-        agent: agent / 60.0,
-        user: user / 60.0,
-        overlap: overlap / 60.0,
-    }
-}
-
-/// Append a closed interval, coalescing into the same session's most recent
-/// interval when they share a kind and abut.
-fn push_interval(intervals: &mut Vec<Interval>, iv: Interval) {
-    if iv.end <= iv.start {
-        return;
-    }
-    if let Some(prev) = intervals.iter_mut().rev().find(|p| p.session_id == iv.session_id)
-        && prev.kind == iv.kind
-        && (iv.start - prev.end).abs() <= COALESCE_EPSILON_SECS
-    {
-        prev.end = iv.end.max(prev.end);
-        return;
-    }
-    intervals.push(iv);
-}
+use super::model::{Interval, State, TimeConfig};
 
 /// Source of "now", and of the time zone it is read in: the zone says when a
 /// day begins and which hour is bedtime. The server's own is [`SystemClock`],
@@ -256,34 +184,22 @@ fn floor_of_the_day(state: &State, config: &TimeConfig, clock: &dyn Clock) -> f6
     state.day_began.filter(|began| began.is_finite()).map_or(own, |began| began.min(own))
 }
 
-/// Apply the daily rollover: if the stored date is not today, archive the
-/// previous day into `history` (when it had recorded time) and reset the daily
-/// fields. Returns `true` if the date changed (so callers can persist).
+/// Apply the daily rollover: if the stored day is over, archive it into
+/// `history` (when it had recorded time) and reset the daily fields. Returns
+/// `true` if the date changed (so callers can persist).
 ///
-/// A date one day ahead of today is kept: clients may differ in `reset_hour`
-/// or in time zone, and the one whose day begins later must not throw the day
-/// away.
+/// [`day::stands`] says when a day is not over: a date one day ahead of the
+/// sender's today is kept, since clients may differ in `reset_hour` or in time
+/// zone, and the one whose day begins later must not throw the day away.
 pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
-    let today = today(config.reset_hour, clock);
-    let stored = state.date.parse::<Date>().ok();
-    if stored.is_some_and(|day| day == today || today.tomorrow().is_ok_and(|next| day == next)) {
+    let today = current_date(config.reset_hour, clock);
+    if day::stands(&state.date, &today) {
         return false;
     }
     let mut history = std::mem::take(&mut state.history);
-    if !state.date.is_empty() && state.accumulated_minutes > 0.0 {
-        // A date can end twice, after the clock went back by more than a day.
-        match history.iter_mut().find(|entry| entry.date == state.date) {
-            Some(entry) => entry.minutes += state.accumulated_minutes,
-            None => history.push(HistoryEntry {
-                date: std::mem::take(&mut state.date),
-                minutes: state.accumulated_minutes,
-            }),
-        }
-        let excess = history.len().saturating_sub(HISTORY_MAX);
-        history.drain(..excess);
-    }
+    day::close(&mut history, &state.date, state.accumulated_minutes);
     *state = State {
-        date: today.to_string(),
+        date: today,
         history,
         day_began: Some(day_start(config.reset_hour, clock)),
         ..State::default()
@@ -291,35 +207,15 @@ pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock)
     true
 }
 
-/// Return the highest threshold newly crossed this call, marking every
-/// newly-crossed threshold as given.
-///
-/// When a merge jumps the total past several thresholds at once, marking only
-/// the highest would let the lower ones re-fire one at a time on later prompts
-///: nagging on every prompt and emitting a less severe message after the final
-/// one. We mark them all and return the highest for the nudge.
-fn check_thresholds(state: &mut State, config: &TimeConfig) -> Option<i64> {
-    let mut thresholds = config.nudge_thresholds_minutes.clone();
-    thresholds.sort_unstable();
-    let mut highest = None;
-    for &threshold in thresholds.iter() {
-        if state.accumulated_minutes >= threshold as f64 && !state.nudges_given.contains(&threshold)
-        {
-            state.nudges_given.push(threshold);
-            highest = Some(threshold);
-        }
-    }
-    highest
-}
-
-/// Whether we're in the bedtime window (the hour before `reset_hour`) and
-/// haven't nudged yet. Sets `bedtime_nudge_given` when it fires.
+/// Whether we're in the bedtime window (the hour before `reset_hour`, on
+/// this clock) and haven't nudged yet. Sets `bedtime_nudge_given` when it
+/// fires.
 pub fn check_bedtime(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
     if state.bedtime_nudge_given {
         return false;
     }
-    let bedtime_hour = (config.reset_hour % 24 + 23) % 24;
-    if u32::try_from(clock.local_now().hour()).ok() == Some(bedtime_hour) {
+    let hour = u32::try_from(clock.local_now().hour()).unwrap_or(u32::MAX);
+    if day::is_bedtime(i64::from(config.reset_hour), hour) {
         state.bedtime_nudge_given = true;
         return true;
     }
@@ -380,7 +276,13 @@ pub fn merge_intervals(
     if !check_nudges {
         return (None, false);
     }
-    let crossed = check_thresholds(state, config);
+    // Every threshold the merged total reaches is marked, and the highest is
+    // the one to nudge with.
+    let crossed = day::crossed(
+        &config.nudge_thresholds_minutes,
+        &mut state.nudges_given,
+        state.accumulated_minutes,
+    );
     // Only consider bedtime when no threshold fired and nudging isn't paused
     // (check_bedtime has a once-per-night side effect).
     let bedtime = if crossed.is_none() && !state.ignored {
@@ -395,7 +297,10 @@ pub fn merge_intervals(
 mod tests {
     use std::sync::Mutex;
 
-    use super::*;
+    use super::{
+        super::model::{HISTORY_MAX, HistoryEntry, Kind},
+        *,
+    };
 
     /// Test clock with a settable unix time and local datetime.
     struct FixedClock {
@@ -437,34 +342,6 @@ mod tests {
 
     fn interval(session: &str, start: f64, end: f64) -> Interval {
         Interval { session_id: session.to_string(), kind: Kind::Agent, start, end }
-    }
-
-    #[test]
-    fn threshold_crosses_on_union_total() {
-        let mut state = State { accumulated_minutes: 61.0, ..State::default() };
-        assert_eq!(check_thresholds(&mut state, &config()), Some(60));
-        assert!(state.nudges_given.contains(&60));
-    }
-
-    #[test]
-    fn threshold_fires_once() {
-        let mut state =
-            State { accumulated_minutes: 66.0, nudges_given: vec![60], ..State::default() };
-        assert_eq!(check_thresholds(&mut state, &config()), None);
-    }
-
-    #[test]
-    fn multi_cross_marks_all_lower_thresholds_no_renag() {
-        // A merge jumps the total past two thresholds at once: both must be
-        // marked so the lower one doesn't re-fire on the next prompt.
-        let mut state = State {
-            accumulated_minutes: 130.0, // past 60 and 120 (config [60,120,180,240])
-            ..State::default()
-        };
-        assert_eq!(check_thresholds(&mut state, &config()), Some(120));
-        assert!(state.nudges_given.contains(&60));
-        assert!(state.nudges_given.contains(&120));
-        assert_eq!(check_thresholds(&mut state, &config()), None);
     }
 
     #[test]

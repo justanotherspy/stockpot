@@ -10,43 +10,13 @@
 //! A client sends more settings than the server reads (how long a gap or a
 //! turn may be): those are the client's own accounting, and are passed by.
 
+// What a client sends and what is kept of earlier days are garlic's own
+// types, not copies of them: one definition, so the two cannot drift.
+pub use garlic::{
+    intervals::{Interval, Kind},
+    state::{HISTORY_MAX, HistoryEntry},
+};
 use serde::{Deserialize, Serialize};
-
-/// Number of past days of per-day totals retained in `history`.
-pub const HISTORY_MAX: usize = 30;
-
-/// A single archived day, mirroring garlic's history entries.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HistoryEntry {
-    /// The tracking date, `YYYY-MM-DD`.
-    pub date: String,
-    /// Its total.
-    pub minutes: f64,
-}
-
-/// Whether an interval is agent generation time or user thinking time.
-/// Mirrors garlic's `intervals::Kind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    /// The agent generating.
-    Agent,
-    /// The person reading, thinking or typing.
-    User,
-}
-
-/// A finished span of tracked time for one session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Interval {
-    /// The session it belongs to.
-    pub session_id: String,
-    /// Whose time it is.
-    pub kind: Kind,
-    /// Start, Unix seconds.
-    pub start: f64,
-    /// End, Unix seconds.
-    pub end: f64,
-}
 
 /// One token's day. Field names match garlic's `state.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

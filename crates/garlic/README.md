@@ -358,6 +358,7 @@ accounting and the nudge wording, and is sent with each request.
 - `cli.rs` — CLI parsing (clap) and subcommand dispatch
 - `commands.rs` — implementations of `status` (with `--week`/`--month` summaries), `statusline`, `set`, `reset`, `ignore`, `sync`, `setup`, `version`
 - `intervals.rs` — interval types (agent/user spans tagged by session) and the sweep-line that derives daily totals, the agent/user split, and concurrency
+- `day.rs`: the rules of a tracking day as plain functions, which the shared-state server calls too (when a stored day still stands, how one is closed into the history, which thresholds a total crosses, which hour is bedtime)
 - `config.rs` — loads/creates `~/.garlic/config.toml` with defaults
 - `state.rs` — reads and changes `~/.garlic/state.toml` under an advisory file lock, handles daily reset
 - `files.rs` — replaces a file in one step, so a crash never leaves half of one
