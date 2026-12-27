@@ -419,7 +419,11 @@ impl Client {
     /// # Errors
     /// When the call fails for another reason than a missing directory.
     pub fn dir_names(&self, owner: &str, repo: &str, dir: &str) -> Result<Vec<String>> {
-        let path = format!("{}/contents/{}", repo_path(owner, repo)?, enc(dir, true));
+        // No slash after `contents` for the root: a path that ends in one is
+        // refused by some proxies as not canonical.
+        let dir = dir.trim_matches('/');
+        let at = if dir.is_empty() { String::new() } else { format!("/{}", enc(dir, true)) };
+        let path = format!("{}/contents{at}", repo_path(owner, repo)?);
         let answer = self.once("GET", &path, None).wrap_err_with(|| format!("list {dir:?}"))?;
         match answer.status {
             200 => Ok(items(&answer.body, "").iter().map(|e| text(e, "/name")).collect()),

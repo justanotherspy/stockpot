@@ -220,6 +220,7 @@ fn a_refusal_keeps_its_status_and_githubs_words() {
         "/repos/o/r/contents/.github/workflows" => {
             Reply::json(r#"[{"name":"ci.yml","type":"file"},{"name":"codeql.yml","type":"file"}]"#)
         }
+        "/repos/o/r/contents" => Reply::json(r#"[{"name":"renovate.json","type":"file"}]"#),
         "/repos/o/r/private-vulnerability-reporting" => Reply::json(r#"{"enabled":true}"#),
         _ => Reply::not_found(),
     })
@@ -239,6 +240,8 @@ fn a_refusal_keeps_its_status_and_githubs_words() {
 
     assert_eq!(c.dir_names("o", "r", ".github/workflows").unwrap(), ["ci.yml", "codeql.yml"]);
     assert!(c.dir_names("o", "r", "nowhere").unwrap().is_empty());
+    // The root has no slash after `contents`.
+    assert_eq!(c.dir_names("o", "r", "").unwrap(), ["renovate.json"]);
     assert!(c.private_vulnerability_reporting("o", "r").unwrap());
     assert_eq!(api_status(&c.immutable_releases("o", "r").unwrap_err()), Some(404));
     assert!(stub.writes().is_empty(), "reading sent a write: {:?}", stub.lines());

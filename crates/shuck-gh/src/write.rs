@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     gh::{Answer, Client},
     repos::repo_path,
-    settings::{ActionsPermissions, WorkflowPermissions},
+    settings::ActionsPermissions,
 };
 
 /// Leave to send one write. Implement it only for a value that is made when
@@ -358,43 +358,56 @@ impl Request {
         })
     }
 
-    /// Set what Actions may do. GitHub replaces all three values, so the two
-    /// that are not meant to change have to be the ones just read.
+    /// Require, or stop requiring, that actions are pinned to a commit.
+    /// GitHub wants `enabled` in every such request, so `now` (what was just
+    /// read) supplies it; which actions are allowed is not sent, and stays.
     ///
     /// # Errors
     /// When the repository name is not one.
-    pub fn actions_permissions(owner: &str, repo: &str, to: &ActionsPermissions) -> Result<Self> {
-        let mut body = Map::new();
-        body.insert("enabled".to_owned(), json!(to.enabled));
-        if !to.allowed_actions.is_empty() {
-            body.insert("allowed_actions".to_owned(), json!(to.allowed_actions));
-        }
-        if let Some(pinned) = to.sha_pinning_required {
-            body.insert("sha_pinning_required".to_owned(), json!(pinned));
-        }
+    pub fn sha_pinning(
+        owner: &str,
+        repo: &str,
+        now: &ActionsPermissions,
+        required: bool,
+    ) -> Result<Self> {
         Ok(Self {
             method: Method::Put,
             path: format!("{}/actions/permissions", repo_path(owner, repo)?),
-            body: Some(Value::Object(body)),
+            body: Some(json!({ "enabled": now.enabled, "sha_pinning_required": required })),
         })
     }
 
-    /// Set what a workflow's token may do by default.
+    /// Set what a workflow's token may do by default (`read` or `write`),
+    /// whether Actions may approve pull requests, or both. Only what is
+    /// given is sent and GitHub leaves the rest, so two changes planned
+    /// from one reading never undo each other.
     ///
     /// # Errors
-    /// When the repository name is not one, or the default is neither `read`
-    /// nor `write`.
-    pub fn workflow_permissions(owner: &str, repo: &str, to: &WorkflowPermissions) -> Result<Self> {
-        if !matches!(to.default_permissions.as_str(), "read" | "write") {
-            bail!("a workflow token's default is read or write");
+    /// When the repository name is not one, the default is neither `read`
+    /// nor `write`, or nothing is given.
+    pub fn workflow_permissions(
+        owner: &str,
+        repo: &str,
+        default: Option<&str>,
+        can_approve: Option<bool>,
+    ) -> Result<Self> {
+        let mut body = Map::new();
+        if let Some(default) = default {
+            if !matches!(default, "read" | "write") {
+                bail!("a workflow token's default is read or write");
+            }
+            body.insert("default_workflow_permissions".to_owned(), json!(default));
+        }
+        if let Some(can_approve) = can_approve {
+            body.insert("can_approve_pull_request_reviews".to_owned(), json!(can_approve));
+        }
+        if body.is_empty() {
+            bail!("nothing to change in the workflow permissions");
         }
         Ok(Self {
             method: Method::Put,
             path: format!("{}/actions/permissions/workflow", repo_path(owner, repo)?),
-            body: Some(json!({
-                "default_workflow_permissions": to.default_permissions,
-                "can_approve_pull_request_reviews": to.can_approve_reviews,
-            })),
+            body: Some(Value::Object(body)),
         })
     }
 
