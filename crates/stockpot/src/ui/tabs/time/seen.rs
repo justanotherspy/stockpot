@@ -77,6 +77,8 @@ pub struct Source {
     pub paths: Paths,
     /// The time, in Unix seconds.
     pub now: fn() -> f64,
+    /// How far this machine's clock is from UTC, in seconds east.
+    pub zone: fn() -> i64,
     /// The shared backend.
     pub backend: Backend,
 }
@@ -84,8 +86,18 @@ pub struct Source {
 impl Source {
     /// This machine's garlic, the wall clock and the environment's backend.
     pub fn real() -> Self {
-        Self { paths: Paths::resolve(), now: garlic::cli::unix_now, backend: Backend::from_env() }
+        Self {
+            paths: Paths::resolve(),
+            now: garlic::cli::unix_now,
+            zone: local_offset,
+            backend: Backend::from_env(),
+        }
     }
+}
+
+/// How far this machine's clock is from UTC at this moment, in seconds east.
+fn local_offset() -> i64 {
+    i64::from(jiff::tz::TimeZone::system().to_offset(jiff::Timestamp::now()).seconds())
 }
 
 /// One look at garlic.
@@ -100,14 +112,18 @@ pub struct Seen {
     pub config: Config,
     /// Whether those were read from a file, or are garlic's defaults.
     pub config_file: bool,
+    /// How far this machine's clock was from UTC at the look, in seconds
+    /// east: what turns a moment into a time of day.
+    pub offset: i64,
 }
 
-/// Reads garlic's settings and state. Nothing is created or changed.
-pub fn look(paths: &Paths) -> Seen {
+/// Reads garlic's settings and state, and asks `zone` where the clock
+/// stands. Nothing is created or changed.
+pub fn look(paths: &Paths, zone: fn() -> i64) -> Seen {
     let config = read_config(paths);
     let tracking = paths.state().is_file();
     let state = load_state(paths, config.reset_hour);
-    Seen { tracking, state, config, config_file: paths.config().is_file() }
+    Seen { tracking, state, config, config_file: paths.config().is_file(), offset: zone() }
 }
 
 /// Today as of one moment.
@@ -197,8 +213,8 @@ pub struct Watch {
 impl Watch {
     /// A watch over `source` that has not looked yet.
     pub fn new(source: Source) -> Self {
-        let paths = source.paths.clone();
-        Self { source, inner: watch::Watch::new(PACE, move || look(&paths)) }
+        let (paths, zone) = (source.paths.clone(), source.zone);
+        Self { source, inner: watch::Watch::new(PACE, move || look(&paths, zone)) }
     }
 
     /// What the last look found.
@@ -250,15 +266,15 @@ impl Watch {
     /// A watch that has already looked, for tests.
     #[cfg(test)]
     pub fn looked(source: Source) -> Self {
-        let seen = look(&source.paths);
+        let seen = look(&source.paths, source.zone);
         Self::holding(source, seen)
     }
 
     /// A watch that holds `seen` as if it had just read it, for tests.
     #[cfg(test)]
     pub fn holding(source: Source, seen: Seen) -> Self {
-        let paths = source.paths.clone();
-        Self { source, inner: watch::Watch::holding(PACE, move || look(&paths), seen) }
+        let (paths, zone) = (source.paths.clone(), source.zone);
+        Self { source, inner: watch::Watch::holding(PACE, move || look(&paths, zone), seen) }
     }
 }
 
@@ -294,11 +310,16 @@ pub mod testing {
         NOW
     }
 
+    /// A clock that stands on UTC.
+    pub fn zone() -> i64 {
+        0
+    }
+
     /// A source over an empty temporary folder: a fresh machine.
     pub fn source() -> (TempDir, Source) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::with_dir(dir.path().join(".garlic"));
-        (dir, Source { paths, now, backend: Backend::Unset })
+        (dir, Source { paths, now, zone, backend: Backend::Unset })
     }
 
     /// A day with `you` minutes of the person alone, then `agents` minutes of
@@ -354,7 +375,7 @@ mod tests {
     #[test]
     fn a_folder_garlic_never_wrote_to_reads_as_not_tracking_and_stays_empty() {
         let (dir, source) = source();
-        let seen = look(&source.paths);
+        let seen = look(&source.paths, source.zone);
         assert!(!seen.tracking);
         assert_eq!(seen.config, Config::default());
         assert_eq!(seen.day(NOW).total, 0.0);
@@ -366,7 +387,7 @@ mod tests {
     fn the_day_is_split_three_ways_and_adds_up() {
         let (_dir, source) = source();
         save(&source, &state(45.0, 30.0, &[]));
-        let seen = look(&source.paths);
+        let seen = look(&source.paths, source.zone);
         assert!(seen.tracking);
         let day = seen.day(NOW);
         assert_eq!(day.total, 75.0);
@@ -385,7 +406,7 @@ mod tests {
         state.open.push(running(5.0));
         state.nudges_given = vec![30, 60];
         save(&source, &state);
-        let seen = look(&source.paths);
+        let seen = look(&source.paths, source.zone);
         let day = seen.day(NOW);
         assert_eq!(day.agents_running, 1);
         assert!((day.total - 15.0).abs() < 1e-6, "{}", day.total);
@@ -404,7 +425,7 @@ mod tests {
         state.nudges_given = Config::default().nudge_thresholds_minutes;
         state.ignored = true;
         save(&source, &state);
-        let day = look(&source.paths).day(NOW);
+        let day = look(&source.paths, source.zone).day(NOW);
         assert!(day.over());
         assert_eq!(day.next, None);
         assert_eq!(day.until_next(), None);

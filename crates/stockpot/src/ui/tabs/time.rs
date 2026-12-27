@@ -2,6 +2,7 @@
 
 pub(super) mod address;
 mod history;
+mod hours;
 mod seen;
 mod settings;
 pub(super) mod shapes;

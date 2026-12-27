@@ -13,6 +13,7 @@ use ratatui::{
 };
 
 use super::{
+    hours::{self, Hours},
     seen::{Backend, Day, Seen, Source, Watch, float, fresh, whole},
     shapes::{marks, parts_bar, spread},
 };
@@ -333,21 +334,29 @@ impl View for Today {
             fresh(f, area);
             return;
         }
-        let day = seen.day(self.watch.now());
+        let now = self.watch.now();
+        let day = seen.day(now);
         let area = inset(area, 2);
-        let all = lines(
-            &day,
-            &seen.state.date,
-            seen.config.reset_hour,
-            usize::from(area.width),
-            cx.clock,
-            cx.motion,
-        );
+        let width = usize::from(area.width);
+        let all = lines(&day, &seen.state.date, seen.config.reset_hour, width, cx.clock, cx.motion);
         let room = usize::from(area.height);
         // A short pane keeps what says something and drops the air.
         let roomy = all.len() < room;
-        let shown: Vec<Line<'static>> =
+        let mut shown: Vec<Line<'static>> =
             all.into_iter().filter(|(_, air)| roomy || !air).map(|(line, _)| line).collect();
+        // The hours of the day come last, and whole or not at all.
+        let [you, _, agents] = split_colours();
+        let strip = hours::lines(
+            &Hours::of(&seen.state, &seen.config, now),
+            now,
+            seen.offset,
+            width,
+            [you, agents],
+        );
+        if roomy && !strip.is_empty() && shown.len() + 1 + strip.len() < room {
+            shown.push(Line::default());
+            shown.extend(strip);
+        }
         let (_, body) = top(area, u16::from(roomy));
         f.render_widget(Paragraph::new(shown), body);
     }
@@ -616,7 +625,7 @@ mod tests {
         let host = "a-very-long-name-for-a-backend.kitchen.example.com:8443".to_owned();
         let backend = Backend::Set { host, refused: None };
         save(&source, &state(600.0, 100.0, &[]));
-        let mut day = look(&source.paths).day(NOW);
+        let mut day = look(&source.paths, source.zone).day(NOW);
         let ask = reset_ask(&day, &backend);
         assert!(fits(&ask.lines), "{:?}", ask.lines);
         assert!(ask.lines.iter().any(|line| line.starts_with("Zeroed too: the backend at a-very")));
@@ -687,6 +696,42 @@ mod tests {
                 assert!(text.contains("Next nudge"), "{width}x{height}\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_tall_pane_shows_the_day_hour_by_hour_and_a_short_one_does_without() {
+        let snapshot = Snapshot::default();
+        let cx = tabs::test_cx(&snapshot);
+        let (_dir, source) = source();
+        // You from 10:35 to 11:20, an agent until 11:50, and one at it since
+        // 11:57. The clock stands at noon, on UTC.
+        let mut day = state(45.0, 30.0, &[]);
+        day.open.push(running(3.0));
+        save(&source, &day);
+        let mut page = Today::looked(source);
+        let text = drawn(&mut page, 100, 24, &cx);
+        assert!(text.contains("HOUR BY HOUR"), "{text}");
+        let row = |name: &str| {
+            let line = text.lines().find(|line| line.starts_with(name)).unwrap_or_default();
+            line.trim_start_matches(name).to_owned()
+        };
+        // Two hours over 88 cells: your 45 minutes are 34 of them.
+        let you = row("  you     ");
+        assert_eq!(you.chars().count(), 88, "{text}");
+        assert_eq!(you.matches('━').count(), 34, "{text}");
+        assert!(you.starts_with('─') && you.ends_with('─'), "{text}");
+        // The agent's half hour, and the turn that is still running at the end.
+        let agents = row("  agents  ");
+        assert_eq!(agents.matches('━').count(), 26, "{text}");
+        assert!(agents.ends_with("─━━━"), "{text}");
+        let clock = row("          10:00");
+        assert!(clock.contains("11:00") && clock.ends_with("now"), "{text}");
+        // What the page is for still comes first, and stays above the strip.
+        assert!(text.find("New day").unwrap() < text.find("HOUR BY HOUR").unwrap(), "{text}");
+
+        let short = drawn(&mut page, 100, 14, &cx);
+        assert!(!short.contains("HOUR BY HOUR"), "{short}");
+        assert!(short.contains("Next nudge") && short.contains("New day"), "{short}");
     }
 
     #[test]

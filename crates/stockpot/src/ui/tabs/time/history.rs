@@ -294,6 +294,7 @@ mod tests {
             },
             config: Config::default(),
             config_file: true,
+            offset: 0,
         }
     }
 
