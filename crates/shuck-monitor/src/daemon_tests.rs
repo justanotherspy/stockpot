@@ -307,6 +307,57 @@ fn the_last_standing_is_readable_without_the_daemon() {
 }
 
 #[test]
+fn a_run_with_a_cancelled_job_is_never_green_in_the_status() {
+    use shuck_core::model::{JobResult, Pr, RunningJob};
+    let rig = rig();
+    let dir = rig.tree("a", "topic");
+    rig.follow(&dir);
+    let start = now();
+    rig.fake.set(|c| {
+        c.open_pr = Some(7);
+        c.pr = Pr { number: 7, head_sha: "abc".into(), state: "open".into(), ..Pr::default() };
+        c.running = vec![RunningJob { name: "test".into(), run_id: 1, ..RunningJob::default() }];
+    });
+    rig.daemon.round(start);
+    let status = |at: Timestamp| {
+        let asked = rig.daemon.handle(&Request { op: Op::Status, ..Request::default() });
+        crate::cli::render_status(&asked.status.unwrap(), at)
+    };
+    assert!(status(start).contains("o/r#7  CI running or not started"), "{}", status(start));
+
+    // The run ends with one job passed and one cancelled.
+    let cancelled = JobResult {
+        id: 2,
+        run_id: 1,
+        name: "build".into(),
+        status: "completed".into(),
+        conclusion: "cancelled".into(),
+        ..JobResult::default()
+    };
+    rig.fake.set(|c| {
+        c.running.clear();
+        c.passed = 1;
+        c.cancelled = vec![cancelled];
+    });
+    let later = start + jiff::SignedDuration::from_secs(120);
+    rig.daemon.round(later);
+    let said = status(later);
+    assert!(said.contains("o/r#7  CI finished, not verified"), "{said}");
+    assert!(!said.contains("CI green"), "{said}");
+
+    // The cancelled job is run again and passes between two rounds.
+    rig.fake.set(|c| {
+        c.passed = 2;
+        c.cancelled.clear();
+    });
+    let last = later + jiff::SignedDuration::from_secs(600);
+    rig.daemon.round(last);
+    assert!(status(last).contains("o/r#7  CI green"), "{}", status(last));
+    let titles = rig.read(Request { consumer: "c".into(), all: true, ..Request::default() });
+    assert!(titles.iter().any(|t| t.starts_with("all checks passed")), "{titles:?}");
+}
+
+#[test]
 fn a_restarted_daemon_remembers_what_it_said() {
     let rig = rig();
     let watch = rig.follow(&rig.tree("a", "one"));

@@ -156,7 +156,9 @@ const fn is_false(b: &bool) -> bool {
 pub struct TargetStatus {
     /// `owner/repo#42`.
     pub target: String,
-    /// "passed", "failed", or "" while checks run or none have registered.
+    /// "passed" (every check passed), "finished" (nothing failed, but a check
+    /// was cancelled or never ran), "failed", or "" while checks run or none
+    /// have registered. Only `green` says the checks are green.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub verdict: String,
     /// Every check had passed at the last poll, said or not.

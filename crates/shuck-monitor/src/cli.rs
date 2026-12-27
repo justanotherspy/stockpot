@@ -275,7 +275,7 @@ fn go_duration(secs: u64) -> String {
     }
 }
 
-fn render_status(st: &Status, now: Timestamp) -> String {
+pub(crate) fn render_status(st: &Status, now: Timestamp) -> String {
     let mut lines = vec![format!(
         "shuck monitor {} — running (pid {}, up {})",
         st.version,
@@ -301,10 +301,13 @@ fn render_status(st: &Status, now: Timestamp) -> String {
 }
 
 fn target_line(t: &TargetStatus, now: Timestamp) -> String {
+    // Green is what the last poll saw, never what a verdict was once called: a
+    // run with a cancelled job is over and is not green, and a daemon older
+    // than the "finished" verdict stored it as "passed".
     let verdict = match t.verdict.as_str() {
-        "passed" => "CI green",
         "failed" => "CI FAILING",
         _ if t.green => "CI green",
+        "passed" | "finished" => "CI finished, not verified",
         _ => "CI running or not started",
     };
     let mut parts = vec![verdict.to_owned()];
@@ -643,6 +646,23 @@ mod tests {
              Pull requests (2):\n  o/r#1  CI FAILING · next check in 12s\n  o/r#2  CI running or \
              not started · draft · next check in 12s\n\n3 event(s) recorded\n"
         );
+    }
+
+    #[test]
+    fn only_a_green_poll_is_called_green() {
+        let now: Timestamp = "2026-07-24T12:00:00Z".parse().unwrap();
+        let line = |verdict: &str, green: bool| {
+            let t = TargetStatus { verdict: verdict.to_owned(), green, ..TargetStatus::default() };
+            target_line(&t, now)
+        };
+        assert_eq!(line("passed", true), "CI green");
+        assert_eq!(line("", true), "CI green");
+        assert_eq!(line("finished", false), "CI finished, not verified");
+        // What a daemon older than the "finished" verdict stored for the same run.
+        assert_eq!(line("passed", false), "CI finished, not verified");
+        assert_eq!(line("failed", false), "CI FAILING");
+        assert_eq!(line("failed", true), "CI FAILING");
+        assert_eq!(line("", false), "CI running or not started");
     }
 
     #[test]
