@@ -25,6 +25,12 @@ lcov.info
 CLAUDE.local.md
 .claude/worktrees/
 
+# The plugin (plugins/stockpot): Claude Code writes its types and a tsconfig
+# beside a mod it loads from this folder
+**/.claude-plugin/types/
+plugins/*/tsconfig.json
+node_modules/
+
 # Operating systems
 .DS_Store
 ._*
