@@ -52,6 +52,25 @@ fn entries_round_trip_age_out_and_stay_inside() {
     assert_eq!(cache::load_job_log("o", "r", 3, 7, 1).unwrap().as_deref(), Some("log\n"));
     assert!(cache::job_log_path("o", "r", 3, 7, 1).unwrap().ends_with("cache/o/r/3/logs/7-1.log"));
 
+    // A log is replaced, never rewritten in place: whoever holds the old one
+    // (a reader in the middle of it, here a second name for it) keeps it
+    // whole, and nothing but the log is left in the directory.
+    let log = cache::job_log_path("o", "r", 3, 7, 1).unwrap();
+    let held = std::path::Path::new(&base).join("held.log");
+    fs::hard_link(&log, &held).unwrap();
+    cache::save_job_log("o", "r", 3, 7, 1, "a longer log\n").unwrap();
+    assert_eq!(fs::read_to_string(&held).unwrap(), "log\n");
+    assert_eq!(cache::load_job_log("o", "r", 3, 7, 1).unwrap().as_deref(), Some("a longer log\n"));
+    cache::save_job_log("o", "r", 3, 7, 1, "log\n").unwrap();
+    let left: Vec<_> = fs::read_dir(log.parent().unwrap()).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&log).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    fs::remove_file(&held).unwrap();
+
     let tags = [ActionTag { name: "v1".into(), sha: "s".into() }];
     cache::save_action_tags("a", "b", "head", &tags).unwrap();
     let hit = cache::load_action_tags("a", "b").unwrap().unwrap();

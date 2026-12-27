@@ -12,6 +12,7 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::Value;
+use shuck_core::plain::one_line;
 
 use crate::{
     client::Client,
@@ -184,10 +185,10 @@ fn session_context(watch: Option<&Watch>, streaming: bool, status: Option<&Statu
     let following = match watch {
         None => "It is starting up.".to_owned(),
         Some(w) if w.number > 0 => {
-            format!("It is following {} (branch {}).", w.target(), w.branch)
+            format!("It is following {} (branch {}).", one_line(&w.target()), one_line(&w.branch))
         }
         Some(w) if !w.note.is_empty() => {
-            format!("It is following this working tree; {}.", w.note)
+            format!("It is following this working tree; {}.", one_line(&w.note))
         }
         Some(_) => "It is following this working tree.".to_owned(),
     };
@@ -209,7 +210,7 @@ fn session_context(watch: Option<&Watch>, streaming: bool, status: Option<&Statu
         let mine = watch.map(Watch::target).unwrap_or_default();
         let others: Vec<&str> =
             status.targets.iter().map(|t| t.target.as_str()).filter(|t| *t != mine).collect();
-        out = format!("{out}\nIt is also watching: {}.", others.join(", "));
+        out = format!("{out}\nIt is also watching: {}.", one_line(&others.join(", ")));
     }
     out
 }

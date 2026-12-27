@@ -1,16 +1,21 @@
 //! The per-tree workflow pin audit: what `shuck pins` finds, paced and reported
 //! once per repository, and only on a branch that touches a workflow.
 
-use std::{collections::BTreeSet, path::Path, process::Command};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use shuck_core::pins::{Finding, Status, audit, scan, workflow_files};
 
 use crate::{
+    child::answer,
     daemon::Daemon,
     event::{Event, Kind},
-    git::read_checkout,
     sets::MAX_REMEMBERED,
     store::after,
     watch::{Watch, WatchKind},
@@ -18,6 +23,15 @@ use crate::{
 
 /// How often one tree is audited.
 const PIN_SCAN_INTERVAL: SignedDuration = SignedDuration::from_secs(10 * 60);
+
+/// How long git may take to say whether a branch touches a workflow, all of
+/// its commands together. Git waits for good on a pipe where it keeps a ref,
+/// and an unpacked archive can hold one.
+const GIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// The most of one answer from git that is read: the names of the files a
+/// branch changed.
+const GIT_ANSWER_LIMIT: u64 = 4 * 1024 * 1024;
 
 /// Paces one working tree's audit.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +98,13 @@ impl Daemon {
 
     fn audit_tree(&self, mut watch: Watch, now: Timestamp) {
         let path = Path::new(&watch.path);
+        // Whose tree it is comes first. The workflows of one that is someone
+        // else's are not ours to read, and git is not sent into it either: its
+        // `.git` is theirs, and not every git refuses one.
+        let checkout = (self.opts.read_checkout)(path);
+        if checkout.as_ref().is_err_and(crate::git::Error::is_foreign) {
+            return;
+        }
         if !(self.opts.pin_subscribed)(path) {
             return;
         }
@@ -91,7 +112,7 @@ impl Daemon {
         // The findings are addressed to the repository, so the watch has to claim
         // it before one exists, or a sibling worktree's claim would hide them.
         if (watch.owner.is_empty() || watch.repo.is_empty())
-            && let Ok(checkout) = read_checkout(path)
+            && let Ok(checkout) = checkout
         {
             (watch.owner, watch.repo) = (checkout.owner, checkout.repo);
             self.update_watch(&watch.id, |cur| {
@@ -164,25 +185,32 @@ fn pin_event(repo: &str, f: &Finding, now: Timestamp) -> Event {
 
 /// Whether a tree's branch changes a workflow or action file against the
 /// default branch. A pin is worth interrupting for only when the work at hand
-/// touches it, so anything unclear is a no.
+/// touches it, so anything unclear is a no, and so is a tree git does not
+/// answer for within [`GIT_LIMIT`].
 #[must_use]
 pub fn branch_touches_workflows(dir: &Path) -> bool {
+    touches_workflows(dir, GIT_LIMIT)
+}
+
+fn touches_workflows(dir: &Path, limit: Duration) -> bool {
+    let start = Instant::now();
     let git = |args: &[&str]| -> Option<String> {
-        let out = Command::new("git")
+        // One limit for the whole question: a tree that keeps git waiting
+        // costs the round that long once, not once a command.
+        let left = limit.checked_sub(start.elapsed())?;
+        let mut command = Command::new("git");
+        command
             .arg("-C")
             .arg(dir)
-            // The checkout may be somebody else's: nothing its configuration
-            // names is run, and nothing is fetched.
+            // The checkout may be an archive somebody else packed: nothing
+            // its configuration names is run, and nothing is fetched.
             .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
             .args(args)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_ALLOW_PROTOCOL", "")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+            .env("GIT_TERMINAL_PROMPT", "0");
+        answer(&mut command, left, GIT_ANSWER_LIMIT)
     };
     let bases = ["origin/HEAD", "origin/main", "origin/master"];
     let Some(base) = bases.iter().find(|b| git(&["rev-parse", "--verify", "--quiet", b]).is_some())
@@ -211,6 +239,24 @@ mod tests {
         for no in ["src/main.rs", ".github/dependabot.yml", ".github/workflows/README.md"] {
             assert!(!is_workflow_file(no), "{no}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tree_that_keeps_git_waiting_is_given_up_on_at_the_limit() {
+        // git opens HEAD whatever it is, and a pipe nobody writes to never
+        // opens: without a limit this is where the round thread stayed.
+        let tmp = tempfile::tempdir().unwrap();
+        crate::testing::checkout(tmp.path(), "o", "r", "topic");
+        let head = tmp.path().join(".git/HEAD");
+        std::fs::remove_file(&head).unwrap();
+        let made = Command::new("mkfifo").arg(&head).status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let start = Instant::now();
+        assert!(!touches_workflows(tmp.path(), Duration::from_millis(500)));
+        assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
     }
 
     #[test]

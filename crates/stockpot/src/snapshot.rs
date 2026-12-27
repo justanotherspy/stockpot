@@ -219,6 +219,7 @@ fn ci_of(report: &shuck_core::model::Report) -> Ci {
     if report.has_no_checks() {
         notes.push("no check has run on this commit".to_owned());
     }
+    notes.extend(report.warnings.first().map(|warning| one_line(warning)));
     Ci {
         verdict: report.verdict().to_owned(),
         target: Some(format!("{}/{}#{}", pr.owner, pr.repo, pr.number)),

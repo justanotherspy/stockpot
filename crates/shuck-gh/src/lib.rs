@@ -6,6 +6,7 @@
 //! [`write`], which needs a permit that only an applied plan has.
 
 pub mod cache;
+pub mod checkout;
 pub mod gh;
 pub mod pulls;
 pub mod repos;

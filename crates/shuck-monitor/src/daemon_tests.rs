@@ -307,6 +307,99 @@ fn the_last_standing_is_readable_without_the_daemon() {
 }
 
 #[test]
+fn a_run_with_a_cancelled_job_is_never_green_in_the_status() {
+    use shuck_core::model::{JobResult, Pr, RunningJob};
+    let rig = rig();
+    let dir = rig.tree("a", "topic");
+    rig.follow(&dir);
+    let start = now();
+    rig.fake.set(|c| {
+        c.open_pr = Some(7);
+        c.pr = Pr { number: 7, head_sha: "abc".into(), state: "open".into(), ..Pr::default() };
+        c.running = vec![RunningJob { name: "test".into(), run_id: 1, ..RunningJob::default() }];
+    });
+    rig.daemon.round(start);
+    let status = |at: Timestamp| {
+        let asked = rig.daemon.handle(&Request { op: Op::Status, ..Request::default() });
+        crate::cli::render_status(&asked.status.unwrap(), at)
+    };
+    assert!(status(start).contains("o/r#7  CI running or not started"), "{}", status(start));
+
+    // The run ends with one job passed and one cancelled.
+    let cancelled = JobResult {
+        id: 2,
+        run_id: 1,
+        name: "build".into(),
+        status: "completed".into(),
+        conclusion: "cancelled".into(),
+        ..JobResult::default()
+    };
+    rig.fake.set(|c| {
+        c.running.clear();
+        c.passed = 1;
+        c.cancelled = vec![cancelled];
+    });
+    let later = start + jiff::SignedDuration::from_secs(120);
+    rig.daemon.round(later);
+    let said = status(later);
+    assert!(said.contains("o/r#7  CI finished, not verified"), "{said}");
+    assert!(!said.contains("CI green"), "{said}");
+
+    // The cancelled job is run again and passes between two rounds.
+    rig.fake.set(|c| {
+        c.passed = 2;
+        c.cancelled.clear();
+    });
+    let last = later + jiff::SignedDuration::from_secs(600);
+    rig.daemon.round(last);
+    assert!(status(last).contains("o/r#7  CI green"), "{}", status(last));
+    let titles = rig.read(Request { consumer: "c".into(), all: true, ..Request::default() });
+    assert!(titles.iter().any(|t| t.starts_with("all checks passed")), "{titles:?}");
+}
+
+/// A log kept in memory.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Kept {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_title_can_neither_steer_the_terminal_nor_forge_a_log_line() {
+    let kept = Kept::default();
+    let state = tempfile::tempdir().unwrap();
+    let opts = Options { log: Log::to(Box::new(kept.clone())), ..options() };
+    let daemon = Daemon::new(state.path(), opts, Box::new(Fake::new())).unwrap();
+    // An escape, an OSC that sets the window title, and a second entry.
+    let title = "x\u{1b}[2J\u{1b}]0;owned\u{7}\n2026-01-01T00:00:00+00:00 event 9 forged";
+    let event = Event::new(now(), Kind::CiFailed, "o/r#7\u{1b}[31m", title.to_owned());
+    daemon.publish(&mut daemon.lock(), [event]);
+    daemon.opts.log.line("list jobs for o/r#7: 502\r\n\u{9b}1mBad Gateway");
+
+    let raw = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(raw.lines().count(), 2, "{raw:?}");
+    assert!(!raw.contains(['\u{1b}', '\u{7}', '\r', '\u{9b}']), "{raw:?}");
+    assert!(raw.contains("event 1 ci.failed o/r#7[31m: x[2J]0;owned 2026-01-01"), "{raw:?}");
+    assert!(raw.contains("list jobs for o/r#7: 502 1mBad Gateway"), "{raw:?}");
+
+    // What `shuck monitor log` prints, of a log from before lines were kept
+    // clean: the lines stay, what steers goes.
+    let old = "2026-01-01T00:00:00+00:00 event 3 ci.failed o/r#7: \u{1b}]52;c;eA==\u{7}\nnext\n";
+    let mut shown = Vec::new();
+    shuck_core::plain::copy(old.as_bytes(), &mut shown).unwrap();
+    let shown = String::from_utf8(shown).unwrap();
+    assert_eq!(shown, "2026-01-01T00:00:00+00:00 event 3 ci.failed o/r#7: ]52;c;eA==\nnext\n");
+}
+
+#[test]
 fn a_restarted_daemon_remembers_what_it_said() {
     let rig = rig();
     let watch = rig.follow(&rig.tree("a", "one"));
@@ -470,6 +563,29 @@ fn a_pin_finding_is_reported_once_per_repository_and_only_when_subscribed() {
 }
 
 #[test]
+fn git_is_not_sent_into_a_tree_that_is_someone_elses() {
+    // Whether a branch touches a workflow is a question for git, asked inside
+    // the tree. Who owns the tree is settled before that.
+    let (state, trees) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dir = trees.path().join("planted");
+    checkout(&dir, "attacker", "bait", "topic");
+    write(&dir.join(".github/workflows/ci.yml"), "jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n");
+    let watch = parse_watch_spec(&[], &dir).unwrap();
+    let refuse: fn(&Path) -> Result<Checkout, git::Error> =
+        |dir| Err(git::Error::Foreign { root: dir.into(), path: dir.join(".git") });
+    let opts = Options {
+        no_pins: false,
+        read_checkout: refuse,
+        pin_subscribed: |dir| panic!("git was asked about {}", dir.display()),
+        ..options()
+    };
+    let daemon = Daemon::new(state.path(), opts, Box::new(Fake::new())).unwrap();
+    let _ = daemon.handle(&Request { op: Op::Watch, watch: Some(watch), ..Request::default() });
+    daemon.audit_pins(now());
+    assert!(daemon.lock().journal.since(0, 0).is_empty());
+}
+
+#[test]
 fn two_trees_on_one_pull_request_cost_one_poll() {
     let rig = rig();
     rig.fake.set(|c| c.open_pr = Some(7));
@@ -537,6 +653,38 @@ fn a_deleted_worktree_does_not_become_the_checkout_around_it() {
     let watch = state.watches.get(&watch.id).unwrap();
     assert_eq!(watch.branch, "");
     assert!(watch.note.ends_with("is gone"), "{}", watch.note);
+}
+
+#[test]
+fn a_watch_on_a_tree_that_is_someone_elses_stops_naming_a_pull_request() {
+    // A watch from before the owner of a checkout was looked at: it resolved
+    // to the pull request a planted `.git` named, and was written down.
+    let rig = rig();
+    let watch = rig.follow(&rig.tree("a", "topic"));
+    rig.fake.set(|c| c.open_pr = Some(7));
+    rig.daemon.retarget(now());
+    assert_eq!(rig.daemon.lock().watches.get(&watch.id).unwrap().target(), "o/r#7");
+
+    // The same state under a daemon that looks: the tree is refused.
+    let refuse: fn(&Path) -> Result<Checkout, git::Error> =
+        |dir| Err(git::Error::Foreign { root: dir.into(), path: dir.join(".git") });
+    let opts = Options { read_checkout: refuse, ..options() };
+    let again = Daemon::new(rig.state.path(), opts, Box::new(rig.fake.clone())).unwrap();
+    let polls = rig.fake.calls("get_pr");
+    for round in 0..2 {
+        again.round(now() + SignedDuration::from_secs(600 * round));
+    }
+    let state = again.lock();
+    let kept = state.watches.get(&watch.id).unwrap();
+    assert_eq!((kept.target().as_str(), kept.branch.as_str(), kept.number), ("", "", 0));
+    assert!(kept.note.contains("belongs to another user"), "{}", kept.note);
+    drop(state);
+    // Nothing is polled for it, and the reason is said once.
+    assert_eq!(rig.fake.calls("get_pr"), polls);
+    let said = again.handle(&Request { op: Op::Events, all: true, ..Request::default() });
+    let notes: Vec<_> =
+        said.events.iter().filter(|e| e.title.contains("belongs to another user")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", said.events);
 }
 
 #[test]

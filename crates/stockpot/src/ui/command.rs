@@ -403,25 +403,25 @@ mod tests {
 
     #[test]
     fn a_change_waits_for_a_yes() {
-        let mut page = page(&["setup"]);
+        let mut page = page(&["setup", "--apply"]);
         let Act::Ask(ask) = press(&mut page, KeyCode::Char('a')) else { panic!("did not ask") };
-        assert_eq!(ask.lines, ["stockpot setup"]);
+        assert_eq!(ask.lines, ["stockpot setup --apply"]);
         assert_eq!(ask.risk, Risk::Changes);
         assert!(matches!(with(|cx| page.reply(&Reply::No("command.go"), cx)), Act::None));
         let Act::Run(run) = with(|cx| page.reply(&Reply::Yes("command.go"), cx)) else {
             panic!("a yes did not run it")
         };
-        assert_eq!(run.args, ["setup"]);
+        assert_eq!(run.args, ["setup", "--apply"]);
         assert!(run.program.is_none());
     }
 
     #[test]
     fn a_dry_run_needs_no_yes() {
-        let mut page = page(&["setup"]);
-        to(&mut page, "dry run");
+        let mut page = page(&["setup", "--apply"]);
+        to(&mut page, "plan");
         press(&mut page, KeyCode::Enter);
         let Act::Run(run) = press(&mut page, KeyCode::Char('a')) else { panic!("asked") };
-        assert_eq!(run.args, ["setup", "--dry-run"]);
+        assert_eq!(run.args, ["setup", "--apply", "--plan"]);
     }
 
     #[test]

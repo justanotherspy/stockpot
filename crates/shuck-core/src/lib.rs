@@ -1,16 +1,20 @@
 //! The pure half of shuck: log parsing, distillation, action pins, rendering.
 //!
 //! Text and structs in, text and structs out: no network and no clock. Only
-//! [`pins::workflow_files`] and [`pins::repository`] read files. A port of the
-//! Go packages of the same names.
+//! [`files`] touches the file system, and only [`pins::workflow_files`] and
+//! [`pins::repository`] read a checkout through it. A port of the Go packages
+//! of the same names.
 
 pub mod action;
 pub mod classify;
 pub mod distil;
+pub mod files;
+pub mod flags;
 pub mod golang;
 pub mod jsonout;
 pub mod logs;
 pub mod model;
+pub mod names;
 pub mod pins;
 pub mod plain;
 pub mod render;

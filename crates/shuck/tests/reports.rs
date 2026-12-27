@@ -130,6 +130,15 @@ fn child(root: &Path) {
     let pins = shuck::pins_report(root).unwrap();
     assert_eq!((pins.unpinned, pins.findings.len()), (1, 1));
     assert_eq!(shuck(&["pins", root.to_str().unwrap(), "--exit-code"]), 1);
+
+    // An owner or a repository that could choose another path names nothing.
+    assert!(shuck::action_pin("../..@v1").is_err());
+    assert!(shuck::action_pin("actions/..@v1").is_err());
+    assert!(shuck::report_for(root, Some("../.. 7")).is_err());
+    assert!(shuck::report_for(root, Some("o/r?x= 7")).is_err());
+    assert_eq!(shuck(&["logs", "o/r/../../user", "7"]), 2);
+    assert_eq!(shuck(&["action", "../..@v1"]), 2);
+    assert_eq!(shuck(&["security", "o/.."]), 2);
 }
 
 #[test]
@@ -177,4 +186,5 @@ fn reports_come_from_github_then_from_the_cache() {
     );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.iter().filter(|p| *p == "/blob").count(), 1, "one log download: {seen:?}");
+    assert!(!seen.iter().any(|p| p.contains("..") || p.contains("x=")), "{seen:?}");
 }

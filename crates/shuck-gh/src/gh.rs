@@ -21,6 +21,9 @@ use ureq::{
 
 use crate::target;
 
+mod guard;
+mod paging;
+
 const API: &str = "https://api.github.com";
 /// The most of one response body that is read: whole job logs can be large.
 const MAX_BODY: u64 = 512 * 1024 * 1024;
@@ -445,6 +448,7 @@ impl Client {
     }
 
     fn get(&self, url: &str) -> Result<Response<Body>> {
+        self.checked(url)?;
         let mut req = self
             .agent
             .get(url)
@@ -482,6 +486,7 @@ impl Client {
         send: Option<&Value>,
     ) -> Result<Answer> {
         let url = format!("{}{path}", self.base);
+        self.checked(&url)?;
         let mut req = ureq::http::Request::builder()
             .method(method)
             .uri(&url)
@@ -529,22 +534,10 @@ impl Client {
         }
     }
 
-    /// GETs every page of a listing, joining the arrays found at `list`.
+    /// GETs every page of a listing, joining the arrays found at `list`. A
+    /// listing with more pages than the budget in `paging` is an error.
     pub(crate) fn pages(&self, path: &str, list: &str) -> Result<Vec<Value>> {
-        let mut out = Vec::new();
-        let mut url = format!("{}{path}", self.base);
-        loop {
-            let mut resp = self.get(&url)?;
-            let next = next_link(&resp).filter(|n| self.is_ours(n) && *n != url);
-            let mut v: Value = serde_json::from_slice(&body(&mut resp)?)?;
-            if let Some(Value::Array(page)) = v.pointer_mut(list) {
-                out.append(page);
-            }
-            match next {
-                Some(n) => url = n,
-                None => return Ok(out),
-            }
-        }
+        self.every_page(path, list)
     }
 
     /// POSTs a GraphQL query and answers its `data`.
@@ -737,6 +730,7 @@ impl Client {
         let mut found = None;
         // A renamed repository answers 301 on the API host first.
         for _ in 0..5 {
+            self.checked(&url)?;
             let mut req = self
                 .agent
                 .get(&url)
@@ -840,8 +834,9 @@ impl Client {
             .collect())
     }
 
-    /// The checks that are not Actions jobs: other apps' check runs and
-    /// old-style commit statuses. They have no logs.
+    /// The checks that are not Actions jobs: other apps' check runs, the check
+    /// runs a workflow posts by itself, and old-style commit statuses. They
+    /// have no logs.
     ///
     /// # Errors
     /// When a call fails.
@@ -854,7 +849,10 @@ impl Client {
             .pages(&format!("{commit}/status?per_page=100"), "/statuses")
             .wrap_err_with(|| format!("get combined status for {sha}"))?;
         let mut out = Others::default();
-        for r in runs.iter().filter(|r| text(r, "/app/slug") != "github-actions") {
+        let job = |r: &&Value| {
+            target::is_actions_job(&text(r, "/app/slug"), &text(r, "/details_url"), num(r, "/id"))
+        };
+        for r in runs.iter().filter(|r| !job(r)) {
             let (name, conclusion) = (text(r, "/name"), text(r, "/conclusion"));
             if text(r, "/status") != "completed" {
                 out.pending.push(name);
@@ -959,13 +957,18 @@ impl Client {
         Ok(all)
     }
 
-    /// Every tag of a repository with the commit it resolves to.
+    /// The tags of a repository with the commit each resolves to: the first
+    /// 2,000 GitHub lists, which is every tag of all but a few repositories.
     ///
     /// # Errors
     /// When a call fails.
     pub fn list_action_tags(&self, owner: &str, repo: &str) -> Result<Vec<ActionTag>> {
-        let all = self
-            .pages(&format!("/repos/{owner}/{repo}/tags?per_page=100"), "")
+        let (all, _) = self
+            .pages_within(
+                &format!("/repos/{owner}/{repo}/tags?per_page=100"),
+                "",
+                paging::TAG_PAGES,
+            )
             .wrap_err_with(|| format!("list tags for {owner}/{repo}"))?;
         Ok(all
             .iter()
@@ -990,6 +993,7 @@ impl Client {
             url.push_str(&format!("?ref={}", enc(git_ref, false)));
         }
         let what = || format!("get {path} from {owner}/{repo}");
+        self.checked(&url)?;
         // The raw media type spares a base64 decoder and has no 1 MB limit; a
         // directory still answers as a JSON array.
         let mut req = self.agent.get(&url).header("Accept", "application/vnd.github.raw+json");
