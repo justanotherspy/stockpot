@@ -2602,8 +2602,13 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "color-eyre",
+ "jiff",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
+ "shuck-core",
+ "shuck-gh",
  "tempfile",
 ]
 
