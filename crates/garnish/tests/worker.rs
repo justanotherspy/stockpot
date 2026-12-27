@@ -540,6 +540,46 @@ fn worker_an_upstream_with_a_line_break_is_no_upstream() {
     assert_eq!(sync_spawns(&env), 0, "{:?}", spawns(&env));
 }
 
+/// `git push -u https://user:token@host/repo.git main` writes the address,
+/// login and all, where the name of a remote goes. `sync` made a tracking
+/// ref of it: the `full` preset drew the address on the status line, the
+/// worker kept it in its entry, and with `fetch_interval` handed it to git
+/// on a command line, which `ps` shows to everyone on the machine. An
+/// address is no upstream, and nothing of it is drawn, cached or given to
+/// git.
+#[test]
+fn worker_an_address_for_a_remote_is_no_upstream_and_reaches_nothing() {
+    let env = setup();
+    config(
+        &env,
+        "preset = \"minimal\"\n[[line]]\nmodules = [\"branch\", \"sync\"]\n[modules.branch]\npreset = \"full\"\n[modules.sync]\npreset = \"full\"\nfetch_interval = 300\n",
+    );
+    let address = "https://someone:hunter2@example.invalid/x.git";
+    git(&env.work, &["config", "branch.main.remote", address]);
+    let sync_spawns =
+        |env: &Env| spawns(env).iter().filter(|l| l.contains("--module sync")).count();
+    for _ in 0..2 {
+        let (out, _, ok) = garnish(&env, &[], Some(&payload(&env.work)), &[]);
+        assert!(ok && out.contains('\u{f127}') && !out.contains('⟳'), "{out}");
+        assert!(!out.contains("hunter2") && !out.contains("example.invalid"), "{out}");
+    }
+    assert_eq!(sync_spawns(&env), 0, "{:?}", spawns(&env));
+    // The workers, run all the same: no git call names it, no entry keeps it.
+    let calls = recorded_git_calls(&env, &[]);
+    for (args, _) in &calls {
+        assert!(!args.contains("hunter2") && !args.contains("example.invalid"), "`git {args}`");
+    }
+    let mut kept = String::new();
+    for dir in std::fs::read_dir(env.cache.join("repos")).unwrap().flatten() {
+        for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            let text = std::fs::read(file.path()).unwrap_or_default();
+            kept.push_str(&String::from_utf8_lossy(&text));
+        }
+    }
+    assert!(kept.contains("no upstream"), "{kept}");
+    assert!(!kept.contains("hunter2") && !kept.contains("example.invalid"), "{kept}");
+}
+
 /// A `HEAD` naming a branch longer than any ref git can write made an entry
 /// past the entry cap, which reads back as a miss: a worker on every tick
 /// (review 2026-09-25). A name past `MAX_BRANCH_CHARS` is no head at all.
@@ -1349,6 +1389,40 @@ fn worker_fetch_failure_keeps_counts_and_is_not_retried_within_the_interval() {
     assert!(!again.contains("fetch_ok_at="), "nothing has worked yet: {again}");
     let (out, _, _) = garnish(&env, &[], Some(&payload(&env.work)), &[]);
     assert!(out.contains("⇡1"), "{out}");
+}
+
+/// A trace exported in the shell that started Claude Code (`GIT_TRACE=1`)
+/// goes where git's errors go, and what a failed fetch wrote there is the
+/// error the worker records and `doctor` prints: the trace, which quotes
+/// the remote's address with the login in it. No git that garnish runs is
+/// handed such a trace.
+#[test]
+fn worker_a_failed_fetch_under_an_exported_trace_records_no_login() {
+    let env = setup();
+    config(
+        &env,
+        "preset = \"minimal\"\n[[line]]\nmodules = [\"sync\"]\n[modules.sync]\nfetch_interval = 300\n",
+    );
+    // A port of this machine that nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let url = format!("http://someone:hunter2@127.0.0.1:{port}/x.git");
+    git(&env.work, &["remote", "set-url", "origin", &url]);
+    let exported = [
+        ("GIT_TRACE", "1"),
+        ("GIT_TRACE2", "true"),
+        ("GIT_TRACE_SETUP", "2"),
+        ("GIT_CURL_VERBOSE", "1"),
+        ("http_proxy", ""),
+        ("HTTP_PROXY", ""),
+        ("no_proxy", "127.0.0.1"),
+        ("NO_PROXY", "127.0.0.1"),
+    ];
+    run_workers_with(&env, &["sync"], &exported);
+    let entry = sync_entry(&env);
+    // git's own words for the failure, from their first one on.
+    let error = entry.lines().find_map(|line| line.strip_prefix("fetch_error=")).unwrap_or("");
+    assert!(error.starts_with("fatal:"), "{entry}");
+    assert!(!entry.contains("hunter2") && !entry.contains("trace:"), "{entry}");
 }
 
 /// A fetch that failed wrote no pack, so a temporary pack in the repository

@@ -33,9 +33,23 @@ file's section for it. `WORKLOG.md` holds the day-by-day detail.
   and a failed fetch is described by its own arguments: `garnish doctor`
   printed those settings after a timeout. A login written into a remote's
   address is not shown either.
+- A branch whose upstream is an address and not a remote
+  (`branch.<name>.remote = https://user:token@host/repo.git`, as
+  `git push -u <address>` writes it) has no upstream for `sync`. The
+  address, login included, was drawn by `show_upstream`, kept in the cache,
+  and with `fetch_interval` put on git's command line.
+- With `GIT_TRACE=1` (or another trace bound for stderr, or
+  `GIT_CURL_VERBOSE`) exported in the shell that started Claude Code, a
+  failed fetch recorded git's trace as its error, and `garnish doctor`
+  printed it, with the login of a remote's address in it. Such a trace no
+  longer reaches the gits that garnish runs; a trace into a file or a
+  socket still does.
 - A repository whose own config sets any `credential.*` key is not fetched
   on the timer, and `garnish doctor` names the key. Keep such a key in your
   own git config (for one host: `credential.<url>.helper`).
+- A repository whose own config sets any `hook.*` key is not fetched on the
+  timer either: git 2.54 and later run a hook written into the config
+  (`hook.<name>.command`) wherever the hooks directory points.
 - The fetch needs git 2.26 or later, the first that says which file a
   setting comes from. With an older git it is refused and `garnish doctor`
   says so.

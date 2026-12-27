@@ -270,7 +270,12 @@ only when the painter will emit the link (§ 5).
 
 `sync`: a **gone** upstream (configured, but its tracking ref no longer
 exists) is no upstream: the worker records an `ok` entry marked `gone`
-without counting, and the row shows the `no_upstream` glyph, never `✗`. The
+without counting, and the row shows the `no_upstream` glyph, never `✗`. A
+branch whose `branch.<name>.remote` is an address and not the name of a
+remote (it holds a `:`, as after `git push -u https://host/repo.git`) has
+no upstream either: git keeps no remote-tracking ref for it, and the
+address, which may carry a login, is not drawn, cached, fetched from or put
+on a command line. The
 fetch-age hint counts from the last fetch that *worked*: a non-empty
 `FETCH_HEAD` or the worker's `fetch_ok_at`, whichever is newer, across the
 worktree's and the common git dir's `FETCH_HEAD` (git truncates it before
@@ -1294,7 +1299,13 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`
   (no lazy fetch running the repository's `uploadpack`; honoured since the
   May 2024 security releases), and removes `GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_INDEX_FILE` and the other redirecting variables. Every call but
+  `GIT_INDEX_FILE` and the other redirecting variables. It also removes a
+  trace the user exports for git's stderr (`GIT_CURL_VERBOSE`, and any
+  `GIT_TRACE…` variable whose value is not off, an absolute path outside
+  `/dev` and `/proc`, or an `af_unix:` socket): stderr is the message a
+  failed call records, and
+  git's trace of a fetch quotes the remote's address with the login in it.
+  A trace into a file or a socket stays. Every call but
   `fetch` sets `GIT_ALLOW_PROTOCOL` empty (older gits ignore
   `GIT_NO_LAZY_FETCH`); `fetch` allows `file`, `https`, `http` and `ssh`,
   less what the user's own `GIT_ALLOW_PROTOCOL` leaves out (the user's list
@@ -1313,7 +1324,8 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   `status.showStash` is irrelevant.
 - **Fetch** (opt-in, `fetch_interval`) passes `--no-auto-maintenance`,
   `--recurse-submodules=no`, `--upload-pack git-upload-pack` and the remote
-  after `--` (a name starting with `-` is refused), and sets
+  after `--` (a name starting with `-` is refused, and so is an address in
+  place of a name, before git is asked anything), and sets
   `SSH_ASKPASS_REQUIRE=force` with `SSH_ASKPASS` a failing program
   (`false`, found as `git` is), since the worker keeps Claude Code's
   controlling terminal (OpenSSH 8.4+). The ssh command is the user's own,
@@ -1330,9 +1342,12 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   (`git ls-remote --get-url`), and the fetch is not run when the
   repository's own config (scope `local` or `worktree`, files they include)
   holds `remote.<name>.vcs`, an alias named `remote-…`, `credential-…` or
-  `http-…`, any `http.*` key, any `credential.*` key or
+  `http-…`, any `http.*` key, any `credential.*` key, any `hook.*` key or
   `remote.<name>.proxy` (`proxyAuthMethod` too), when the remote is a
-  remote group, or when its address has the `<helper>::` form. The `http.*`
+  remote group, or when its address has the `<helper>::` form. A `hook.*`
+  key is a hook kept in the config (`hook.<name>.command` with
+  `hook.<name>.event`, git 2.54 and later), which `core.hooksPath` does not
+  turn off. The `http.*`
   section and the proxy say how the remote is reached (which proxy, whether
   the certificate is checked, which address a host name stands for,
   cookies, headers), and the user's own credential helpers answer over that
@@ -1353,7 +1368,8 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   and nothing of the user's is on the fetch's command line, which `ps`
   shows to everyone on the machine. A failure without words from git is
   described by the fetch's own arguments (`git fetch --quiet … -- origin
-  failed`, or `timed out after N ms`), and a key or a remote in any message
+  failed`, or `timed out after N ms`), the two questions before it
+  likewise, and a key or a remote in any message
   is shown without control characters, at most 120 characters of it, and
   without what an address in it holds before its `@`.
   A fetch killed at its timeout has the temporary packs it was receiving
