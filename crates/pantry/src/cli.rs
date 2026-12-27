@@ -9,6 +9,7 @@ use std::{
 use clap::{Args, Subcommand};
 use color_eyre::{Result, eyre::eyre};
 use serde_json::{Map, Value, json};
+use shuck_core::plain::one_line;
 
 use crate::{
     apply::apply,
@@ -359,6 +360,10 @@ fn act(cli: &Cli, roots: Finder<'_>, out: &mut impl Write) -> Result<()> {
 
 /// Takes stock the way a command asked.
 fn looked(how: &Look, roots: Finder<'_>) -> Result<Inventory> {
+    // A folder that was mistyped would otherwise read as "nothing there".
+    if let Some(lost) = how.repos.iter().chain(&how.under).find(|dir| !dir.is_dir()) {
+        return Err(eyre!("{} is not a folder", one_line(&lost.display().to_string())));
+    }
     let named = how.repos.iter().map(|dir| repo_root(dir));
     let below = how.under.iter().flat_map(|dir| repos_under(dir, REPO_DEPTH));
     let roots = roots(how.dir.as_deref())?.with_repos(named.chain(below).collect::<Vec<_>>());
@@ -581,6 +586,19 @@ mod tests {
         // --dir makes another repository the one that is looked at.
         let moved = json(&lone, &["--json", "--dir", third.to_str().unwrap()]);
         assert_eq!(moved["roots"]["project"], third.to_str().unwrap());
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_said_and_not_read_as_empty() {
+        let (dir, roots) = kitchen();
+        let lost = dir.path().join("no-such-folder");
+        let lost = lost.to_str().unwrap();
+        for args in [["list", "--under", lost], ["doctor", "--repos", lost]] {
+            let (result, said) = cook(&roots, &args);
+            let why = result.unwrap_err().to_string();
+            assert!(why.contains("no-such-folder is not a folder"), "{why}");
+            assert!(said.is_empty(), "{said}");
+        }
     }
 
     #[test]
