@@ -608,6 +608,22 @@ fn a_wrong_passphrase_in_the_keyring_is_said() {
     assert_eq!(fs::read_to_string(&kept).unwrap(), "some other passphrase");
 }
 
+/// What the keyring could not do is said beside the answer, never in it:
+/// `--json` on stdout stays something a program can read.
+#[test]
+fn a_note_about_the_keyring_stays_out_of_the_json() {
+    let (world, kept) = kept_in_the_keyring();
+    fs::remove_file(&kept).unwrap();
+    let list = world.path("list.json");
+    let line = format!("thaw --list --json > '{}'", list.display());
+    let said = world.typed(&line, &format!("{PASS}\n")).good();
+    assert!(said.contains("has no passphrase for it"), "{said}");
+    let json = fs::read_to_string(&list).unwrap();
+    let read: serde_json::Value =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
+    assert_eq!(read["backups"].as_array().unwrap().len(), 1, "{json}");
+}
+
 /// The right one, given once, takes the place of a wrong one.
 #[test]
 fn the_right_passphrase_replaces_a_wrong_one_in_the_keyring() {

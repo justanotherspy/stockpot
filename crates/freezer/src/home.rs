@@ -218,6 +218,12 @@ pub(crate) fn say(text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stdout(), "{}", devup::plain(&text.to_string()));
 }
 
+/// A line beside the answer, on stderr: for what may be said before output
+/// that a program reads (`--json`), and must not end up in it.
+pub(crate) fn note(text: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr(), "{}", devup::plain(&text.to_string()));
+}
+
 /// One word for a command line someone may copy: in quotes when a shell
 /// would read it as anything else.
 pub(crate) fn quoted(word: &str) -> String {

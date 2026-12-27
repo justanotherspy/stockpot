@@ -15,7 +15,8 @@ use crate::{
     Freeze, ask,
     groups::{self, GROUPS, PACKAGES},
     home::{
-        Home, capital, on_path, pattern_file, private_dir, quoted, say, size, within, write_private,
+        Home, capital, note, on_path, pattern_file, private_dir, quoted, say, size, within,
+        write_private,
     },
     keyring::{self, Keyring},
     place::{self, Mounts, Place},
@@ -508,7 +509,8 @@ fn open(
 
 /// Opens a backup that exists: with the passphrase from stdin, from the
 /// keyring `kept` when the person had it kept, or typed. Says whether it was
-/// typed.
+/// typed. What it has to say on the way goes to stderr, because the answer
+/// that follows may be JSON.
 pub(crate) fn unlock(
     program: PathBuf,
     repo: PathBuf,
@@ -523,13 +525,13 @@ pub(crate) fn unlock(
                 if restic.opens()? {
                     return Ok((restic, false));
                 }
-                say(format_args!(
+                note(format_args!(
                     "The passphrase in {} does not open this backup.",
                     keyring.name()
                 ));
             }
-            Ok(None) => say(format_args!("{} has no passphrase for it.", capital(keyring.name()))),
-            Err(e) => say(format_args!("{e:#}.")),
+            Ok(None) => note(format_args!("{} has no passphrase for it.", capital(keyring.name()))),
+            Err(e) => note(format_args!("{e:#}.")),
         }
     }
     for _ in 0..3 {
@@ -541,7 +543,7 @@ pub(crate) fn unlock(
         if from_stdin {
             break;
         }
-        say("That is not it.");
+        note("That is not it.");
     }
     bail!("the passphrase does not open {}", repo.display());
 }
