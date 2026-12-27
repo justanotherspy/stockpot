@@ -623,8 +623,9 @@ fn recorded_git_calls(env: &Env, extra_env: &[(&str, &str)]) -> Vec<(String, Vec
 /// transport: in a partial clone, a git that ignores `GIT_NO_LAZY_FETCH`
 /// (one older than the May 2024 security releases) lazily fetched a
 /// missing object by running the repository's own `uploadpack` (review
-/// 2026-09-25). `fetch`, which the user opts into, keeps the user's own
-/// `GIT_ALLOW_PROTOCOL`.
+/// 2026-09-25). `fetch`, which the user opts into, gets `file`, `https`,
+/// `http` and `ssh`, less what the user's own `GIT_ALLOW_PROTOCOL` leaves
+/// out: a list widened for another tool (`git`, `ext`) widens nothing here.
 #[test]
 fn worker_git_sees_no_discovery_variable_and_no_transport_but_fetch() {
     let env = setup();
@@ -646,7 +647,7 @@ fn worker_git_sees_no_discovery_variable_and_no_transport_but_fetch() {
     ];
     let mut exported: Vec<(&str, &str)> =
         stripped.iter().map(|name| (*name, "/elsewhere")).collect();
-    exported.push(("GIT_ALLOW_PROTOCOL", "file"));
+    exported.push(("GIT_ALLOW_PROTOCOL", "git:file:ext"));
     let calls = recorded_git_calls(&env, &exported);
     assert!(calls.iter().any(|(args, _)| args.contains("diff-index")), "{calls:?}");
     assert!(calls.iter().any(|(args, _)| args.contains("rev-list")), "{calls:?}");

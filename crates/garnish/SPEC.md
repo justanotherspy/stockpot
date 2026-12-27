@@ -1294,8 +1294,9 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   May 2024 security releases), and removes `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_INDEX_FILE` and the other redirecting variables. Every call but
   `fetch` sets `GIT_ALLOW_PROTOCOL` empty (older gits ignore
-  `GIT_NO_LAZY_FETCH`); `fetch` keeps the user's, else allows `file`,
-  `https`, `http` and `ssh`.
+  `GIT_NO_LAZY_FETCH`); `fetch` allows `file`, `https`, `http` and `ssh`,
+  less what the user's own `GIT_ALLOW_PROTOCOL` leaves out (the user's list
+  never widens it).
 - **Dirty never reads a worktree file** (`git status` would hash files
   through the repository's own `clean`/`process` filter): `git diff-index
   --cached --quiet HEAD` (anything in the index before the first commit)
@@ -1316,8 +1317,25 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   controlling terminal (OpenSSH 8.4+). The ssh command and
   the credential helpers come from the user's own git settings, never the
   repository's; hooks, `core.askPass` and `core.alternateRefsCommand` are
-  off, and `core.gitProxy` and `ext::` URLs are no allowed transport. The
-  partial packs of a fetch that was cut off are removed (Linux).
+  off, and `core.gitProxy` and `ext::` URLs are no allowed transport,
+  whatever the user's own list allows.
+  What nothing set from outside takes back refuses the fetch before it
+  starts: git is asked for every setting with its scope (`git config
+  --show-scope --includes --list`, git 2.26) and for the remote's address
+  (`git ls-remote --get-url`), and the fetch is not run when the
+  repository's own config (scope `local` or `worktree`, files they include)
+  holds `remote.<name>.vcs` or an alias named `remote-…`, `credential-…` or
+  `http-…`, when the remote is a remote group, or when its address has the
+  `<helper>::` form. A helper that is not installed is looked up as an
+  alias, a shell command in that file (`git remote-file` and `git
+  remote-ssh` never are installed, and the user's own credential helper may
+  not be); a group's remotes are fetched with their own `uploadpack`. The
+  refusal is the `fetch_error` and names the key; a listing git does not
+  give refuses too. Behind it the fetch's command line sets
+  `help.autocorrect=0` (else any alias with a name near the missing
+  helper's is run) and empties the aliases `remote-file`, `remote-ssh`,
+  `remote-http` and `remote-https`.
+  The partial packs of a fetch that was cut off are removed (Linux).
   A failed fetch records `fetch_error` and `fetch_attempt` without hiding
   local counts and is not retried within `fetch_interval`; a good one
   records `fetch_ok_at`. All three carry over between attempts, so the

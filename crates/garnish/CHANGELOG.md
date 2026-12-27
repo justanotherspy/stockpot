@@ -3,6 +3,22 @@
 User-visible changes per release. The tag message for a release is this
 file's section for it. `WORKLOG.md` holds the day-by-day detail.
 
+## Unreleased
+
+*The timed fetch (`fetch_interval`)*
+
+- A repository's own git config can no longer get a command run by the
+  fetch. A remote helper or a credential helper that is not installed is
+  looked up by git as an alias, a shell command in that file; the fetch is
+  now refused, with the key named in `garnish doctor`, when the
+  repository's config sets `remote.<name>.vcs` or an alias named
+  `remote-…`, `credential-…` or `http-…`, when the remote's address has
+  the `<helper>::` form, or when the remote is a remote group (whose
+  remotes git fetches with their own `uploadpack`).
+- Your own `GIT_ALLOW_PROTOCOL` only narrows the transports of the fetch
+  (`file`, `https`, `http`, `ssh`): a list widened for another tool no
+  longer lets a `git://` remote start the repository's `core.gitProxy`.
+
 ## 0.3.1 — 2026-09-28 (PLAN Phases 19–23)
 
 The first binary release: prebuilt archives for Linux and macOS (x86_64
