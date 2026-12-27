@@ -615,7 +615,7 @@ mod tests {
         // --apply does it, and says what it did after the plan.
         let text = said(&roots, &["disable", "soup@mk", "--apply"]);
         assert!(text.contains("Carrying it out:\ndone      Turn off soup@mk"), "{text}");
-        assert!(text.ends_with("1 change made.\n"), "{text}");
+        assert!(text.ends_with("1 step done.\n"), "{text}");
         let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(after["enabledPlugins"]["soup@mk"], false);
         // Asked again, there is nothing to do, and that is not a failure.
@@ -651,7 +651,7 @@ mod tests {
         let done = json(&roots, &["hooks", "off", "--json", "--apply"]);
         assert_eq!(done["applied"], true);
         assert!(
-            done["log"].as_array().unwrap().iter().any(|line| line == "1 change made."),
+            done["log"].as_array().unwrap().iter().any(|line| line == "1 step done."),
             "{done}"
         );
         let (failed, text) =

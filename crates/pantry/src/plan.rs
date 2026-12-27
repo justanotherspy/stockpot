@@ -18,7 +18,9 @@ use crate::{
     edit::{self, Op, Style},
     gather::{hooks_in, settings::shown},
     mask,
-    model::{Inventory, McpKind, McpServer, McpState, Origin, Scope, Switch, decide},
+    model::{
+        Install, Inventory, McpKind, McpServer, McpState, Origin, Plugin, Scope, Switch, decide,
+    },
     read,
     roots::{Roots, local_settings, project_settings},
 };
@@ -470,8 +472,18 @@ fn plugin_switch(
             _ => Some("A plugin can bring hooks, MCP servers and monitors, and they run once it is on. What a built-in one brings is not written in any file.".to_owned()),
         })
         .flatten();
+    // Nothing here could try it: a synced plugin cannot be made in a test.
+    let synced = (origin == Origin::Synced).then(|| {
+        "It comes with your claude.ai account. Whether a settings file switches such a plugin was not tried: if it stays as it is, switch it in claude.ai.".to_owned()
+    });
     let undo = back(&Change::Plugin { id: id.to_owned(), on: !on, scope }, roots);
-    vec![Step::new(title, sim.edit(&file, vec![op])).notes(outweighed).runs(runs).undo(undo)]
+    vec![
+        Step::new(title, sim.edit(&file, vec![op]))
+            .notes(outweighed)
+            .notes(synced)
+            .runs(runs)
+            .undo(undo),
+    ]
 }
 
 /// The `claude` program, or the sentence that says it is missing.
@@ -580,19 +592,33 @@ fn uninstall(id: &str, scope: Option<Scope>, keep_data: bool, inventory: &Invent
     if let Some(why) = unusable("plugin's name", id) {
         return Step::refused(title, why);
     }
-    let installs =
-        inventory.plugin(id).map(|plugin| plugin.installs.as_slice()).unwrap_or_default();
-    if !installs.iter().any(|install| scope.is_none_or(|scope| scope == install.scope)) {
-        return vec![Step::nothing(
-            title,
-            format!(
-                "{id} is not installed{}.",
-                scope.map_or_else(String::new, |s| format!(" in the {s} scope"))
-            ),
-        )];
-    }
+    let plugin = inventory.plugin(id);
+    let installs = plugin.map(|plugin| plugin.installs.as_slice()).unwrap_or_default();
+    // The installs `claude` would find from this repository.
+    let here: Vec<&Install> = installs
+        .iter()
+        .filter(|install| install.project.as_deref().is_none_or(|own| own == roots.project))
+        .filter(|install| scope.is_none_or(|scope| scope == install.scope))
+        .collect();
+    // `claude plugin uninstall` means the user scope unless it is told, so
+    // the one install there is gets named.
+    let scope = match (scope, here.as_slice()) {
+        (_, []) => return vec![Step::nothing(title, absent(id, scope, plugin, roots))],
+        (Some(scope), _) => scope,
+        (None, [one]) => one.scope,
+        (None, several) => {
+            let scopes: Vec<&str> = several.iter().map(|install| install.scope.word()).collect();
+            return Step::refused(
+                title,
+                format!(
+                    "{id} is installed more than once here ({}). Say which with --scope.",
+                    scopes.join(", ")
+                ),
+            );
+        }
+    };
     let mut args = vec!["plugin", "uninstall", id];
-    if let Err(why) = scoped(&mut args, scope, roots) {
+    if let Err(why) = scoped(&mut args, Some(scope), roots) {
         return Step::refused(title, why);
     }
     if keep_data {
@@ -603,8 +629,7 @@ fn uninstall(id: &str, scope: Option<Scope>, keep_data: bool, inventory: &Invent
     } else {
         "Its files go, and its data folder with them. With --keep-data the data stays."
     };
-    let again =
-        back(&Change::Install { id: id.to_owned(), scope: scope.unwrap_or(Scope::User) }, roots);
+    let again = back(&Change::Install { id: id.to_owned(), scope }, roots);
     vec![
         command(title, &args, roots)
             .risk(if keep_data { Risk::Changes } else { Risk::Destroys })
@@ -613,6 +638,33 @@ fn uninstall(id: &str, scope: Option<Scope>, keep_data: bool, inventory: &Invent
                 "Install it again: {again}. What was in its data folder does not come back."
             )),
     ]
+}
+
+/// Why there is nothing of a plugin to uninstall from this repository.
+fn absent(id: &str, scope: Option<Scope>, plugin: Option<&Plugin>, roots: &Roots) -> String {
+    let installs = plugin.map(|plugin| plugin.installs.as_slice()).unwrap_or_default();
+    let elsewhere = installs
+        .iter()
+        .filter(|install| scope.is_none_or(|scope| scope == install.scope))
+        .find_map(|install| install.project.as_deref().filter(|own| *own != roots.project));
+    match (plugin.map(|plugin| plugin.origin), elsewhere) {
+        (_, Some(other)) => format!(
+            "{id} is not installed for {}. It is for {}: add --dir {} to mean that one.",
+            shown(&roots.project),
+            shown(other),
+            shown(other)
+        ),
+        (Some(Origin::Synced), _) => format!(
+            "{id} comes with your claude.ai account and is not installed on this machine. `stockpot pantry disable {id}` plans turning it off."
+        ),
+        (Some(Origin::Builtin), _) => format!(
+            "{id} is part of Claude Code and cannot be uninstalled. `stockpot pantry disable {id}` plans turning it off."
+        ),
+        _ => format!(
+            "{id} is not installed{}.",
+            scope.map_or_else(String::new, |s| format!(" in the {s} scope"))
+        ),
+    }
 }
 
 fn add_marketplace(source: &str, scope: Scope, inventory: &Inventory) -> Vec<Step> {
@@ -1023,7 +1075,11 @@ fn hooks_switch(on: bool, scope: Scope, inventory: &Inventory, sim: &mut Sim<'_>
         Step::new(title, sim.edit(&file, vec![op]))
             .notes(outweighed)
             .runs(Some(format!(
-                "Hooks run commands on this machine. {asleep} that are asleep now may run again from the next session, and the status line with them."
+                "Hooks run commands on this machine. {} now may run again from the next session, and the status line with them.",
+                match asleep {
+                    1 => "The 1 hook that is asleep".to_owned(),
+                    n => format!("The {n} hooks that are asleep"),
+                }
             )))
             .undo(undo),
     ]
@@ -1167,6 +1223,10 @@ fn status_line(
         ];
     }
     let safe = mask::command(&shuck_core::plain::one_line(command));
+    // The file keeps the command as it is, which a plan must not hide.
+    let secret = safe.contains(mask::MASK).then(|| {
+        "The command holds what looks like a secret, and the settings file would hold it in plain text. A variable (\"$NAME\") keeps it out of the file.".to_owned()
+    });
     let missing = missing_program(command, roots, &roots.project, None)
         .map(|missing| format!("It runs {missing}: the status line would stay empty."));
     let undo = if there {
@@ -1176,6 +1236,7 @@ fn status_line(
     };
     vec![
         Step::new(title, sim.edit(&file, ops))
+            .notes(secret)
             .notes(missing)
             .notes(hidden)
             .notes(asleep)

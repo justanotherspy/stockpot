@@ -174,6 +174,14 @@ fn tilde(path: &Path, roots: &Roots) -> String {
         .map_or_else(|| shown(path), |rest| format!("~/{}", shown(rest)))
 }
 
+/// A sentence with the home directory in its paths written as `~`.
+fn tilded(text: &str, roots: &Roots) -> String {
+    match roots.home.as_deref().map(shown) {
+        Some(home) if home.len() > 1 => text.replace(&format!("{home}/"), "~/"),
+        _ => text.to_owned(),
+    }
+}
+
 /// Where something comes from, in a word or two: its scope, the plugin
 /// that brings it, and the repository when it is not the main one.
 fn whence(source: &Source, roots: &Roots) -> String {
@@ -300,7 +308,7 @@ fn hook_row(hook: &Hook, roots: &Roots) -> Row {
     );
     let state = hook.off_because.as_deref().map_or_else(
         || if hook.active { "runs".to_owned() } else { "asleep".to_owned() },
-        |why| format!("asleep: {why}"),
+        |why| format!("asleep: {}", tilded(why, roots)),
     );
     let runs = if hook.kind == "command" {
         hook.runs.clone()
@@ -331,7 +339,7 @@ fn server_row(server: &McpServer, roots: &Roots) -> Row {
         whence_of(&server.name, &server.source, roots),
         server.target.clone(),
     ])
-    .more(server.why.clone())
+    .more(server.why.as_deref().map(|why| tilded(why, roots)))
     .more(named("env", &server.env))
     .more(named("headers", &server.headers))
     .more(hidden)
@@ -518,12 +526,12 @@ pub(crate) fn findings(
 }
 
 /// The command that carries these changes out, safe to print. `None` when
-/// they are not one command.
+/// they are not one command, or when a secret had to be masked in it: a
+/// copy of that line would write the mask and not what was asked for.
 pub(crate) fn run_it(changes: &[Change], roots: &Roots) -> Option<String> {
-    match changes {
-        [one] => Some(format!("{} --apply", mask::command_line("stockpot", &one.words(roots)))),
-        _ => None,
-    }
+    let [one] = changes else { return None };
+    let line = mask::command_line("stockpot", &one.words(roots));
+    (!line.contains(mask::MASK)).then(|| format!("{line} --apply"))
 }
 
 /// A plan as text: every step with exactly how it is done, and a last
@@ -694,6 +702,21 @@ mod tests {
     }
 
     #[test]
+    fn a_path_inside_a_sentence_is_shortened_like_any_other() {
+        let mut roots = Roots::at("/home/dan/.claude", "/home/dan/repo");
+        roots.home = Some("/home/dan".into());
+        assert_eq!(
+            tilded("rejected in /home/dan/repo/.claude/settings.local.json", &roots),
+            "rejected in ~/repo/.claude/settings.local.json"
+        );
+        assert_eq!(tilded("rejected in /srv/repo/x.json", &roots), "rejected in /srv/repo/x.json");
+        roots.home = Some("/".into());
+        assert_eq!(tilded("rejected in /srv/x.json", &roots), "rejected in /srv/x.json");
+        roots.home = None;
+        assert_eq!(tilded("rejected in /home/dan/x", &roots), "rejected in /home/dan/x");
+    }
+
+    #[test]
     fn the_doctor_says_what_is_wrong_and_how_to_mend_it_or_that_all_is_well() {
         let (_dir, roots) = kitchen();
         let found = inventory(&roots);
@@ -755,13 +778,14 @@ mod tests {
         let made = crate::plan(&changes, &found);
         let said = text(|out| plan(&made, &changes, &roots, false, out));
         assert!(!said.contains("s3cret"), "{said}");
-        assert!(
-            said.lines()
-                .last()
-                .unwrap()
-                .contains(r#"statusline set "line --token ••••" --scope local"#),
-            "{said}"
+        assert!(said.contains("line --token ••••"), "{said}");
+        assert!(said.contains("would hold it in plain text"), "{said}");
+        // A masked line is not offered to copy: it would write the mask.
+        assert_eq!(
+            said.lines().last().unwrap(),
+            "Nothing was changed. Run it: the same command with --apply"
         );
+        assert_eq!(run_it(&changes, &roots), None);
     }
 
     #[test]

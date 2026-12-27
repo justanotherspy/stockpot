@@ -96,8 +96,8 @@ pub(crate) fn apply_at(
     }
     match done {
         0 => writeln!(out, "Nothing needed doing.")?,
-        1 => writeln!(out, "1 change made.")?,
-        n => writeln!(out, "{n} changes made.")?,
+        1 => writeln!(out, "1 step done.")?,
+        n => writeln!(out, "{n} steps done.")?,
     }
     Ok(())
 }
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(said.contains("done      Turn off soup@mk in your user settings"), "{said}");
         assert!(said.contains("settings.json.bak-42"), "{said}");
-        assert!(said.ends_with("1 change made.\n"), "{said}");
+        assert!(said.ends_with("1 step done.\n"), "{said}");
         // Done twice, there is nothing left to do.
         let (again, said) = cook(
             &roots,
@@ -486,6 +486,23 @@ mod tests {
     }
 
     #[test]
+    fn switching_hooks_on_says_how_many_wake_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots::at(dir.path().join("cfg"), dir.path().join("repo"));
+        let hook = json!({"hooks": [{"type": "command", "command": "true"}]});
+        let file = roots.config.join("settings.json");
+        let woken = |hooks: Value| {
+            put_json(&file, &json!({"disableAllHooks": true, "hooks": hooks}));
+            let made = plan(&[Change::Hooks { on: true, scope: Scope::User }], &inventory(&roots));
+            made.steps[0].runs_code.clone().unwrap()
+        };
+        let one = woken(json!({"Stop": [hook]}));
+        assert!(one.contains("The 1 hook that is asleep now may run again"), "{one}");
+        let two = woken(json!({"Stop": [hook], "SessionStart": [hook]}));
+        assert!(two.contains("The 2 hooks that are asleep now may run again"), "{two}");
+    }
+
+    #[test]
     fn two_changes_to_one_file_are_planned_one_after_the_other() {
         let (_dir, roots) = kitchen();
         let found = inventory(&roots);
@@ -514,7 +531,7 @@ mod tests {
             .collect();
         // The first takes its event with it; the second finds `hooks` holding one event only.
         assert_eq!(pointers, ["/hooks/Stop", "/hooks", "/statusLine"]);
-        assert!(said.ends_with("3 changes made.\n"), "{said}");
+        assert!(said.ends_with("3 steps done.\n"), "{said}");
         assert_eq!(said.matches("backup:").count(), 1, "one backup of one file: {said}");
         let after = json_of(&roots.config.join("settings.json"));
         assert!(after.get("hooks").is_none() && after.get("statusLine").is_none());
@@ -647,7 +664,7 @@ mod tests {
             "the escape character is gone: {said:?}"
         );
         assert!(!said.contains('\u{1b}'));
-        assert!(said.ends_with("1 change made.\n"));
+        assert!(said.ends_with("1 step done.\n"));
     }
 
     #[test]
@@ -701,6 +718,53 @@ mod tests {
             &found,
         );
         assert_eq!(made.refused(), None);
+    }
+
+    /// `claude plugin uninstall` means the user scope unless it is told, so
+    /// a plan that left the scope out would fail on any other install.
+    #[test]
+    fn an_uninstall_names_the_one_install_it_means() {
+        let (dir, mut roots) = kitchen();
+        stub_claude(&mut roots, dir.path(), "exit 0");
+        let other = dir.path().join("other");
+        let installed = |installs: Value| {
+            put_json(
+                &roots.config.join("plugins/installed_plugins.json"),
+                &json!({"version": 2, "plugins": {"soup@mk": installs}}),
+            );
+            let found = inventory(&roots);
+            plan(
+                &[Change::Uninstall { id: "soup@mk".to_owned(), scope: None, keep_data: true }],
+                &found,
+            )
+        };
+        let path = roots.config.join("plugins/cache/mk/soup/1.2.0");
+        let install = |scope: &str, project: Option<&Path>| {
+            let mut one = json!({"scope": scope, "installPath": path, "version": "1.2.0"});
+            if let Some(project) = project {
+                one["projectPath"] = json!(project);
+            }
+            one
+        };
+
+        let made = installed(json!([install("project", Some(&roots.project))]));
+        let How::Command { args, dir: cwd, .. } = &made.steps[0].how else { panic!("{made:#?}") };
+        assert_eq!(args, &["plugin", "uninstall", "soup@mk", "--scope", "project", "--keep-data"]);
+        assert_eq!(cwd, &roots.project);
+        assert!(made.steps[0].undo.as_deref().unwrap().contains("--scope project"));
+
+        let made =
+            installed(json!([install("user", None), install("local", Some(&roots.project))]));
+        let why = made.refused().unwrap();
+        assert!(why.contains("more than once here (user, local)"), "{why}");
+        assert!(why.contains("--scope"), "{why}");
+
+        // An install that belongs to another repository is not this one's to remove.
+        let made = installed(json!([install("project", Some(&other))]));
+        assert_eq!(made.acts(), 0, "{made:#?}");
+        let How::Nothing { why } = &made.steps[0].how else { panic!("{made:#?}") };
+        assert!(why.contains("--dir"), "{why}");
+        assert!(why.contains("other"), "{why}");
     }
 
     #[test]

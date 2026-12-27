@@ -7,6 +7,22 @@
 //! no MCP server, no hook and no plugin. [`plan`] turns [`Change`]s into a
 //! [`Plan`] that says, step by step, which command would run or which place
 //! in which file would change; [`apply`] carries a plan out.
+//!
+//! # For a screen
+//!
+//! A page reads with `inventory(&Roots::from_env(None)?)` and may add
+//! [`doctor`]'s findings. To change something it builds a [`Change`], shows
+//! the steps of `plan(&[change], &inventory)` in its question
+//! ([`Step::how_lines`], [`Plan::risk`], [`Plan::refused`]), and on a yes
+//! runs `stockpot` with [`Change::words`] and `--apply` after them. It never
+//! calls [`apply`] itself.
+//!
+//! The text an [`Inventory`] holds is safe to draw: it has been through
+//! [`one_line`], and a secret is the mask ([`mask::MASK`]) by the time it is
+//! in a field. Two things are kept as they are and are the caller's to
+//! tidy: a path (`PathBuf`; pass what is drawn of it through [`plain`]),
+//! and [`Op::after`], the value a step would write, which only
+//! [`Step::how_lines`], `Debug` and JSON show masked.
 
 mod apply;
 mod change;
