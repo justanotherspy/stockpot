@@ -498,9 +498,18 @@ fn a_folder_that_comes_back_is_used_again() {
     let said = world.run(&["freeze", "--apply", "--when-there"], "").good();
     assert!(said.contains("so no backup was made this time"), "{said}");
     fs::rename(world.path("unplugged"), world.home().join("drive")).unwrap();
+    // While it was away, a link took the place of the note in it.
+    let how = world.home().join("drive/safe/HOW-TO-RESTORE.txt");
+    fs::write(world.path("elsewhere"), "not stockpot's").unwrap();
+    fs::remove_file(&how).unwrap();
+    symlink(world.path("elsewhere"), &how).unwrap();
     let said = world.freeze(&["--when-there"]).good();
     assert!(said.contains("(a backup is there, and this adds to it)"), "{said}");
     assert!(said.contains("complete and checked"), "{said}");
+    // The note is written beside the link and moved over it, never through it.
+    assert_eq!(fs::read_to_string(world.path("elsewhere")).unwrap(), "not stockpot's");
+    assert!(how.symlink_metadata().unwrap().is_file());
+    assert!(fs::read_to_string(&how).unwrap().contains("stockpot thaw"));
 }
 
 /// Named again while it is away, the folder is made new: that is how a

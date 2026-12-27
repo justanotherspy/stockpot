@@ -3,7 +3,6 @@
 
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -441,8 +440,10 @@ fn prepare(home: &Home, restic: &Restic, to: &Path, new: bool, choices: &Choices
     } else {
         restic.unlock()?;
     }
-    // Also when an earlier run was cut off before this.
-    fs::write(to.join("HOW-TO-RESTORE.txt"), HOW_TO)?;
+    // Also when an earlier run was cut off before this. Written beside it and
+    // moved into place, so that a link left under that name is replaced and
+    // never written through.
+    write_private(&to.join("HOW-TO-RESTORE.txt"), HOW_TO)?;
     choices.save(home)
 }
 
@@ -678,6 +679,8 @@ fn list_packages(home: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
