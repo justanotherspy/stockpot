@@ -463,6 +463,9 @@ impl Palette {
                         1
                     } else if name.contains(word) {
                         2
+                    } else if rest.split_whitespace().any(|part| part.starts_with(word)) {
+                        // The start of a command's own word: "res" finds restock.
+                        3
                     } else if rest.contains(word) {
                         4
                     } else {
@@ -750,6 +753,24 @@ mod tests {
             palette.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
         }
         assert_eq!(palette.hits, [2, 0, 1]);
+    }
+
+    #[test]
+    fn the_start_of_a_command_word_beats_its_middle() {
+        let entry = |name: &str, about: &str| Entry {
+            group: "Run".into(),
+            name: name.into(),
+            about: about.into(),
+        };
+        let mut palette = Palette::new(vec![
+            entry("Time", "stockpot garlic status with interest"),
+            entry("Update everything", "stockpot restock"),
+            entry("Restore", "stockpot thaw"),
+        ]);
+        for c in "rest".chars() {
+            palette.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(palette.hits, [2, 1, 0]);
     }
 
     #[test]
