@@ -110,36 +110,38 @@ fn a_listing_follows_every_page_on_the_api_host_only() {
     assert!(seen.iter().all(|s| s.auth.as_deref() == Some("Bearer t")));
 }
 
-#[test]
-fn a_listing_that_never_ends_is_cut_and_never_taken_for_whole() {
-    // Every page names another.
-    let m = serve(|line, _, base| {
+/// A server whose every page names another.
+fn endless() -> Mock {
+    serve(|line, _, base| {
         let path = line.trim_start_matches("GET ");
         let (path, page) = path.split_once("&page=").unwrap_or((path, "1"));
         let page: usize = page.parse().unwrap();
         let body = if path.contains("/tags") {
             format!(r#"[{{"name":"v{page}","commit":{{"sha":"a"}}}}]"#)
-        } else if path.contains("/check-runs") {
-            r#"{"check_runs":[{"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#.to_owned()
         } else {
-            r#"{"workflow_runs":[],"statuses":[]}"#.to_owned()
+            r#"{"check_runs":[{"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#.to_owned()
         };
         (200, vec![("Link", format!("<{base}{path}&page={}>; rel=\"next\"", page + 1))], body)
-    });
-    let client = Client::with_base("t", &m.base);
+    })
+}
 
-    // Tags are a convenience: the first twenty pages are what there is.
-    let tags = client.list_action_tags("o", "r").unwrap();
+#[test]
+fn tags_that_never_end_are_the_first_twenty_pages() {
+    let m = endless();
+    let tags = Client::with_base("t", &m.base).list_action_tags("o", "r").unwrap();
     assert_eq!(tags.len(), 20);
     assert_eq!((tags[0].name.as_str(), tags[19].name.as_str()), ("v1", "v20"));
     assert_eq!(m.seen.lock().unwrap().len(), 20);
+}
 
-    // A commit's checks and jobs are a verdict: cut short, they are an error.
-    let checks = client.other_checks("o", "r", "abc").unwrap_err();
+#[test]
+fn checks_that_never_end_are_an_error_and_never_a_shorter_answer() {
+    // A commit's checks are a verdict, and the part not read could hold the
+    // red one. The jobs of a run are listed through the same call.
+    let m = endless();
+    let checks = Client::with_base("t", &m.base).other_checks("o", "r", "abc").unwrap_err();
     assert!(format!("{checks:#}").contains("goes on past 100 pages"), "{checks:#}");
-    assert_eq!(m.seen.lock().unwrap().len(), 120);
-    let jobs = client.list_jobs("o", "r", "abc").unwrap_err();
-    assert!(format!("{jobs:#}").contains("goes on past 100 pages"), "{jobs:#}");
+    assert_eq!(m.seen.lock().unwrap().len(), 100);
 }
 
 #[test]

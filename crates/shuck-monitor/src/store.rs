@@ -2,9 +2,7 @@
 
 use std::{
     fs,
-    io::Write as _,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use color_eyre::{
@@ -13,6 +11,7 @@ use color_eyre::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::{Serialize, de::DeserializeOwned};
+use shuck_core::files;
 
 /// Paces polling while a run is still in flight.
 pub const ACTIVE_INTERVAL: SignedDuration = SignedDuration::from_secs(12);
@@ -128,32 +127,18 @@ pub fn open_append(path: &Path) -> std::io::Result<fs::File> {
 /// Writes `data` through a temporary file in the same directory and a rename,
 /// so a reader sees the previous contents or the new ones and never a half.
 pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let parent = path.parent().ok_or_else(|| eyre!("{} has no parent", path.display()))?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let tmp = parent.join(format!(
-        ".{name}.tmp{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        opts.mode(0o600);
-    }
-    let written = opts.open(&tmp).and_then(|mut f| f.write_all(data));
-    if let Err(err) = written.and_then(|()| fs::rename(&tmp, path)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).wrap_err_with(|| format!("write {}", path.display()));
-    }
-    Ok(())
+    files::write_atomic(path, data).wrap_err_with(|| format!("write {}", path.display()))
 }
 
-/// Decodes a JSON file. A missing file is an error like any other.
+/// The most of one state file that is read: they are small JSON records.
+const MAX_STATE_FILE: u64 = 64 << 20;
+
+/// Decodes a JSON file. A missing file is an error like any other, and so is
+/// one that is not a regular file or is larger than a state file ever is.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let raw = fs::read(path).wrap_err_with(|| format!("read {}", path.display()))?;
+    let raw = files::read_regular(path, MAX_STATE_FILE)
+        .wrap_err_with(|| format!("read {}", path.display()))?
+        .ok_or_else(|| eyre!("read {}: no such file", path.display()))?;
     serde_json::from_slice(&raw).wrap_err_with(|| format!("parse {}", path.display()))
 }
 
