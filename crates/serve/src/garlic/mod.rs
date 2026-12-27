@@ -24,7 +24,9 @@ use axum::{
 
 use self::{
     auth::{Tokens, authenticate},
-    engine::Clock,
+    engine::{ClientClock, Clock},
+    error::AppError,
+    model::TimeConfig,
     store::Store,
 };
 
@@ -35,8 +37,32 @@ pub struct AppState {
     pub store: Arc<Store>,
     /// The accepted tokens, hashed.
     pub tokens: Arc<Tokens>,
-    /// The source of now.
+    /// The source of now, read in the server's zone.
     pub clock: Arc<dyn Clock>,
+    /// Whether the server's zone is every client's, whatever its own clock
+    /// reads (`GARLIC_TZ`): machines in different zones then share one day.
+    pub one_zone: bool,
+}
+
+impl AppState {
+    /// The clock a request's day and bedtime go by.
+    ///
+    /// A day needs a time zone, and so does "the hour before the reset". The
+    /// server's own is rarely the user's, so the zone is the sender's when it
+    /// says what its clock reads, unless the server holds every client to one
+    /// zone. A client too old to say goes by the server's.
+    ///
+    /// # Errors
+    /// For an offset no clock has.
+    pub fn clock_for(&self, config: &TimeConfig) -> Result<Arc<dyn Clock>, AppError> {
+        let Some(offset) = config.utc_offset_seconds else {
+            return Ok(Arc::clone(&self.clock));
+        };
+        let client = ClientClock::new(Arc::clone(&self.clock), offset).ok_or_else(|| {
+            AppError::BadRequest("utc_offset_seconds is not a UTC offset".to_owned())
+        })?;
+        Ok(if self.one_zone { Arc::clone(&self.clock) } else { Arc::new(client) })
+    }
 }
 
 /// The `/health`, `/version` and `/v1/...` routes.

@@ -48,6 +48,8 @@ impl StateResponse {
 pub struct StateQuery {
     /// Hour of the day the timer resets (default 2).
     pub reset_hour: Option<u32>,
+    /// What the client's clock reads, as seconds east of UTC.
+    pub utc_offset_seconds: Option<i32>,
 }
 
 /// Body for `POST /v1/ignore`.
@@ -142,8 +144,8 @@ pub async fn get_state(
     let ns = authenticate(&headers, &app.tokens)?;
     let defaults = TimeConfig::default();
     let reset_hour = q.reset_hour.unwrap_or(defaults.reset_hour);
-    let config = TimeConfig { reset_hour, ..defaults };
-    let clock = std::sync::Arc::clone(&app.clock);
+    let config = TimeConfig { reset_hour, utc_offset_seconds: q.utc_offset_seconds, ..defaults };
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
@@ -166,7 +168,7 @@ pub async fn post_session_start(
     let req: EventRequest = parse(&body)?;
     let session = session_of(&req);
     let config = req.config;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
@@ -190,7 +192,7 @@ pub async fn post_prompt(
     let req: EventRequest = parse(&body)?;
     let session = session_of(&req);
     let config = req.config;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, (crossed, bedtime)) = app
         .store
         .mutate(&ns, move |s| {
@@ -222,7 +224,7 @@ pub async fn post_stop(
     let req: EventRequest = parse(&body)?;
     let session = session_of(&req);
     let config = req.config;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
@@ -246,7 +248,7 @@ pub async fn post_session_end(
     let req: EventRequest = parse(&body)?;
     let session = session_of(&req);
     let config = req.config;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
@@ -278,7 +280,7 @@ pub async fn post_intervals(
         return Err(AppError::BadRequest("an interval is not in Unix seconds".to_owned()));
     }
     let check_nudges = req.check_nudges;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, (crossed, bedtime)) = app
         .store
         .mutate(&ns, move |s| {
@@ -299,9 +301,8 @@ pub async fn post_ignore(
     body: Bytes,
 ) -> Result<Json<StateResponse>, AppError> {
     let ns = authenticate(&headers, &app.tokens)?;
-    let req: IgnoreRequest = parse(&body)?;
-    let clock = std::sync::Arc::clone(&app.clock);
-    let IgnoreRequest { config, set } = req;
+    let IgnoreRequest { config, set } = parse(&body)?;
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {
@@ -323,7 +324,7 @@ pub async fn post_reset(
 ) -> Result<Json<StateResponse>, AppError> {
     let ns = authenticate(&headers, &app.tokens)?;
     let config: TimeConfig = parse(&body)?;
-    let clock = std::sync::Arc::clone(&app.clock);
+    let clock = app.clock_for(&config)?;
     let (state, _) = app
         .store
         .mutate(&ns, move |s| {

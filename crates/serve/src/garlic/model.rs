@@ -109,6 +109,12 @@ pub struct TimeConfig {
     /// Totals at which to nudge.
     #[serde(default = "default_thresholds")]
     pub nudge_thresholds_minutes: Vec<i64>,
+    /// What the client's own clock reads, as seconds east of UTC. Not a
+    /// setting: it says whose day and whose bedtime the request is about (see
+    /// [`super::AppState::clock_for`]). A client that does not say leaves it
+    /// out.
+    #[serde(default)]
+    pub utc_offset_seconds: Option<i32>,
 }
 
 impl Default for TimeConfig {
@@ -118,6 +124,7 @@ impl Default for TimeConfig {
             max_generation_minutes: default_max_generation(),
             reset_hour: default_reset_hour(),
             nudge_thresholds_minutes: default_thresholds(),
+            utc_offset_seconds: None,
         }
     }
 }

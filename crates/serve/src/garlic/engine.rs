@@ -5,12 +5,12 @@
 //! read-modify-write critical section. Time is read through the `Clock` trait
 //! so the server clock is the single source of truth across all clients.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use jiff::{
-    ToSpan,
+    Timestamp, ToSpan,
     civil::{Date, DateTime, Time},
-    tz::TimeZone,
+    tz::{Offset, TimeZone},
 };
 
 use super::model::{HISTORY_MAX, HistoryEntry, Interval, Kind, OpenCursor, State, TimeConfig};
@@ -160,12 +160,14 @@ fn recompute_total(state: &mut State) {
     state.accumulated_minutes = breakdown(&state.intervals).total;
 }
 
-/// Source of "now". The real implementation uses the server's wall clock and
-/// local timezone (via `TZ`); tests inject a fixed clock.
+/// Source of "now", and of the time zone it is read in: the zone says when a
+/// day begins and which hour is bedtime. The server's own is [`SystemClock`],
+/// a request can bring its sender's ([`ClientClock`]), tests inject a fixed
+/// one.
 pub trait Clock: Send + Sync {
     /// Seconds since the Unix epoch (server clock).
     fn now_unix(&self) -> f64;
-    /// Current local wall-clock time, honoring the process timezone.
+    /// What a wall clock in this clock's zone reads now.
     fn local_now(&self) -> DateTime;
 
     /// The Unix time of the local time `at`, as if no clock change lay between
@@ -175,8 +177,39 @@ pub trait Clock: Send + Sync {
     }
 }
 
-/// Production clock backed by the system time and local timezone.
-pub struct SystemClock;
+/// The furthest a clock can be from UTC and still be believed. No zone is
+/// more than 14 hours away today, and none was ever more than 16.
+pub const MAX_UTC_OFFSET_SECONDS: i32 = 18 * 3600;
+
+/// What a wall clock in `zone` reads at `unix`, to the second.
+fn civil_at(unix: f64, zone: &TimeZone) -> DateTime {
+    let at = Timestamp::from_second(unix.floor() as i64).unwrap_or(Timestamp::UNIX_EPOCH);
+    zone.to_datetime(at)
+}
+
+/// The Unix time at which a wall clock in `zone` reads `at`.
+fn unix_of(at: DateTime, zone: &TimeZone) -> f64 {
+    zone.to_timestamp(at).map_or(0.0, |at| at.as_duration().as_secs_f64())
+}
+
+/// The system's time, read in one time zone.
+pub struct SystemClock {
+    zone: TimeZone,
+}
+
+impl SystemClock {
+    /// In the server's own zone: `TZ`, else the system's.
+    #[must_use]
+    pub fn local() -> Self {
+        Self { zone: TimeZone::system() }
+    }
+
+    /// In `zone`, whatever the server's own is.
+    #[must_use]
+    pub fn in_zone(zone: TimeZone) -> Self {
+        Self { zone }
+    }
+}
 
 impl Clock for SystemClock {
     fn now_unix(&self) -> f64 {
@@ -187,10 +220,47 @@ impl Clock for SystemClock {
     }
 
     fn local_now(&self) -> DateTime {
-        jiff::Zoned::now().datetime()
+        civil_at(self.now_unix(), &self.zone)
     }
+
     fn unix_at(&self, at: DateTime) -> f64 {
-        at.to_zoned(TimeZone::system()).map_or(0.0, |at| at.timestamp().as_duration().as_secs_f64())
+        unix_of(at, &self.zone)
+    }
+}
+
+/// The server's now as the clock of the machine that sent a request reads it:
+/// that machine says how far its clock is from UTC, and its day and its
+/// bedtime follow from there. Only the offset is the client's; the instant
+/// stays the server's.
+pub struct ClientClock {
+    base: Arc<dyn Clock>,
+    zone: TimeZone,
+}
+
+impl ClientClock {
+    /// `base`'s now on a clock `offset_seconds` east of UTC. `None` for an
+    /// offset no clock has.
+    #[must_use]
+    pub fn new(base: Arc<dyn Clock>, offset_seconds: i32) -> Option<Self> {
+        if offset_seconds.unsigned_abs() > MAX_UTC_OFFSET_SECONDS.unsigned_abs() {
+            return None;
+        }
+        let offset = Offset::from_seconds(offset_seconds).ok()?;
+        Some(Self { base, zone: TimeZone::fixed(offset) })
+    }
+}
+
+impl Clock for ClientClock {
+    fn now_unix(&self) -> f64 {
+        self.base.now_unix()
+    }
+
+    fn local_now(&self) -> DateTime {
+        civil_at(self.now_unix(), &self.zone)
+    }
+
+    fn unix_at(&self, at: DateTime) -> f64 {
+        unix_of(at, &self.zone)
     }
 }
 
@@ -465,6 +535,7 @@ mod tests {
             max_generation_minutes: 120.0,
             reset_hour: 2,
             nudge_thresholds_minutes: vec![60, 120, 180, 240],
+            utc_offset_seconds: None,
         }
     }
 
@@ -810,10 +881,50 @@ mod tests {
 
     #[test]
     fn the_system_clock_agrees_with_itself() {
-        let (now, local) = (SystemClock.now_unix(), SystemClock.local_now());
-        assert!((SystemClock.unix_at(local) - now).abs() < 5.0);
-        let start = day_start(2, &SystemClock);
-        assert!(start <= SystemClock.now_unix() && now - start < 26.0 * 3600.0);
+        let tokyo = TimeZone::fixed(Offset::constant(9));
+        for clock in [SystemClock::local(), SystemClock::in_zone(tokyo)] {
+            let (now, local) = (clock.now_unix(), clock.local_now());
+            assert!((clock.unix_at(local) - now).abs() < 5.0);
+            let start = day_start(2, &clock);
+            assert!(start <= clock.now_unix() && now - start < 26.0 * 3600.0);
+        }
+    }
+
+    #[test]
+    fn a_clients_clock_says_which_day_it_is() {
+        // Ten past two on the 16th where the server is, on UTC: ten past six
+        // in the evening of the 15th for a client eight hours behind.
+        let server_reads = jiff::civil::date(2026, 3, 16).at(2, 10, 0, 0);
+        let server = Arc::new(FixedClock::new(unix_of(server_reads, &TimeZone::UTC)));
+        server.set_local(server_reads);
+        assert_eq!(current_date(2, server.as_ref()), "2026-03-16");
+
+        let client = ClientClock::new(server.clone(), -8 * 3600).unwrap();
+        assert_eq!(client.local_now(), jiff::civil::date(2026, 3, 15).at(18, 10, 0, 0));
+        assert_eq!(current_date(2, &client), "2026-03-15");
+        // Its day began at two in its own morning.
+        assert_eq!(client.now_unix() - day_start(2, &client), 16.0 * 3600.0 + 600.0);
+
+        // An hour earlier the server's clock read bedtime; the client's read five.
+        let server_reads = jiff::civil::date(2026, 3, 16).at(1, 10, 0, 0);
+        server.set_unix(unix_of(server_reads, &TimeZone::UTC));
+        server.set_local(server_reads);
+        assert!(check_bedtime(&mut State::default(), &config(), server.as_ref()));
+        assert!(!check_bedtime(&mut State::default(), &config(), &client));
+    }
+
+    #[test]
+    fn an_offset_no_clock_has_is_refused() {
+        let server: Arc<dyn Clock> = Arc::new(FixedClock::new(0.0));
+        let clock = |offset| ClientClock::new(Arc::clone(&server), offset);
+        for offset in [MAX_UTC_OFFSET_SECONDS + 1, -MAX_UTC_OFFSET_SECONDS - 1, i32::MAX, i32::MIN]
+        {
+            assert!(clock(offset).is_none(), "{offset}");
+        }
+        // Kiritimati, Baker Island, Nepal.
+        for offset in [0, 14 * 3600, -12 * 3600, 5 * 3600 + 45 * 60] {
+            assert!(clock(offset).is_some(), "{offset}");
+        }
     }
 
     #[test]

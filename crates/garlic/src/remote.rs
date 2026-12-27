@@ -91,13 +91,16 @@ impl Remote {
         self.refusal.clone().map_or(Ok(()), Err)
     }
 
-    /// The subset of config the backend understands, as a JSON body.
+    /// The subset of config the backend understands, as a JSON body, with what
+    /// this machine's clock reads: the backend's own time zone is rarely the
+    /// user's, and the day and the bedtime hour must follow the user's.
     fn config_body(config: &Config) -> serde_json::Value {
         serde_json::json!({
             "max_prompt_gap_minutes": config.max_prompt_gap_minutes,
             "max_generation_minutes": config.max_generation_minutes,
             "reset_hour": config.reset_hour,
             "nudge_thresholds_minutes": config.nudge_thresholds_minutes,
+            "utc_offset_seconds": utc_offset_seconds(),
         })
     }
 
@@ -161,6 +164,11 @@ impl Remote {
             .send(body.to_string());
         read_answer(&url, answer)
     }
+}
+
+/// How far this machine's clock is ahead of UTC right now, in seconds.
+fn utc_offset_seconds() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
 }
 
 type Answer = Result<ureq::http::Response<ureq::Body>, ureq::Error>;

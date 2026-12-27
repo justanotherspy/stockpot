@@ -500,6 +500,30 @@ fn sync_pushes_local_intervals_to_backend() {
 }
 
 #[test]
+fn sync_tells_the_backend_what_this_machines_clock_reads() {
+    // A zone given as a rule, so the test needs no zone files and no season:
+    // eight hours behind UTC, and four and three quarters ahead.
+    for (zone, offset) in [("PST8", -28_800), ("XKT-5:45", 20_700)] {
+        let server = MockServer::start();
+        let m = server.mock(|when, then| {
+            when.method(POST)
+                .path("/v1/intervals")
+                .json_body_includes(format!(r#"{{"utc_offset_seconds":{offset}}}"#));
+            then.status(200).body(intervals_response(0.0, "[]", "null"));
+        });
+        let tmp = seeded(State::default());
+        garlic(&gdir(&tmp))
+            .env("TZ", zone)
+            .env("GARLIC_URL", server.base_url())
+            .env("GARLIC_TOKEN", "tok")
+            .arg("sync")
+            .assert()
+            .success();
+        m.assert();
+    }
+}
+
+#[test]
 fn sync_without_backend_reports_error() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join(".garlic");

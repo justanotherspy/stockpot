@@ -63,14 +63,52 @@ struct Harness {
 }
 
 fn harness() -> Harness {
-    let clock = Arc::new(TestClock::new(1_000.0, local_at(2026, 3, 16, 12, 0)));
+    harness_with(TestClock::new(1_000.0, local_at(2026, 3, 16, 12, 0)), false)
+}
+
+fn harness_with(clock: TestClock, one_zone: bool) -> Harness {
+    let clock = Arc::new(clock);
     let dyn_clock: Arc<dyn Clock> = clock.clone();
     let state = AppState {
         store: Arc::new(Store::Memory(MemoryStore::new())),
         tokens: Arc::new(Tokens::parse(&format!("{TOKEN},{OTHER_TOKEN}"))),
         clock: dyn_clock,
+        one_zone,
     };
     Harness { app: build_router(state), clock }
+}
+
+/// A server on UTC whose clock reads `at`.
+fn server_on_utc(at: DateTime, one_zone: bool) -> Harness {
+    let h = harness_with(TestClock::new(0.0, at), one_zone);
+    h.set_utc(at);
+    h
+}
+
+impl Harness {
+    /// Move the server's clock, which is on UTC, to `at`.
+    fn set_utc(&self, at: DateTime) {
+        let unix = at.to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp().as_second();
+        self.clock.set_unix(unix as f64);
+        self.clock.set_local(at);
+    }
+}
+
+/// A push of one agent session that worked for the `minutes` up to now, from
+/// a machine whose clock is `offset_hours` ahead of UTC (none: it does not
+/// say), asking for nudges as a prompt does.
+fn day_of(h: &Harness, minutes: f64, offset_hours: Option<i32>) -> Value {
+    let now = h.clock.now_unix();
+    let mut body = json!({
+        "check_nudges": true,
+        "intervals": [
+            { "session_id": "a", "kind": "agent", "start": now - minutes * 60.0, "end": now }
+        ],
+    });
+    if let Some(hours) = offset_hours {
+        body.as_object_mut().unwrap().insert("utc_offset_seconds".into(), json!(hours * 3600));
+    }
+    body
 }
 
 async fn call(
@@ -280,6 +318,7 @@ async fn an_interval_too_large_to_total_is_refused_and_nothing_is_lost() {
         store: Arc::new(Store::Files(files)),
         tokens: Arc::new(Tokens::parse(TOKEN)),
         clock: Arc::new(TestClock::new(5_000.0, local_at(2026, 3, 16, 12, 0))),
+        one_zone: false,
     });
     let push = |body: &'static str| {
         let request = Request::post("/v1/intervals")
@@ -386,6 +425,94 @@ async fn daily_rollover_archives_previous_day() {
     assert_eq!(history[0]["date"], "2026-03-16");
     let archived = history[0]["minutes"].as_f64().unwrap();
     assert!((archived - 10.0).abs() < 0.01, "expected ~10m archived, got {archived}");
+}
+
+#[tokio::test]
+async fn the_day_is_the_senders_not_the_servers() {
+    // Ten to two at night on the server, ten to six in the evening for a
+    // client eight hours behind: nearly six hours into its day's work.
+    let h = server_on_utc(local_at(2026, 3, 16, 1, 50), false);
+    let (status, body) = post(&h.app, "/v1/intervals", day_of(&h, 350.0, Some(-8))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"]["date"], "2026-03-15");
+    assert_eq!(body["state"]["accumulated_minutes"], 350.0);
+    assert_eq!(body["crossed_threshold"], 240);
+    // The server's clock reads the hour before the reset. The client's does not.
+    let (_, body) = post(&h.app, "/v1/intervals", day_of(&h, 350.0, Some(-8))).await;
+    assert_eq!(body["bedtime"], false);
+
+    // Two o'clock passes on the server. The client's day goes on.
+    h.set_utc(local_at(2026, 3, 16, 2, 10));
+    let (_, body) = post(&h.app, "/v1/intervals", day_of(&h, 370.0, Some(-8))).await;
+    assert_eq!(body["state"]["date"], "2026-03-15");
+    assert_eq!(body["state"]["accumulated_minutes"], 370.0);
+    assert!(body["crossed_threshold"].is_null(), "{body}");
+    assert_eq!(body["state"]["nudges_given"].as_array().unwrap().len(), 8);
+    assert_eq!(body["state"]["history"], json!([]));
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_say_goes_by_the_servers_clock() {
+    let h = server_on_utc(local_at(2026, 3, 16, 1, 50), false);
+    let (_, body) = post(&h.app, "/v1/intervals", day_of(&h, 350.0, None)).await;
+    assert_eq!(body["state"]["date"], "2026-03-15");
+    let (_, body) = post(&h.app, "/v1/intervals", day_of(&h, 350.0, None)).await;
+    assert_eq!(body["bedtime"], true);
+
+    h.set_utc(local_at(2026, 3, 16, 2, 10));
+    let (_, body) = post(&h.app, "/v1/intervals", day_of(&h, 370.0, None)).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["accumulated_minutes"], 10.0);
+    assert_eq!(body["state"]["history"], json!([{ "date": "2026-03-15", "minutes": 350.0 }]));
+}
+
+#[tokio::test]
+async fn a_server_that_holds_one_zone_holds_every_client_to_it() {
+    let h = server_on_utc(local_at(2026, 3, 16, 2, 10), true);
+    // Evening for this client, but the server's day is everyone's.
+    let (status, body) = post(&h.app, "/v1/intervals", day_of(&h, 370.0, Some(-8))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["accumulated_minutes"], 10.0);
+    let state = "/v1/state?utc_offset_seconds=-28800";
+    let (_, body) = call(&h.app, Method::GET, state, Some(TOKEN), None).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+}
+
+#[tokio::test]
+async fn the_state_can_be_read_on_the_senders_clock() {
+    let h = server_on_utc(local_at(2026, 3, 16, 2, 10), false);
+    let state = "/v1/state?utc_offset_seconds=-28800";
+    let (_, body) = call(&h.app, Method::GET, state, Some(TOKEN), None).await;
+    assert_eq!(body["state"]["date"], "2026-03-15");
+    let (_, body) = call(&h.app, Method::GET, "/v1/state", Some(OTHER_TOKEN), None).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+}
+
+#[tokio::test]
+async fn an_offset_no_clock_has_is_a_bad_request() {
+    for one_zone in [false, true] {
+        let h = server_on_utc(local_at(2026, 3, 16, 12, 0), one_zone);
+        for offset in [json!(18 * 3600 + 1), json!(-90_000), json!(i32::MIN)] {
+            let body = json!({ "utc_offset_seconds": offset });
+            let (status, answer) = post(&h.app, "/v1/intervals", body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{offset}");
+            assert_eq!(answer["error"], "utc_offset_seconds is not a UTC offset");
+            assert_eq!(post(&h.app, "/v1/reset", body.clone()).await.0, StatusCode::BAD_REQUEST);
+            assert_eq!(post(&h.app, "/v1/ignore", body).await.0, StatusCode::BAD_REQUEST);
+        }
+        for offset in ["90000", "1e9", "noon"] {
+            let uri = format!("/v1/state?utc_offset_seconds={offset}");
+            let (status, _) = call(&h.app, Method::GET, &uri, Some(TOKEN), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{offset}");
+        }
+        // Not a whole number of seconds: not what any garlic sends.
+        let (status, _) = post(&h.app, "/v1/intervals", json!({ "utc_offset_seconds": 1.5 })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Nothing was stored for any of them.
+        let (_, body) = call(&h.app, Method::GET, "/v1/state", Some(TOKEN), None).await;
+        assert_eq!(body["state"]["ignored"], false);
+    }
 }
 
 #[tokio::test]
