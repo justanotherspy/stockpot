@@ -176,10 +176,21 @@ fn tilde(path: &Path, roots: &Roots) -> String {
 
 /// A sentence with the home directory in its paths written as `~`.
 fn tilded(text: &str, roots: &Roots) -> String {
-    match roots.home.as_deref().map(shown) {
-        Some(home) if home.len() > 1 => text.replace(&format!("{home}/"), "~/"),
-        _ => text.to_owned(),
+    let Some(home) = roots.home.as_deref().map(shown).filter(|home| home.len() > 1) else {
+        return text.to_owned();
+    };
+    let prefix = format!("{home}/");
+    let mut out = String::with_capacity(text.len());
+    for (nth, piece) in text.split(prefix.as_str()).enumerate() {
+        if nth > 0 {
+            // Only where a path starts, not in the middle of a longer one.
+            let inside =
+                out.chars().next_back().is_some_and(|c| c.is_alphanumeric() || "/._-~".contains(c));
+            out.push_str(if inside { &prefix } else { "~/" });
+        }
+        out.push_str(piece);
     }
+    out
 }
 
 /// Where something comes from, in a word or two: its scope, the plugin
@@ -373,8 +384,10 @@ fn size(bytes: u64) -> String {
     format!("{}.{} kB", tenths / 10, tenths % 10)
 }
 
-fn problem_row(problem: &Problem) -> Row {
-    Row::of([problem.level.word().to_owned(), problem.what.clone()])
+/// A problem in a sentence, and under it what to do. The fix keeps its
+/// paths whole: it may hold a command to copy.
+fn problem_row(problem: &Problem, roots: &Roots) -> Row {
+    Row::of([problem.level.word().to_owned(), tilded(&problem.what, roots)])
         .more(problem.fix.as_ref().map(|fix| format!("fix: {fix}")))
 }
 
@@ -490,7 +503,8 @@ pub(crate) fn list(
         part(&mut page, *one, found, fold)?;
     }
     if !found.problems.is_empty() {
-        let rows: Vec<Row> = found.problems.iter().map(problem_row).collect();
+        let rows: Vec<Row> =
+            found.problems.iter().map(|problem| problem_row(problem, &found.roots)).collect();
         page.table("Could not be read", "nothing", &rows)?;
     }
     if whole {
@@ -521,7 +535,8 @@ pub(crate) fn findings(
             count(found.status_lines.len(), "status line", "status lines"),
         ));
     }
-    let rows: Vec<Row> = problems.iter().map(problem_row).collect();
+    let rows: Vec<Row> =
+        problems.iter().map(|problem| problem_row(problem, &found.roots)).collect();
     page.table("To look at", "nothing", &rows)
 }
 
@@ -710,6 +725,11 @@ mod tests {
             "rejected in ~/repo/.claude/settings.local.json"
         );
         assert_eq!(tilded("rejected in /srv/repo/x.json", &roots), "rejected in /srv/repo/x.json");
+        // Home as the tail of another folder is not home.
+        assert_eq!(
+            tilded("runs `/srv/home/dan/x`, not `/home/dan/x`", &roots),
+            "runs `/srv/home/dan/x`, not `~/x`"
+        );
         roots.home = Some("/".into());
         assert_eq!(tilded("rejected in /srv/x.json", &roots), "rejected in /srv/x.json");
         roots.home = None;
