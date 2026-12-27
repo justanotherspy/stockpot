@@ -287,7 +287,8 @@ impl View for Inside {
             hint("a", "restore"),
             hint("e", "paths"),
             hint("d", "where to"),
-            hint("o", if self.overwrite { "keep what is there" } else { "replace what is there" }),
+            // Short, so that it still fits beside the others at 100 columns.
+            hint("o", if self.overwrite { "keep files" } else { "replace files" }),
         ]
     }
 

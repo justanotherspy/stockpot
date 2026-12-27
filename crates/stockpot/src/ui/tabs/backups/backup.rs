@@ -157,9 +157,11 @@ impl Backup {
             .filter_map(|group| group.also.as_deref())
             .map(|also| format!(" And {}.", plain(also)))
             .collect();
+        // "new: the first backup makes it" has a colon of its own.
+        let place = plain(&plan.place.words()).replacen(": ", ", ", 1);
         let mut lines = vec![
             format!("Going in: {}. {}.{also}", names.join(", "), capital(&self.amount(plan))),
-            format!("Into {}: {}.", plain(&plan.to), plain(&plan.place.words())),
+            format!("Into {}: {place}.", plain(&plan.to)),
             format!("The passphrase: {}.", plain(&plan.passphrase.words)),
         ];
         if let Some(keyring) = plan.passphrase.keyring.as_ref().filter(|_| self.keep) {
@@ -688,6 +690,17 @@ mod tests {
             let (page, _) = ready(Fake { last, ..Fake::default() }, &cx);
             assert_eq!(page.badge(&cx), Some(("!".to_owned(), Tone::Warn)));
         }
+    }
+
+    #[test]
+    fn a_first_backup_is_asked_about_in_one_sentence() {
+        let snapshot = Snapshot::default();
+        let cx = tabs::test_cx(&snapshot);
+        let plan = BackupPlan { place: Place::New, ..fake::plan() };
+        let (mut page, _) = ready(Fake { plan: Some(plan), ..Fake::default() }, &cx);
+        let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("it asks") };
+        let all = unfolded(&ask.lines);
+        assert!(all.contains("Into ~/safe: new, the first backup makes it."), "{all}");
     }
 
     #[test]
