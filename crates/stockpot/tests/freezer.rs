@@ -266,39 +266,54 @@ fn nothing_in_the_folder_gives_anything_away() {
 #[test]
 fn a_part_comes_back_alone() {
     let world = furnished();
-    world.freeze(&["--to", "~/safe"]).good();
+    world.freeze(&["--to", "~/safe", "--groups", "documents,keys"]).good();
 
     world.thaw(&["keys", "Documents/run.sh", "--to", "~/part"]).good();
     let part = tree(&world.home().join("part"));
     let files: Vec<_> = part.keys().map(|p| p.display().to_string()).collect();
     assert_eq!(files, [".ssh", ".ssh/id_test", "Documents", "Documents/run.sh"]);
     assert_eq!(part[Path::new(".ssh")].0 & 0o777, 0o700);
+}
 
-    // config without the browser inside it.
+/// config is a group of its own, and the browser is not in it.
+#[test]
+fn a_group_comes_back_without_what_another_group_holds() {
+    let world = furnished();
+    world.freeze(&["--to", "~/safe"]).good();
     world.thaw(&["config", "--to", "~/conf"]).good();
     assert!(world.home().join("conf/.config/app/settings").exists());
     assert!(!world.home().join("conf/.config/chromium").exists());
 }
 
-/// What is already there is kept: the plan says so, and the restore does so.
-#[test]
-fn existing_files_are_kept() {
+/// A backup of the documents, after which one file changed and one is gone.
+fn changed_since() -> (World, PathBuf) {
     let world = furnished();
     world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
     let run = world.home().join("Documents/run.sh");
     fs::write(&run, "newer").unwrap();
-    // The plan is the default: it says what is in the way and restores nothing.
     fs::remove_file(world.home().join("Documents/plan.txt")).unwrap();
-    for plan in [
-        &["thaw", "documents", "--to", "~", "--passphrase-stdin"][..],
-        &["thaw", "documents", "--to", "~", "--passphrase-stdin", "--plan"],
-    ] {
-        let said = world.run(plan, PASS).good();
-        assert!(said.contains("already there") && said.contains("kept as they are"), "{said}");
-        let how = "Nothing was changed. stockpot thaw --apply --to ~ --passphrase-stdin documents";
-        assert!(said.contains(how), "{said}");
-        assert!(!world.home().join("Documents/plan.txt").exists(), "a plan restored a file");
-    }
+    (world, run)
+}
+
+/// The plan says what is in the way and how to go on, and restores nothing.
+/// `--plan` is the name of what happens without it (the other plans here go
+/// without).
+#[test]
+fn a_restore_plan_says_what_is_kept_and_restores_nothing() {
+    let (world, run) = changed_since();
+    let plan = ["thaw", "documents", "--to", "~", "--passphrase-stdin", "--plan"];
+    let said = world.run(&plan, PASS).good();
+    assert!(said.contains("already there") && said.contains("kept as they are"), "{said}");
+    let how = "Nothing was changed. stockpot thaw --apply --to ~ --passphrase-stdin documents";
+    assert!(said.contains(how), "{said}");
+    assert!(!world.home().join("Documents/plan.txt").exists(), "a plan restored a file");
+    assert_eq!(fs::read_to_string(&run).unwrap(), "newer");
+}
+
+/// What is already there is kept, and what is missing comes back.
+#[test]
+fn existing_files_are_kept() {
+    let (world, run) = changed_since();
     let said = world.thaw(&["documents", "--to", "~"]).good();
     assert!(said.contains("were kept as they are"), "{said}");
     assert_eq!(fs::read_to_string(&run).unwrap(), "newer");
@@ -339,23 +354,43 @@ fn a_link_in_the_way_is_never_replaced() {
     assert!(said.contains("--apply would stop") && said.contains("in the way"), "{said}");
 }
 
-#[test]
-fn the_choices_are_remembered_and_a_second_run_adds_to_the_first() {
+/// Two backups into one folder, the second with the choices of the first and
+/// one more file.
+fn backed_up_twice() -> World {
     let world = furnished();
     world.freeze(&["--to", "~/safe", "--groups", "documents", "--include", "~/Loose"]).good();
     world.write("Documents/later", "later", 0o644);
     let said = world.freeze(&[]).good();
     assert!(said.contains("Going in: documents, ~/Loose"), "{said}");
-    let said = world.run(&["thaw", "--list", "--passphrase-stdin"], PASS).good();
-    assert_eq!(said.matches("  documents\n").count(), 2, "{said}");
+    world
+}
+
+#[test]
+fn the_choices_are_remembered_and_a_second_run_adds_to_the_first() {
+    let world = backed_up_twice();
     let list = world.json(&["thaw", "--list", "--json", "--passphrase-stdin"], PASS);
     assert_eq!(list["backups"].as_array().unwrap().len(), 2);
     assert_eq!(list["backups"][1]["id"], list["chosen"]);
     assert_eq!(list["inside"][0]["name"], "documents");
+}
+
+#[test]
+fn the_newest_backup_is_the_one_that_comes_back() {
+    let world = backed_up_twice();
     world.thaw(&["--to", "~/back"]).good();
     assert!(world.home().join("back/Loose/file").exists());
     assert!(world.home().join("back/Documents/later").exists());
     assert!(!world.home().join("back/.ssh").exists());
+}
+
+#[test]
+fn the_backups_in_a_folder_are_listed() {
+    let world = furnished();
+    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    let said = world.run(&["thaw", "--list", "--passphrase-stdin"], PASS).good();
+    assert!(said.contains("Backups, the newest last:\n> "), "{said}");
+    assert_eq!(said.matches("  documents\n").count(), 1, "{said}");
+    assert!(said.contains(", by group:\n  documents "), "{said}");
 }
 
 /// What a download from an online drive does: other permissions, and folders
@@ -491,9 +526,9 @@ fn the_keyring_keeps_the_passphrase_when_asked() {
     }
 }
 
-/// Nothing is kept without the wish, and what is kept is forgotten when told.
+/// Nothing is kept without the wish, and a later backup can still ask for it.
 #[test]
-fn the_keyring_is_left_alone_unasked_and_forgets_when_told() {
+fn the_keyring_is_left_alone_unasked() {
     let world = furnished();
     world.keyring();
     let kept = world.path("kept");
@@ -503,8 +538,22 @@ fn the_keyring_is_left_alone_unasked_and_forgets_when_told() {
     assert!(world.run(&["freeze", "--apply"], "").bad().contains("no terminal"));
     world.freeze(&["--keep-passphrase"]).good();
     assert_eq!(fs::read_to_string(&kept).unwrap(), PASS);
+}
 
-    // Forgetting is a plan first, too.
+/// A backup whose passphrase the keyring keeps, and where it is kept.
+fn kept_in_the_keyring() -> (World, PathBuf) {
+    let world = furnished();
+    world.keyring();
+    let kept = world.path("kept");
+    world.freeze(&["--to", "~/safe", "--groups", "documents", "--keep-passphrase"]).good();
+    assert_eq!(fs::read_to_string(&kept).unwrap(), PASS);
+    (world, kept)
+}
+
+/// What is kept is forgotten when told, and forgetting is a plan first, too.
+#[test]
+fn the_keyring_forgets_when_told() {
+    let (world, kept) = kept_in_the_keyring();
     let said = world.run(&["freeze", "--forget-passphrase"], "").good();
     assert!(said.contains("Nothing was changed. stockpot freeze --forget-passphrase --apply"));
     assert!(kept.exists());
@@ -518,14 +567,19 @@ fn the_keyring_is_left_alone_unasked_and_forgets_when_told() {
 
 /// A passphrase in the keyring that is wrong is said, and not used.
 #[test]
-fn a_wrong_passphrase_in_the_keyring_is_said_and_the_right_one_replaces_it() {
-    let world = furnished();
-    world.keyring();
-    let kept = world.path("kept");
-    world.freeze(&["--to", "~/safe", "--groups", "documents", "--keep-passphrase"]).good();
+fn a_wrong_passphrase_in_the_keyring_is_said() {
+    let (world, kept) = kept_in_the_keyring();
     fs::write(&kept, "some other passphrase").unwrap();
     let said = world.run(&["freeze", "--apply"], "").bad();
     assert!(said.contains("does not open this backup"), "{said}");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "some other passphrase");
+}
+
+/// The right one, given once, takes the place of a wrong one.
+#[test]
+fn the_right_passphrase_replaces_a_wrong_one_in_the_keyring() {
+    let (world, kept) = kept_in_the_keyring();
+    fs::write(&kept, "some other passphrase").unwrap();
     world.freeze(&[]).good();
     assert_eq!(fs::read_to_string(&kept).unwrap(), PASS, "the right one replaces it");
 }
