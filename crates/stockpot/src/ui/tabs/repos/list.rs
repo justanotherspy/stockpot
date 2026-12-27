@@ -222,9 +222,12 @@ impl View for List {
             return;
         }
         let ready: usize = store.repos.iter().map(Repo::ready_updates).sum();
-        let mut note = vec![format!("{} repositories", store.repos.len())];
+        let mut note = vec![match store.repos.len() {
+            1 => "1 repository".to_owned(),
+            many => format!("{many} repositories"),
+        }];
         if ready > 0 {
-            note.push(format!("{ready} update(s) ready"));
+            note.push(format!("{ready} update{} ready", if ready == 1 { "" } else { "s" }));
         }
         let status = store.status(cx.offline);
         if !status.is_empty() {
@@ -440,7 +443,7 @@ mod tests {
         assert!(busy < quiet, "{text:#?}");
         assert!(text[busy].contains("failing") && text[busy].contains("1 of 2 ready"), "{text:#?}");
         assert!(text[quiet].contains("passing"), "{text:#?}");
-        assert!(text.iter().any(|row| row.contains("2 repositories · 1 update(s) ready")));
+        assert!(text.iter().any(|row| row.contains("2 repositories · 1 update ready")));
         // The row under the cursor is said in full under the list.
         assert!(text.iter().any(|row| row.contains("o/busy · default branch main")), "{text:#?}");
         assert_eq!(list.badge(&cx), Some(("2".to_owned(), Tone::Bad)));

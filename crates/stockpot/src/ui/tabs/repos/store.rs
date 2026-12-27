@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     time::{Duration, Instant},
@@ -231,6 +231,13 @@ impl Store {
             // A choice that cannot be kept still holds until the screen closes.
             let _ = skim::keep::write(&dir.join(WHOSE), &format!("{}\n", self.whose));
         }
+        // A reading under way was for somebody else's list: it is let go, so
+        // that the next look starts one for this list. Its reader stops when
+        // it finds nobody listening.
+        self.coming = None;
+        self.waiting.clear();
+        self.failed.clear();
+        self.trouble = None;
         self.read = None;
         self.version += 1;
     }
@@ -371,15 +378,21 @@ fn read(dir: &Path, whose: &str, tell: &Sender<News>) {
     };
     say(News::Names(names.iter().map(|(owner, name)| format!("{owner}/{name}")).collect()));
     let next = AtomicUsize::new(0);
+    // Set once nobody listens: the list was changed, or the screen closed.
+    let alone = AtomicBool::new(false);
     std::thread::scope(|scope| {
         for _ in 0..WORKERS.min(names.len()) {
             scope.spawn(|| {
-                while let Some((owner, name)) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                while !alone.load(Ordering::Relaxed)
+                    && let Some((owner, name)) = names.get(next.fetch_add(1, Ordering::Relaxed))
+                {
                     let news = match session.repo(owner, name, Wants::ALL) {
                         Ok(repo) => News::Repo(Box::new(repo)),
                         Err(e) => News::Failed(format!("{owner}/{name}"), Trouble::of(&e).line()),
                     };
-                    drop(tell.send(news));
+                    if tell.send(news).is_err() {
+                        alone.store(true, Ordering::Relaxed);
+                    }
                 }
             });
         }
@@ -509,5 +522,23 @@ pub mod tests {
         assert!(store.repos.is_empty());
         store.set_whose("  someone o/r \u{1b}[2J ");
         assert_eq!(Store::new(Some(dir.path().to_owned())).whose, "someone o/r [2J");
+    }
+
+    #[test]
+    fn a_new_list_lets_go_of_the_reading_that_was_under_way() {
+        let mut store = Store::with(vec![repo("a", CiState::Passing, Vec::new())]);
+        let (tell, coming) = mpsc::channel();
+        store.coming = Some(coming);
+        tell.send(News::Names(vec!["o/a".into(), "o/b".into()])).unwrap();
+        store.poll();
+        store.failed.push(("o/c".into(), "404".into()));
+        assert!(store.loading() && store.left() == 2);
+
+        store.set_whose("o/a");
+        // Nothing of the old reading is waited for, so the next look can
+        // start one for the new list, and its reader finds nobody listening.
+        assert!(!store.loading() && store.left() == 0 && store.failed.is_empty());
+        assert!(store.age().is_none(), "what is shown is not the new list's reading");
+        assert!(tell.send(News::Done).is_err());
     }
 }
