@@ -194,7 +194,11 @@ fn is_https(url: &str) -> bool {
         .is_ok_and(|uri| uri.scheme_str() == Some("https"))
 }
 
-fn is_loopback(url: &str) -> bool {
+/// Whether `url` names this machine: `localhost`, or a loopback address.
+/// Decided by the host alone, so `localhost.example.com` and
+/// `localhost@example.com` are not. The server's own outgoing client asks the
+/// same question here, so there is one answer.
+pub fn is_loopback(url: &str) -> bool {
     let Ok(uri) = url.parse::<Uri>() else {
         return false;
     };
@@ -320,6 +324,38 @@ mod tests {
         ] {
             assert_eq!(Remote::new(url, "tok").unwrap().refusal(), None, "{url}");
         }
+    }
+
+    #[test]
+    fn loopback_is_decided_by_the_host() {
+        for url in [
+            "http://127.0.0.1:8787/drop",
+            "http://127.9.9.9/",
+            "http://localhost/",
+            "HTTP://LOCALHOST:8787",
+            "http://[::1]:80/",
+            "https://localhost/",
+        ] {
+            assert!(is_loopback(url), "{url}");
+        }
+        for url in [
+            "https://slack.com/api",
+            "http://10.0.0.1/",
+            "http://0.0.0.0/",
+            "http://localhost.evil.example/",
+            "http://localhost@evil.example/",
+            "http://evil.example/localhost",
+            "http://[::2]/",
+            "",
+        ] {
+            assert!(!is_loopback(url), "{url}");
+        }
+        // No scheme: the host is still this machine. No request can be made
+        // of such a URL, so nothing is sent anywhere.
+        assert!(is_loopback("localhost"));
+        let remote = Remote::new("localhost", "tok").unwrap();
+        let err = remote.reset(&config()).unwrap_err();
+        assert!(err.starts_with("localhost/v1/reset: "), "{err}");
     }
 
     #[test]

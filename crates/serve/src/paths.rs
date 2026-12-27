@@ -6,6 +6,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Create a directory and its parents; new directories are private to the
+// user. garlic's own, which makes `~/.garlic` the same way.
+pub use garlic::files::create_private_dir;
+
 /// `$XDG_DATA_HOME/stockpot/serve`, else `~/.local/share/stockpot/serve`.
 /// `None` when neither `XDG_DATA_HOME` (absolute) nor a home is known.
 #[must_use]
@@ -21,24 +25,14 @@ pub fn default_data_dir() -> Option<PathBuf> {
     Some(base.join("stockpot").join("serve"))
 }
 
-/// Create `dir` and its parents; new directories are private to the user.
-///
-/// # Errors
-/// When a directory cannot be created.
-pub fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)
-}
-
 /// Write `bytes` to `dir/name` so that a crash leaves the old file or the new
 /// one, never half of one: a private temp file, fsync, rename, fsync the
 /// directory.
+///
+/// garlic has a `write_atomic` of its own, and the two differ on purpose:
+/// garlic's replaces a file a person may keep as a link (dotfiles) and follows
+/// the link; this one writes a name inside a directory the server owns, and
+/// syncs the directory, because a queued drop must survive a power cut.
 ///
 /// # Errors
 /// When any step fails; the temp file is removed then.

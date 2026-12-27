@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
+use garlic::remote::is_loopback;
 use ureq::{
     Agent,
-    http::Uri,
     tls::{RootCerts, TlsConfig},
 };
 
@@ -27,18 +27,12 @@ pub fn agent_for(url: &str) -> Agent {
     config.build().into()
 }
 
-fn is_loopback(url: &str) -> bool {
-    let Ok(uri) = url.parse::<Uri>() else { return false };
-    let Some(host) = uri.host() else { return false };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost")
-        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The check is garlic's, which asks the same of `GARLIC_URL`. This holds
+    /// it to what this client needs of it.
     #[test]
     fn loopback_is_recognised_by_host() {
         for url in ["http://127.0.0.1:8787/drop", "http://localhost/", "http://[::1]:80/"] {
