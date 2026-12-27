@@ -22,10 +22,10 @@ use skim::{
 };
 
 use super::{
-    common::{Trouble, open, ready_cell, run, short},
+    common::{Trouble, asked, open, ready_cell, run, short},
     diffview::DiffPage,
     listing::{Lined, Listing, foot, with_foot},
-    reader::{Kind, Reader, text_lines},
+    reader::{Kind, Reader, text_lines, uncoloured},
     review::{Review, SharedReview},
 };
 use crate::ui::{
@@ -374,15 +374,15 @@ impl PullPage {
         let mut lines = Vec::new();
         for step in &plan.steps {
             lines.push(plain(&step.title));
-            lines.push(format!("  {}", plain(&step.detail)));
-            lines.push(format!("  Risk: {}", plain(&step.risk)));
-            lines.push(format!("  Undo: {}", plain(&step.undo)));
+            lines.push(plain(&step.detail));
+            lines.push(format!("Risk: {}", plain(&step.risk)));
+            lines.push(format!("Undo: {}", plain(&step.undo)));
         }
         lines.push(format!("Runs: {}", skim::show::command_line(&plan.command)));
         self.sending = Some(plan.command.clone());
         Act::Ask(Ask {
             title: format!("Send this to GitHub for {}?", review.name()),
-            lines,
+            lines: asked(&lines),
             risk: if merges { Risk::Destroys } else { Risk::Changes },
             yes: if merges { "Merge" } else { "Send" }.to_owned(),
             // A merge cannot be taken back, so it takes a typed word.
@@ -524,9 +524,9 @@ fn failure_lines(failure: &Failure) -> Vec<(Kind, String)> {
         lines.push((Kind::Text, String::new()));
         lines.push((Kind::Head, format!("step {}: {}", step.number, plain(&step.name))));
         if !step.command.is_empty() {
-            lines.push((Kind::Note, format!("ran: {}", first_line(&step.command))));
+            lines.push((Kind::Note, format!("ran: {}", first_line(&uncoloured(&step.command)))));
         }
-        lines.extend(text_lines(&step.excerpt));
+        lines.extend(text_lines(&uncoloured(&step.excerpt)));
     }
     lines.push((Kind::Text, String::new()));
     lines
@@ -746,11 +746,12 @@ impl View for PullPage {
                                     plain(&step.name)
                                 ))
                                 .chain(
-                                    step.excerpt
+                                    uncoloured(&step.excerpt)
                                         .lines()
                                         .map(plain)
                                         .filter(|line| !line.trim().is_empty())
-                                        .take(3),
+                                        .take(3)
+                                        .collect::<Vec<_>>(),
                                 )
                             })
                             .collect(),
@@ -1160,7 +1161,7 @@ mod tests {
         snapshot::Snapshot,
         ui::tabs::{
             self,
-            repos::fixtures::{detail, failure, screen},
+            repos::fixtures::{detail, failure, screen, whole},
         },
     };
 
@@ -1225,8 +1226,14 @@ mod tests {
         let mut page = page(None);
         screen(&mut page, &cx, 120, 44);
         go(&mut page, Item::Check(0));
-        let Act::Push(why) = press(&mut page, &cx, KeyCode::Enter) else { panic!("the failure") };
+        let Act::Push(mut why) = press(&mut page, &cx, KeyCode::Enter) else {
+            panic!("the failure")
+        };
         assert_eq!(why.title(), "test");
+        // The runner's colours around the command are gone, whole.
+        let read = screen(&mut *why, &cx, 100, 20).join("\n");
+        assert!(read.contains("ran: cargo test --workspace\n"), "{read}");
+        assert!(read.contains("assertion `left == right` failed"), "{read}");
         go(&mut page, Item::Check(1));
         assert!(matches!(press(&mut page, &cx, KeyCode::Enter), Act::Say(..)));
         go(&mut page, Item::Review(0));
@@ -1285,9 +1292,11 @@ mod tests {
         );
 
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!((ask.tag, ask.risk, ask.word.as_deref()), (SEND, Risk::Changes, None));
-        assert_eq!(ask.lines[0], "submit a review on o/r#12: request changes, 1 comment");
-        let runs = ask.lines.last().unwrap();
+        assert_eq!(lines[0], "submit a review on o/r#12: request changes, 1 comment");
+        let runs = lines.last().unwrap();
         assert!(
             runs.starts_with("Runs: stockpot skim pr o/r#12 --review request-changes --head "),
             "{runs}"
@@ -1356,14 +1365,15 @@ mod tests {
         assert!(text.contains("would send: merge o/r#12 (rebase)"), "{text}");
 
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(
             (ask.risk, ask.word.as_deref(), ask.yes.as_str()),
             (Risk::Destroys, Some("merge"), "Merge")
         );
         assert!(
-            ask.lines.iter().any(|line| line.contains("A merge cannot be taken back")),
-            "{:?}",
-            ask.lines
+            lines.iter().any(|line| line.contains("A merge cannot be taken back")),
+            "{lines:?}"
         );
         let Act::Run(run) = page.reply(&Reply::Yes(SEND), &cx) else { panic!("runs") };
         assert!(run.args.contains(&"--merge=rebase".to_owned()), "{:?}", run.args);

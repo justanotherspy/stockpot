@@ -265,7 +265,7 @@ fn told(text: &str, width: usize) -> Vec<Lined> {
 }
 
 /// What shuck says of the branch's checks, as lines under its row.
-fn shuck_lines(cx: &Cx<'_>) -> Vec<Line<'static>> {
+fn shuck_lines(cx: &Cx<'_>, width: usize) -> Vec<Line<'static>> {
     let ci = &cx.snapshot.ci;
     if !cx.looked || ci.verdict.is_empty() {
         return Vec::new();
@@ -280,13 +280,21 @@ fn shuck_lines(cx: &Cx<'_>) -> Vec<Line<'static>> {
     if ci.running > 0 {
         first.push(muted(format!(" · {} running", ci.running)));
     }
-    if let Some(note) = &ci.note {
-        first.push(muted(format!(" · {}", plain(note))));
+    // A note that does not fit beside the verdict goes under it, folded.
+    let note = ci.note.as_deref().map(plain).unwrap_or_default();
+    let used: usize = first.iter().map(|span| cells(&span.content)).sum();
+    let mut under = Vec::new();
+    if note.is_empty() {
+    } else if used + 3 + cells(&note) <= width {
+        first.push(muted(format!(" · {note}")));
+    } else {
+        under = fold(&note, width.saturating_sub(9));
     }
     if ci.source == Some("monitor") {
         first.push(faint(" · as the monitor last saw it"));
     }
     let mut lines = vec![Line::from(first)];
+    lines.extend(under.into_iter().map(|row| Line::from(vec![Span::raw("       "), muted(row)])));
     lines.extend(ci.failed.iter().map(|job| {
         let said = if job.steps.is_empty() {
             plain(&job.name)
@@ -403,7 +411,7 @@ impl View for Here {
             }
             (None, None, None) => lines.extend(told("Not read yet: r reads it.", width)),
         }
-        lines.extend(shuck_lines(cx).into_iter().map(|line| (None, line)));
+        lines.extend(shuck_lines(cx, width).into_iter().map(|line| (None, line)));
         if mine.is_some()
             && let Some(detail) = own.and_then(|read| read.branch.as_ref())
         {
@@ -643,6 +651,25 @@ mod tests {
         for (width, height) in [(34, 6), (70, 18), (100, 30), (220, 70)] {
             screen(&mut page, &cx, width, height);
         }
+
+        // A note of shuck's that does not fit beside the verdict is folded
+        // under it, and none of it is lost at the edge.
+        let noted = Snapshot {
+            ci: Ci {
+                verdict: "unknown".into(),
+                note: Some(
+                    "no open pull request for this branch: \"topic\" in o/busy, which is quite a lot to say".into(),
+                ),
+                ..Ci::default()
+            },
+            ..Snapshot::default()
+        };
+        let narrow = Cx { dir: dir.path(), ..tabs::test_cx(&noted) };
+        let text = screen(&mut page, &narrow, 60, 30).join("\n");
+        assert!(text.contains("shuck: unknown\n"), "{text}");
+        assert!(text.contains("quite a lot to say"), "{text}");
+        let text = screen(&mut page, &narrow, 130, 30).join("\n");
+        assert!(text.contains("shuck: unknown · no open pull request"), "{text}");
 
         let Act::Push(pull) = press(&mut page, &cx, KeyCode::Enter) else { panic!("opens") };
         assert_eq!(pull.title(), "#9");

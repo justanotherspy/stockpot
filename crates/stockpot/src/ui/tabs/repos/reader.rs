@@ -30,6 +30,34 @@ pub fn text_lines(text: &str) -> Vec<(Kind, String)> {
     text.lines().map(|line| (Kind::Text, plain(&line.replace('\t', "    ")))).collect()
 }
 
+/// A log's text without the colour codes a runner wrote into it: `ESC [`,
+/// its parameters and its last byte go as one. Whatever is left is still
+/// text from outside, and goes through `plain` like any other.
+pub fn uncoloured(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' || chars.peek() != Some(&'[') {
+            out.push(c);
+            continue;
+        }
+        chars.next();
+        loop {
+            match chars.peek() {
+                Some(next) if ('\u{20}'..='\u{3f}').contains(next) => {
+                    chars.next();
+                }
+                Some(next) if ('\u{40}'..='\u{7e}').contains(next) => {
+                    chars.next();
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+    out
+}
+
 /// A page that shows `lines` and scrolls.
 pub struct Reader {
     title: String,
@@ -100,5 +128,18 @@ mod tests {
         assert_eq!(reader.title(), "Description");
         assert!(reader.text().contains("two [31mred"));
         assert!(!reader.text().contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_runners_colour_codes_go_whole_and_nothing_else_does() {
+        assert_eq!(uncoloured("\u{1b}[36;1mnpm ci\u{1b}[0m"), "npm ci");
+        assert_eq!(uncoloured("a\u{1b}[2Kb\u{1b}[?25lc"), "abc");
+        // Text in brackets is text, and a lone escape is left for `plain`.
+        assert_eq!(uncoloured("see [1] and [m]"), "see [1] and [m]");
+        assert_eq!(uncoloured("x\u{1b}]0;title\u{7}y"), "x\u{1b}]0;title\u{7}y");
+        assert_eq!(plain(&uncoloured("x\u{1b}]0;title\u{7}y")), "x]0;titley");
+        // A sequence that the text ends inside takes nothing after it.
+        assert_eq!(uncoloured("end\u{1b}[3"), "end");
+        assert_eq!(uncoloured("tab\u{1b}[\there"), "tab\there");
     }
 }

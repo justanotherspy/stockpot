@@ -15,7 +15,7 @@ use skim::{
 use crate::ui::{
     kit::{
         draw::{self, Row, toned},
-        text::{cells, plain},
+        text::{cells, fold, plain},
     },
     view::{Act, Run, Tone},
 };
@@ -119,6 +119,24 @@ pub fn short(sha: &str) -> String {
 /// `stockpot <words>` as a run inside the screen.
 pub fn run(title: impl Into<String>, words: &[String], tag: &'static str) -> Act {
     Act::Run(Run { title: title.into(), args: words.to_vec(), tag, ..Run::default() })
+}
+
+/// The cells the shell's question shows of one of its lines.
+const ASK_WIDE: usize = 56;
+
+/// The lines of a question, folded to what the shell shows of a line: it
+/// cuts a longer one at its edge, and a plan whose command is cut is no plan.
+/// A line starts at the edge and its further rows are set in, so the rows
+/// read back into the lines they were.
+pub fn asked(lines: &[String]) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in lines {
+        for (at, row) in fold(line.trim_start(), ASK_WIDE.saturating_sub(2)).into_iter().enumerate()
+        {
+            rows.push(if at == 0 { row } else { format!("  {row}") });
+        }
+    }
+    rows
 }
 
 /// The checks of the default branch, as a word and how to colour it.
@@ -268,6 +286,29 @@ pub fn pull_about(pull: &PullSummary) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::tabs::repos::fixtures::whole;
+
+    #[test]
+    fn a_question_shows_every_line_whole_however_long_it_is() {
+        let command = "Runs: stockpot skim pr justanotherspy/garlic#483 --review comment --merge=squash --head 176c2f9258ea357374d508c7d098694b35f187be --apply --expect 0123456789abcdef";
+        let lines = vec![
+            "merge o/r#4 (squash): Update serde".to_owned(),
+            "  A detail that was set in under its step.".to_owned(),
+            command.to_owned(),
+        ];
+        let rows = asked(&lines);
+        // No row is wider than what the question shows of one.
+        assert!(rows.iter().all(|row| cells(row) <= ASK_WIDE), "{rows:?}");
+        assert!(rows.len() > lines.len(), "{rows:?}");
+        // A line starts at the edge, and its further rows are set in.
+        assert_eq!(rows[0], "merge o/r#4 (squash): Update serde");
+        assert_eq!(rows[1], "A detail that was set in under its step.");
+        assert!(rows[2].starts_with("Runs: stockpot skim pr") && rows[3].starts_with("  "));
+        // Nothing is lost: the rows read back into the lines.
+        let back = whole(&rows);
+        assert_eq!(back.len(), 3, "{back:?}");
+        assert_eq!(back[2], command);
+    }
 
     #[test]
     fn every_trouble_says_what_is_missing_and_how_to_give_it() {

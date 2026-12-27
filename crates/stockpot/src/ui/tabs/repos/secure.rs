@@ -22,7 +22,7 @@ use skim::{
 };
 
 use super::{
-    common::run,
+    common::{asked, run},
     listing::{foot, head, with_foot},
     repo::{RepoPage, by_need, check_about, check_tone},
     store::{Shared, Store},
@@ -225,13 +225,13 @@ impl Secure {
                 Ok(made) => {
                     for step in &made.steps {
                         lines.push(plain(&step.title));
-                        lines.push(format!("  {}", plain(&step.detail)));
+                        lines.push(plain(&step.detail));
                         let undo = if step.reversible {
                             plain(&step.undo)
                         } else {
                             "It cannot be undone.".to_owned()
                         };
-                        lines.push(format!("  {} {undo}", plain(&step.risk)));
+                        lines.push(format!("{} {undo}", plain(&step.risk)));
                     }
                     lines.extend(made.held.iter().map(|held| {
                         format!("Not planned: {}: {}", plain(&held.subject), plain(&held.why))
@@ -254,7 +254,7 @@ impl Secure {
         self.asked = runs;
         Act::Ask(Ask {
             title: format!("Apply {fixes} fix{} on GitHub?", if fixes == 1 { "" } else { "es" }),
-            lines,
+            lines: asked(&lines),
             risk: Risk::Changes,
             yes: "Apply".to_owned(),
             word: None,
@@ -430,11 +430,14 @@ mod tests {
     use super::*;
     use crate::{
         snapshot::Snapshot,
-        ui::tabs::{
-            self,
-            repos::{
-                fixtures::{check, screen},
-                store::tests::repo,
+        ui::{
+            kit::text::cells,
+            tabs::{
+                self,
+                repos::{
+                    fixtures::{check, screen, whole},
+                    store::tests::repo,
+                },
             },
         },
     };
@@ -512,14 +515,16 @@ mod tests {
 
         let cx = online(&snapshot);
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(ask.title, "Apply 1 fix on GitHub?");
         assert_eq!(
             (ask.tag, ask.risk, ask.word.as_deref(), ask.yes.as_str()),
             (FIX, Risk::Changes, None, "Apply")
         );
-        assert!(ask.lines[0].ends_with(" on o/busy"), "{:?}", ask.lines);
-        assert!(ask.lines[1].contains("vulnerability_alerts (fail) now reads"), "{:?}", ask.lines);
-        let runs = ask.lines.last().unwrap();
+        assert!(lines[0].ends_with(" on o/busy"), "{:?}", lines);
+        assert!(lines[1].contains("vulnerability_alerts (fail) now reads"), "{:?}", lines);
+        let runs = lines.last().unwrap();
         assert!(
             runs.starts_with(
                 "Runs: stockpot skim secure o/busy --fix vulnerability_alerts --apply --expect "
@@ -554,9 +559,11 @@ mod tests {
             ["o/busy:vulnerability_alerts", "o/busy:delete_branch_on_merge"]
         );
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(ask.title, "Apply 2 fixes on GitHub?");
-        let runs: Vec<&String> = ask.lines.iter().filter(|l| l.starts_with("Runs: ")).collect();
-        assert_eq!(runs.len(), 1, "{:?}", ask.lines);
+        let runs: Vec<&String> = lines.iter().filter(|l| l.starts_with("Runs: ")).collect();
+        assert_eq!(runs.len(), 1, "{:?}", lines);
         assert!(
             runs[0].starts_with(
                 "Runs: stockpot skim secure o/busy --fix vulnerability_alerts delete_branch_on_merge --apply --expect "

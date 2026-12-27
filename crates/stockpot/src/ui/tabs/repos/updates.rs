@@ -22,7 +22,7 @@ use skim::{
 };
 
 use super::{
-    common::{pull_about, ready_cell, run, state_dir, update_cell},
+    common::{asked, pull_about, ready_cell, run, state_dir, update_cell},
     listing::{foot, head, with_foot},
     pull::PullPage,
     repo::RepoPage,
@@ -248,6 +248,7 @@ impl Updates {
             );
         }
         let (mut lines, mut runs) = (Vec::new(), Vec::new());
+        let mut merges = 0_usize;
         for repo in &store.repos {
             let slug = repo.slug();
             let numbers: Vec<u64> = repo
@@ -260,9 +261,10 @@ impl Updates {
                 continue;
             }
             let (commands, steps) = commands(repo, &numbers);
+            merges = merges.saturating_add(steps.len());
             for step in &steps {
                 lines.push(plain(&step.title));
-                lines.push(format!("  {} {}", plain(&step.detail), plain(&step.risk)));
+                lines.push(format!("{} {}", plain(&step.detail), plain(&step.risk)));
             }
             runs.extend(commands);
         }
@@ -272,7 +274,6 @@ impl Updates {
                 Tone::Warn,
             );
         }
-        let merges = lines.len() / 2;
         lines.push("A merge cannot be taken back. Revert it with a new pull request.".to_owned());
         lines.extend(runs.iter().map(|words| format!("Runs: {}", command_line(words))));
         self.asked = runs;
@@ -281,7 +282,7 @@ impl Updates {
                 "Merge {merges} update{} on GitHub?",
                 if merges == 1 { "" } else { "s" }
             ),
-            lines,
+            lines: asked(&lines),
             risk: Risk::Destroys,
             yes: "Merge".to_owned(),
             word: Some("merge".to_owned()),
@@ -459,11 +460,14 @@ mod tests {
     use super::*;
     use crate::{
         snapshot::Snapshot,
-        ui::tabs::{
-            self,
-            repos::{
-                fixtures::screen,
-                store::tests::{repo, update},
+        ui::{
+            kit::text::cells,
+            tabs::{
+                self,
+                repos::{
+                    fixtures::{screen, whole},
+                    store::tests::{repo, update},
+                },
             },
         },
     };
@@ -555,20 +559,21 @@ mod tests {
 
         let cx = online(&snapshot);
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(ask.title, "Merge 2 updates on GitHub?");
         assert_eq!(
             (ask.tag, ask.risk, ask.word.as_deref()),
             (MERGE, Risk::Destroys, Some("merge"))
         );
-        assert_eq!(ask.lines[0], "merge o/busy#4 (squash): Update serde");
+        assert_eq!(lines[0], "merge o/busy#4 (squash): Update serde");
         assert!(
-            ask.lines.iter().any(|line| line == "merge o/calm#2 (squash): Update jiff"),
+            lines.iter().any(|line| line == "merge o/calm#2 (squash): Update jiff"),
             "{:?}",
-            ask.lines
+            lines
         );
-        let runs: Vec<&String> =
-            ask.lines.iter().filter(|line| line.starts_with("Runs: ")).collect();
-        assert_eq!(runs.len(), 2, "{:?}", ask.lines);
+        let runs: Vec<&String> = lines.iter().filter(|line| line.starts_with("Runs: ")).collect();
+        assert_eq!(runs.len(), 2, "{:?}", lines);
         assert!(
             runs[0]
                 .starts_with("Runs: stockpot skim updates o/busy --merge-ready --apply --expect "),
@@ -626,13 +631,15 @@ mod tests {
         press(&mut page, &cx, KeyCode::Char(' '));
         assert_eq!(page.list.chosen_ids(), ["o/busy#4", "o/busy#6", "o/calm#2"]);
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(ask.title, "Merge 3 updates on GitHub?");
         assert!(
-            ask.lines.iter().any(|l| l.starts_with(
+            lines.iter().any(|l| l.starts_with(
                 "Runs: stockpot skim updates o/busy --merge-ready --include-major --apply"
             )),
             "{:?}",
-            ask.lines
+            lines
         );
 
         // Leave the patch update out: what is left is not what either
@@ -642,8 +649,10 @@ mod tests {
         press(&mut page, &cx, KeyCode::Char(' '));
         assert_eq!(page.list.chosen_ids(), ["o/busy#6", "o/calm#2"]);
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("asks") };
+        let lines = whole(&ask.lines);
+        assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         let by_number =
-            ask.lines.iter().find(|l| l.starts_with("Runs: stockpot skim pr o/busy#6 ")).unwrap();
+            lines.iter().find(|l| l.starts_with("Runs: stockpot skim pr o/busy#6 ")).unwrap();
         assert!(
             by_number.contains("--merge=squash --head ") && by_number.ends_with("--apply"),
             "{by_number}"

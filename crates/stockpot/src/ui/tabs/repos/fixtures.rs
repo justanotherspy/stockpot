@@ -25,6 +25,22 @@ pub fn screen<V: View + ?Sized>(view: &mut V, cx: &Cx<'_>, width: u16, height: u
         .collect()
 }
 
+/// The lines of a question as they were before `common::asked` folded them
+/// to the question's width: a row that is set in goes on from the row before.
+pub fn whole(rows: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for row in rows {
+        match lines.last_mut() {
+            Some(last) if row.starts_with(' ') => {
+                last.push(' ');
+                last.push_str(row.trim_start());
+            }
+            _ => lines.push(row.clone()),
+        }
+    }
+    lines
+}
+
 /// A posture check, with a one-request fix when `with_fix`.
 pub fn check(id: &str, title: &str, verdict: Verdict, with_fix: bool) -> Check {
     Check {
@@ -139,7 +155,7 @@ pub fn failure() -> Failure {
         steps: vec![FailedStep {
             number: 4,
             name: "Run cargo test".to_owned(),
-            command: "cargo test --workspace".to_owned(),
+            command: "\u{1b}[36;1mcargo test --workspace\u{1b}[0m".to_owned(),
             excerpt: "thread 'tabs' panicked at src/main.rs:3:5:\nassertion `left == right` failed\n  left: 1\n right: 4".to_owned(),
             ..FailedStep::default()
         }],

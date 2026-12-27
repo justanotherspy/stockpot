@@ -71,7 +71,8 @@ fn repo_line(
 ) -> Line<'static> {
     let tone = need_tone(repo);
     let cellsof = [ci_cell(repo), updates_cell(repo), alerts_cell(repo), posture_cell(repo)];
-    if width < 96 {
+    // Columns only when the last of them still has room to say something.
+    if width < 3 + name_width + 24 + 16 + 26 + 8 + 22 {
         let said: Vec<&str> =
             cellsof.iter().map(|(text, _)| text.as_str()).filter(|text| !text.is_empty()).collect();
         return Row {
@@ -98,7 +99,11 @@ fn repo_line(
         Span::styled(pad(name, name_width), name_style),
     ];
     let mut room = width.saturating_sub(3 + name_width);
-    for ((text, tone), column) in cellsof.into_iter().zip([24, 16, 26, usize::MAX]) {
+    // On a wide screen the checks and the alerts, which say the most, get
+    // more of the room that is left over.
+    let spare = room.saturating_sub(24 + 16 + 26 + 26 + 8) / 2;
+    let (ci, alerts) = (24 + spare.min(20), 26 + spare.min(20));
+    for ((text, tone), column) in cellsof.into_iter().zip([ci, 16, alerts, usize::MAX]) {
         let column = column.min(room.saturating_sub(2));
         spans.push(Span::raw("  "));
         // "passing" and "no alerts" are not news: they are drawn quietly.
