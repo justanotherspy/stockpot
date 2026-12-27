@@ -7,8 +7,9 @@
 use chrono::{NaiveDateTime, Timelike};
 
 use crate::config::Config;
+use crate::day;
 use crate::intervals::{breakdown, push_interval, Interval, Kind, OpenCursor};
-use crate::state::{HistoryEntry, State, HISTORY_MAX};
+use crate::state::State;
 
 /// Remove and return the open cursor for `session_id`, if one exists.
 fn take_cursor(state: &mut State, session_id: &str) -> Option<OpenCursor> {
@@ -173,18 +174,7 @@ pub fn roll_over(state: &mut State, config: &Config, today: &str, start: f64, no
     recompute_total(state);
 
     let mut history = std::mem::take(&mut state.history);
-    if !state.date.is_empty() && state.accumulated_minutes > 0.0 {
-        // A date can end twice, after the clock went back by more than a day.
-        match history.iter_mut().find(|entry| entry.date == state.date) {
-            Some(entry) => entry.minutes += state.accumulated_minutes,
-            None => history.push(HistoryEntry {
-                date: std::mem::take(&mut state.date),
-                minutes: state.accumulated_minutes,
-            }),
-        }
-        let excess = history.len().saturating_sub(HISTORY_MAX);
-        history.drain(..excess);
-    }
+    day::close(&mut history, &state.date, state.accumulated_minutes);
     *state = State {
         date: today.to_string(),
         history,
@@ -296,15 +286,9 @@ pub fn handle_session_end(
     }
 }
 
-/// Return the highest newly-crossed threshold, or `None`.
-///
-/// When a single event jumps the total past several thresholds at once (an
-/// agent generation can add up to `max_generation_minutes`, only counted at the
-/// next prompt), *all* of those thresholds are marked given — not just the
-/// highest. Marking only the highest would leave the lower ones to re-fire one
-/// at a time on later prompts, nagging on every prompt and emitting a less
-/// severe message after the final "session over" one. We still return the
-/// highest so the nudge reflects how far past you are.
+/// Return the highest newly-crossed threshold, or `None`. Every threshold the
+/// stored total reaches is marked given ([`day::crossed`] says why all of
+/// them, and not just the highest).
 fn check_thresholds(state: &mut State, config: &Config) -> Option<i64> {
     let accumulated = state.accumulated_minutes;
     check_thresholds_at(state, config, accumulated)
@@ -313,18 +297,11 @@ fn check_thresholds(state: &mut State, config: &Config) -> Option<i64> {
 /// [`check_thresholds`] against an explicit total, so a caller can test a
 /// *live* figure (see [`live_view`]) without persisting it as the day's total.
 pub fn check_thresholds_at(state: &mut State, config: &Config, accumulated: f64) -> Option<i64> {
-    let mut thresholds = config.nudge_thresholds_minutes.clone();
-    thresholds.sort_unstable();
-
-    let mut highest = None;
-    for &threshold in thresholds.iter() {
-        if accumulated >= threshold as f64 && !state.nudges_given.contains(&threshold) {
-            state.nudges_given.push(threshold);
-            highest = Some(threshold);
-        }
-    }
-
-    highest
+    day::crossed(
+        &config.nudge_thresholds_minutes,
+        &mut state.nudges_given,
+        accumulated,
+    )
 }
 
 /// Return `true` if we're in the bedtime window and haven't nudged yet.
@@ -335,15 +312,10 @@ pub fn check_bedtime(state: &mut State, config: &Config, now_local: NaiveDateTim
     if state.bedtime_nudge_given {
         return false;
     }
-
-    let reset_hour = config.reset_hour;
-    let bedtime_hour = (reset_hour - 1).rem_euclid(24);
-
-    if now_local.hour() as i64 == bedtime_hour {
+    if day::is_bedtime(config.reset_hour, now_local.hour()) {
         state.bedtime_nudge_given = true;
         return true;
     }
-
     false
 }
 

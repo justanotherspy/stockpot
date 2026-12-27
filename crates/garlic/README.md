@@ -162,7 +162,10 @@ garlic setup --remove-hooks
 ```
 
 It removes only garlic's own entries and leaves the rest of your settings
-alone. The plugin also notices leftover hooks and offers to remove them. Having
+alone. A `settings.json` that is not valid JSON is not touched: garlic says
+what is wrong with it and exits 1, and so does a plain `garlic setup` that
+takes the plugin, since the hooks may still be in there. Fix the file and run
+it again. The plugin also notices leftover hooks and offers to remove them. Having
 both does not double your time (the day's total is a union of intervals, and a
 repeated event adds nothing), but you would get each nudge twice.
 
@@ -284,13 +287,39 @@ nudge_style = "gentle"
 
 By default garlic tracks time in a local `~/.garlic/state.toml` and never talks
 to the network. If you run Claude Code across several machines or ephemeral
-cloud environments and want **one shared daily total**, you can self-host the
-garlic backend — a small Rust HTTP service backed by Redis — and point every
-client at it:
+cloud environments and want **one shared daily total**, run `stockpot serve` on
+a machine of your own and point every client at it. It is one process that
+keeps the state in files: there is no database to run beside it.
+
+On the server:
+
+```bash
+export GARLIC_AUTH_TOKENS="<a long random token>"
+stockpot serve --data-dir /var/lib/stockpot
+```
+
+- `GARLIC_AUTH_TOKENS` lists the tokens the server accepts, comma separated.
+  Each token is a shared day of its own. With none set, every request is
+  answered 401. A token is a secret, and the server takes it from its
+  environment only: keep it in a file your service manager reads, not in a
+  script others can read.
+- `--data-dir` is where the state is kept, one file for each token. Without it
+  that is `stockpot/serve` in your user data directory.
+- The server speaks plain HTTP, on `127.0.0.1:8787` unless `--listen` says
+  otherwise. Put a proxy that ends TLS in front of it (Caddy, nginx, a tunnel).
+- `--no-drop` leaves out the dead-drop half of the server, if garlic's state is
+  all you want from it.
+- `GARLIC_TZ`, such as `Europe/London`, holds every machine's day to one time
+  zone. Without it the day follows the clock of the machine that sends the time,
+  and machines in different zones (a laptop, cloud sessions on UTC) end one
+  another's day early. `TZ`, the server's own zone, decides the day only for a
+  garlic too old to say what its clock reads.
+
+On every client:
 
 ```bash
 export GARLIC_URL="https://garlic.example.com"
-export GARLIC_TOKEN="<a token configured on your backend>"
+export GARLIC_TOKEN="<one of the server's tokens>"
 ```
 
 The URL has to be `https://`: over plain `http://` anyone on the way could read
@@ -298,11 +327,9 @@ the token, so garlic refuses it, keeps tracking locally, and `garlic sync` says
 why. `http://localhost` (or `127.0.0.1`, `[::1]`) is allowed, for a backend on the
 same machine or at the end of an SSH tunnel. Redirects are not followed.
 
-Every client using the same `GARLIC_TOKEN` shares one set of totals. The
-service is fully self-hostable (it just needs a Redis connection string) and
-ships with a Dockerfile and `docker-compose.yml`. See
-[`backend/README.md`](backend/README.md) for the deployment guide and the
-complete REST API contract.
+Every client using the same `GARLIC_TOKEN` shares one set of totals. See
+[`../serve/README.md`](../serve/README.md) for running the server, the rule
+for whose day it is, and the complete REST API.
 
 ### Local-first, sync later
 
@@ -355,6 +382,7 @@ accounting and the nudge wording, and is sent with each request.
 - `cli.rs` — CLI parsing (clap) and subcommand dispatch
 - `commands.rs` — implementations of `status` (with `--week`/`--month` summaries), `statusline`, `set`, `reset`, `ignore`, `sync`, `setup`, `version`
 - `intervals.rs` — interval types (agent/user spans tagged by session) and the sweep-line that derives daily totals, the agent/user split, and concurrency
+- `day.rs`: the rules of a tracking day as plain functions, which the shared-state server calls too (when a stored day still stands, how one is closed into the history, which thresholds a total crosses, which hour is bedtime)
 - `config.rs` — loads/creates `~/.garlic/config.toml` with defaults
 - `state.rs` — reads and changes `~/.garlic/state.toml` under an advisory file lock, handles daily reset
 - `files.rs` — replaces a file in one step, so a crash never leaves half of one
@@ -388,10 +416,13 @@ Claude Code hooks written to `~/.claude/settings.json` by `garlic setup --hooks`
 
 Each hook reads JSON from stdin and either writes a nudge to stdout or exits silently.
 
-The optional self-hosted state backend lives in [`backend/`](backend/) — a Rust
-(axum + Redis) HTTP service that ports garlic's state engine server-side so
-totals can be shared across environments. It is independent of the CLI package
-and documented in [`backend/README.md`](backend/README.md).
+The optional self-hosted state backend is `stockpot serve`, which lives in
+[`../serve`](../serve): a Rust (axum) HTTP service that keeps one file of state
+for each token and merges the intervals every machine sends, so totals can be
+shared across environments. For the rules both sides keep (when a stored day
+still stands, how a day is closed, which thresholds a total crosses, which hour
+is bedtime, the union of intervals) it calls this crate's `day.rs` and
+`intervals.rs`. It is documented in [`../serve/README.md`](../serve/README.md).
 
 ## Things I should know?
 
@@ -399,7 +430,7 @@ and documented in [`backend/README.md`](backend/README.md).
 
 **Minimal, audited dependencies.** Rust's standard library has no TOML parser, argument parser, or HTTP client, so garlic relies on a small set of widely-used crates (clap, serde, toml, chrono, rand, ureq, tempfile, dirs). They are pinned via the committed `Cargo.lock`, and CI runs `cargo audit` against the RustSec advisory database on every push. garlic runs on every prompt you send, so the supply chain is kept small and auditable on purpose.
 
-**No data leaves your machine by default.** All state lives in `~/.garlic/` and is never transmitted anywhere. There are two opt-in exceptions: the daily update check, which fetches the latest version number from crates.io when you run `garlic version`; and the shared-state backend, which (only when you set `$GARLIC_URL`/`$GARLIC_TOKEN`) sends your time-tracking events to the server you choose to self-host.
+**No data leaves your machine by default.** All state lives in `~/.garlic/` and is never transmitted anywhere. There are two opt-in exceptions: the daily update check, which fetches the latest version number from crates.io when you run `garlic version`; and the shared-state backend, which (only when you set `$GARLIC_URL`/`$GARLIC_TOKEN`) sends the day's intervals (when each session was active, and whether it was you or the agent), four of your settings and how far your clock is from UTC to the server you choose to self-host.
 
 **Built with Claude.** This project was built with Claude Code, which is fitting given what it does.
 
