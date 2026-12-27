@@ -5,6 +5,19 @@
 # Everything comes over https, whatever a server redirects to.
 curl() { command curl --proto '=https' "$@"; }
 
+# For a module that only knows the build for Intel and AMD processors. On any
+# other it fails before the first download: an x86-64 binary put over a tool
+# that works is a tool that no longer starts.
+intel_only() { # intel_only <module>
+    local cpu
+    cpu="$(uname -m)"
+    case "$cpu" in
+        x86_64 | amd64) return 0 ;;
+    esac
+    echo "$1: this module only knows the x86-64 build, and this machine is $cpu. Nothing was changed." >&2
+    return 1
+}
+
 # Latest release tag of a GitHub repo, read from the /releases/latest
 # redirect (no API rate limit). Prints the part after /releases/tag/, which
 # may itself contain a slash (kustomize tags as kustomize/v5.8.1).
