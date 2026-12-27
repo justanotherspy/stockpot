@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Freeze, Stove, ask, freeze,
-    home::{Home, on_path, say},
+    home::{Home, on_path, quoted, say},
     record::{Standing, standing},
 };
 
@@ -48,54 +48,173 @@ pub struct Update {
     pub problem: Option<String>,
 }
 
+impl Update {
+    /// fwupd's id of the device, which `stockpot stove DEVICE` takes.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// How one thing stands before firmware changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    /// Nothing to say either way.
+    #[default]
+    Plain,
+    /// As it should be.
+    Good,
+    /// Worth knowing before going on.
+    Warn,
+    /// Nothing is installed while this stands.
+    Bad,
+}
+
+/// One thing looked at before firmware changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Check {
+    /// What was looked at: "Power", "Battery", "Lid".
+    pub name: String,
+    /// How it is.
+    pub detail: String,
+    /// How that stands.
+    pub mark: Mark,
+}
+
+/// What `stockpot stove` would do: the updates, and what stands in their way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Firmware {
+    /// Whether fwupd is here to ask.
+    pub available: bool,
+    /// Why nothing is known, when it is not.
+    pub note: Option<String>,
+    /// The updates that are waiting.
+    pub updates: Vec<Update>,
+    /// What was looked at before any of them would go in.
+    pub checks: Vec<Check>,
+    /// Why `--apply` would stop now. Empty when it would go on to ask.
+    pub blocked: Vec<String>,
+    /// The word `--apply` asks for before it installs anything.
+    pub word: String,
+    /// The command that installs them.
+    pub command: String,
+}
+
+/// The word that has to be typed before firmware is installed.
+pub(crate) const WORD: &str = "flash";
+
+/// An [`Update`] with its id, for `--json`.
+#[derive(Serialize)]
+struct Row<'a> {
+    id: &'a str,
+    #[serde(flatten)]
+    update: &'a Update,
+}
+
+/// What is waiting and how the laptop stands, for a page. Changes nothing,
+/// and says why when nothing can be known.
+pub(crate) fn firmware(home: &Home, limit: Duration) -> Firmware {
+    let command = command(&[]);
+    if on_path("fwupdmgr").is_none() {
+        let note = "fwupd is not installed here, and it is what updates firmware on Linux.";
+        return Firmware {
+            note: Some(note.into()),
+            word: WORD.into(),
+            command,
+            ..Firmware::default()
+        };
+    }
+    match waiting(limit) {
+        Ok(updates) => look(home, updates, command),
+        Err(e) => Firmware {
+            available: true,
+            note: Some(format!("{e:#}")),
+            word: WORD.into(),
+            command,
+            ..Firmware::default()
+        },
+    }
+}
+
+/// The updates with the checks that go before them.
+fn look(home: &Home, updates: Vec<Update>, command: String) -> Firmware {
+    let machine = Machine::read(Path::new("/"));
+    let needs_charger = updates.iter().any(|update| update.ac);
+    let mut checks = machine.checks(needs_charger);
+    checks.push(backup_check(&standing(home)));
+    let blocked = machine.refuses(needs_charger).into_iter().collect();
+    Firmware { available: true, note: None, updates, checks, blocked, word: WORD.into(), command }
+}
+
+fn backup_check(backup: &Standing) -> Check {
+    let mark = match backup {
+        Standing::Good(_, false) => Mark::Good,
+        _ => Mark::Warn,
+    };
+    Check { name: "Backup".into(), detail: backup.to_string(), mark }
+}
+
+/// The command that installs the updates for `devices`, or all of them.
+fn command(devices: &[String]) -> String {
+    let mut words = vec!["stockpot stove --apply".to_owned()];
+    words.extend(devices.iter().map(|device| quoted(device)));
+    words.join(" ")
+}
+
 pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
     if on_path("fwupdmgr").is_none() {
+        if args.json {
+            say(serde_json::to_string_pretty(&firmware(home, Duration::ZERO))?);
+            return Ok(());
+        }
         bail!("fwupdmgr is not installed, and it is what updates firmware on Linux");
     }
     if args.apply && !ask::someone() {
         bail!("--apply needs a terminal: firmware is never installed without asking");
     }
-    let mut updates = pick(pending()?, &args.devices)?;
-    if updates.is_empty() {
+    if let Some(word) = args.word.as_deref().filter(|word| *word != WORD) {
+        bail!("--word takes the word the last question asks for, and '{word}' is not it");
+    }
+    let updates = pick(pending()?, &args.devices)?;
+    let plan = look(home, updates, command(&args.devices));
+    if args.json {
+        return print_json(&plan);
+    }
+    if plan.updates.is_empty() {
         say("No firmware updates are waiting.");
         return Ok(());
     }
     say("Firmware updates waiting:\n");
-    for update in &updates {
+    for update in &plan.updates {
         describe(update);
     }
-    let machine = Machine::read(Path::new("/"));
-    let backup = standing(home);
     say("");
-    for line in machine.lines() {
-        say(line);
+    for check in &plan.checks {
+        say(format_args!("{:<12} {}", check.name, check.detail));
     }
-    say(format_args!("Backup       {backup}"));
     if !args.apply {
-        say("\nNothing was changed. stockpot stove --apply installs them, after asking.");
+        match plan.blocked.first() {
+            Some(why) => say(format_args!("\nNothing was changed, and --apply would stop: {why}.")),
+            None => say(format_args!(
+                "\nNothing was changed. {} installs them, after the checks and the word {WORD}.",
+                plan.command
+            )),
+        }
         return Ok(());
     }
 
-    if args.devices.is_empty() && updates.len() > 1 {
-        say("\nWhich ones?");
-        let rows: Vec<String> = updates.iter().map(|u| format!("{} {}", u.name, u.new)).collect();
-        let mut on = vec![true; rows.len()];
-        ask::pick(&rows, &mut on)?;
-        let mut on = on.into_iter();
-        updates.retain(|_| on.next() == Some(true));
-        if updates.is_empty() {
-            bail!("nothing was chosen, so nothing was changed");
-        }
-    }
-    if let Some(why) = machine.refuses(updates.iter().any(|update| update.ac)) {
+    let updates = plan.updates;
+    let needs_charger = updates.iter().any(|update| update.ac);
+    if let Some(why) = plan.blocked.first() {
         bail!("{why}. Nothing was changed");
     }
-    if !backed_up(home, backup)? {
+    if !backed_up(home, standing(home))? {
         bail!("nothing was changed");
     }
     // A backup can take an hour, and the charger may be out by now.
     let machine = Machine::read(Path::new("/"));
-    if let Some(why) = machine.refuses(updates.iter().any(|update| update.ac)) {
+    if let Some(why) = machine.refuses(needs_charger) {
         bail!("{why}. Nothing was changed");
     }
     say("");
@@ -103,10 +222,24 @@ pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
         say(line);
     }
     let names: Vec<&str> = updates.iter().map(|update| update.name.as_str()).collect();
-    if !ask::yes(&format!("Install firmware for {}?", names.join(", ")), false)? {
-        bail!("nothing was changed");
+    if args.word.is_none() {
+        let question = format!("Install firmware for {}? Type {WORD} to go on:", names.join(", "));
+        if ask::line(&question)? != WORD {
+            bail!("nothing was changed");
+        }
     }
     install(&updates)
+}
+
+/// The plan for `--json`: the updates with their ids.
+fn print_json(plan: &Firmware) -> Result<()> {
+    let rows: Vec<Row> = plan.updates.iter().map(|update| Row { id: &update.id, update }).collect();
+    let mut value = serde_json::to_value(plan)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("updates".into(), serde_json::to_value(rows)?);
+    }
+    say(serde_json::to_string_pretty(&value)?);
+    Ok(())
 }
 
 /// Makes sure of a backup, or of a clear wish to go without. Returns whether
@@ -124,7 +257,7 @@ fn backed_up(home: &Home, backup: Standing) -> Result<bool> {
             "A firmware update rarely goes wrong, but when it does the laptop may not start again.",
         );
         if ask::yes("Make a backup now?", true)? {
-            freeze::run(&Freeze::default(), home)?;
+            freeze::run(&Freeze { apply: true, ..Freeze::default() }, home)?;
             backup = standing(home);
         } else {
             return ask::yes("Go on WITHOUT a backup?", false);
@@ -341,11 +474,13 @@ struct Machine {
     /// The disk is unlocked by the TPM, which firmware updates can upset.
     tpm: bool,
     secure_boot: Option<bool>,
+    /// Whether the lid is open, when the laptop says.
+    lid: Option<bool>,
 }
 
 impl Machine {
-    /// Reads it from `/sys`, `/etc` and `lsblk`. `STOCKPOT_ROOT` stands in
-    /// for `/` in the tests.
+    /// Reads it from `/sys`, `/proc`, `/etc` and `lsblk`. `STOCKPOT_ROOT`
+    /// stands in for `/` in the tests.
     fn read(root: &Path) -> Self {
         let root = std::env::var_os("STOCKPOT_ROOT").map_or_else(|| root.into(), PathBuf::from);
         let mut machine = Self::default();
@@ -383,34 +518,66 @@ impl Machine {
             .find(|entry| entry.file_name().to_string_lossy().starts_with("SecureBoot-"))
             // Four bytes of attributes, then the value.
             .and_then(|entry| fs::read(entry.path()).ok()?.get(4).map(|on| *on == 1));
+        machine.lid = fs::read_dir(root.join("proc/acpi/button/lid"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find_map(|entry| fs::read_to_string(entry.path().join("state")).ok())
+            .and_then(|state| match state.split_whitespace().last() {
+                Some("open") => Some(true),
+                Some("closed") => Some(false),
+                _ => None,
+            });
         machine
     }
 
-    fn lines(&self) -> Vec<String> {
-        let power = match (self.ac, self.battery) {
-            (None, None) => "no battery found".into(),
-            (ac, battery) => {
-                let ac = if ac == Some(true) { "charger in" } else { "charger OUT" };
-                battery.map_or_else(|| ac.to_owned(), |charge| format!("{ac}, battery {charge}%"))
+    /// What was looked at, a row each. `needs_charger` when an update does.
+    fn checks(&self, needs_charger: bool) -> Vec<Check> {
+        let check = |name: &str, detail: String, mark| Check { name: name.into(), detail, mark };
+        let mut out = Vec::new();
+        out.push(match (self.ac, self.battery) {
+            (None, None) => check("Power", "no battery found".into(), Mark::Plain),
+            (Some(true), _) => check("Power", "charger in".into(), Mark::Good),
+            _ if needs_charger => {
+                check("Power", "charger OUT, and an update needs it".into(), Mark::Bad)
             }
-        };
-        let disk = match (self.luks, self.tpm) {
-            (false, _) => "no disk encryption found",
-            (true, false) => "encrypted (LUKS): have its passphrase at hand",
-            (true, true) => {
-                "encrypted (LUKS), may unlock by TPM: have the recovery passphrase at hand"
+            _ => check("Power", "charger OUT".into(), Mark::Warn),
+        });
+        if let Some(charge) = self.battery {
+            let enough = charge >= ENOUGH;
+            let detail = if enough {
+                format!("{charge}%")
+            } else {
+                format!("{charge}%, and nothing is installed below {ENOUGH}%")
+            };
+            out.push(check("Battery", detail, if enough { Mark::Good } else { Mark::Bad }));
+        }
+        match self.lid {
+            Some(true) => out.push(check("Lid", "open".into(), Mark::Good)),
+            Some(false) => out.push(check(
+                "Lid",
+                "closed: open it, so the laptop stays awake".into(),
+                Mark::Warn,
+            )),
+            None => {}
+        }
+        out.push(match (self.luks, self.tpm) {
+            (false, _) => check("Disk", "no disk encryption found".into(), Mark::Plain),
+            (true, false) => {
+                check("Disk", "encrypted (LUKS): have its passphrase at hand".into(), Mark::Warn)
             }
-        };
-        let secure = match self.secure_boot {
-            Some(true) => "on",
-            Some(false) => "off",
-            None => "unknown",
-        };
-        vec![
-            format!("Power        {power}"),
-            format!("Disk         {disk}"),
-            format!("Secure Boot  {secure}"),
-        ]
+            (true, true) => check(
+                "Disk",
+                "encrypted (LUKS), may unlock by TPM: have the recovery passphrase at hand".into(),
+                Mark::Warn,
+            ),
+        });
+        out.push(match self.secure_boot {
+            Some(true) => check("Secure Boot", "on".into(), Mark::Plain),
+            Some(false) => check("Secure Boot", "off".into(), Mark::Plain),
+            None => check("Secure Boot", "unknown".into(), Mark::Plain),
+        });
+        out
     }
 
     /// Why no update can go in now. `ac` when one of them needs the charger.
@@ -499,6 +666,64 @@ MAKER 123
         assert_eq!(of("aa11", "1.2").as_deref(), Some("High"));
         assert_eq!(of("aa11", "1.1").as_deref(), Some("Medium"));
         assert_eq!(of("bb22", "6").as_deref(), Some("Low"));
+    }
+
+    #[test]
+    fn every_check_has_a_row_and_a_mark() {
+        let machine =
+            Machine { ac: Some(false), battery: Some(20), lid: Some(false), ..Machine::default() };
+        let rows: Vec<(String, Mark)> = machine
+            .checks(true)
+            .into_iter()
+            .map(|check| (format!("{}: {}", check.name, check.detail), check.mark))
+            .collect();
+        assert_eq!(rows[0], ("Power: charger OUT, and an update needs it".into(), Mark::Bad));
+        assert_eq!(rows[1], ("Battery: 20%, and nothing is installed below 30%".into(), Mark::Bad));
+        assert_eq!(rows[2].1, Mark::Warn);
+        assert!(rows[2].0.starts_with("Lid: closed"), "{rows:?}");
+        let fine =
+            Machine { ac: Some(true), battery: Some(80), lid: Some(true), ..Machine::default() };
+        let marks: Vec<Mark> = fine.checks(true).iter().take(3).map(|check| check.mark).collect();
+        assert_eq!(marks, [Mark::Good, Mark::Good, Mark::Good]);
+        // A desktop has no battery and no lid, and nothing is made up for it.
+        let desk = Machine::default().checks(false);
+        let names: Vec<&str> = desk.iter().map(|check| check.name.as_str()).collect();
+        assert_eq!(names, ["Power", "Disk", "Secure Boot"]);
+        assert_eq!(
+            Machine { ac: Some(false), battery: Some(80), ..Machine::default() }.checks(false)[0]
+                .mark,
+            Mark::Warn
+        );
+    }
+
+    #[test]
+    fn the_lid_and_the_power_are_read_from_the_root_given() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |file: &str, text: &str| {
+            let path = tmp.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put("proc/acpi/button/lid/LID0/state", "state:      closed\n");
+        put("sys/class/power_supply/AC/type", "Mains\n");
+        put("sys/class/power_supply/AC/online", "1\n");
+        put("sys/class/power_supply/BAT0/type", "Battery\n");
+        put("sys/class/power_supply/BAT0/capacity", "64\n");
+        put("sys/class/power_supply/mouse/type", "Battery\n");
+        put("sys/class/power_supply/mouse/scope", "Device\n");
+        put("sys/class/power_supply/mouse/capacity", "3\n");
+        // STOCKPOT_ROOT is not set in a unit test, so the root given is used.
+        let machine = Machine::read(tmp.path());
+        assert_eq!((machine.ac, machine.battery, machine.lid), (Some(true), Some(64), Some(false)));
+    }
+
+    #[test]
+    fn the_command_names_the_devices_that_were_named() {
+        assert_eq!(command(&[]), "stockpot stove --apply");
+        assert_eq!(
+            command(&["aa11".into(), "USB Dock".into()]),
+            "stockpot stove --apply aa11 'USB Dock'"
+        );
     }
 
     #[test]

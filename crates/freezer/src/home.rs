@@ -37,6 +37,18 @@ impl Home {
         })
     }
 
+    /// A home directory at `dir` with the usual places in it, for a test.
+    #[cfg(test)]
+    pub fn at(dir: &Path) -> Self {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        Self {
+            config: dir.join(".config/stockpot"),
+            state: dir.join(".local/state/stockpot"),
+            data: dir.join(".local/share/stockpot"),
+            dir,
+        }
+    }
+
     /// The choices remembered for next time.
     pub fn choices(&self) -> PathBuf {
         self.config.join("freeze.json")
@@ -45,6 +57,11 @@ impl Home {
     /// The record of the last backup.
     pub fn record(&self) -> PathBuf {
         self.state.join("freeze.json")
+    }
+
+    /// Why the last try at a backup failed, while it is newer than the record.
+    pub fn failed(&self) -> PathBuf {
+        self.state.join("freeze-failed.json")
     }
 
     /// The restic that stockpot fetched, where the restock module keeps it.
@@ -123,6 +140,17 @@ pub(crate) fn write_private(file: &Path, text: &str) -> Result<()> {
 /// the name of a file must not steer the terminal.
 pub(crate) fn say(text: impl std::fmt::Display) {
     let _ = writeln!(std::io::stdout(), "{}", devup::plain(&text.to_string()));
+}
+
+/// One word for a command line someone may copy: in quotes when a shell
+/// would read it as anything else.
+pub(crate) fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._~-+=:,@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 /// A size for people.
@@ -220,6 +248,14 @@ mod tests {
         assert_eq!(size(1500), "1.5 kB");
         assert_eq!(size(999_999), "1.0 MB");
         assert_eq!(size(30_000_000_000), "30.0 GB");
+    }
+
+    #[test]
+    fn a_word_is_quoted_only_when_a_shell_needs_it() {
+        assert_eq!(quoted("~/safe-1/a.b"), "~/safe-1/a.b");
+        assert_eq!(quoted("My Notes"), "'My Notes'");
+        assert_eq!(quoted("it's $HOME"), "'it'\\''s $HOME'");
+        assert_eq!(quoted(""), "''");
     }
 
     #[test]

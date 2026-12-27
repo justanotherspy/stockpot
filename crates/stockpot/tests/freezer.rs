@@ -23,7 +23,7 @@ impl World {
         let world = Self { root: tempfile::tempdir().unwrap() };
         fs::create_dir_all(world.home()).unwrap();
         fs::create_dir_all(world.path("bin")).unwrap();
-        for tool in ["df", "script", "sh", "bash", "cat"] {
+        for tool in ["df", "script", "sh", "bash", "cat", "rm"] {
             let real = ["/usr/bin", "/bin"].map(|d| Path::new(d).join(tool));
             let real = real.iter().find(|p| p.exists()).unwrap();
             symlink(real, world.path("bin").join(tool)).unwrap();
@@ -102,11 +102,30 @@ impl World {
     }
 
     fn freeze(&self, args: &[&str]) -> Ran {
-        self.run(&[&["freeze", "--yes", "--passphrase-stdin"], args].concat(), PASS)
+        self.run(&[&["freeze", "--apply", "--passphrase-stdin"], args].concat(), PASS)
     }
 
     fn thaw(&self, args: &[&str]) -> Ran {
-        self.run(&[&["thaw", "--yes", "--passphrase-stdin"], args].concat(), PASS)
+        self.run(&[&["thaw", "--apply", "--passphrase-stdin"], args].concat(), PASS)
+    }
+
+    /// A `secret-tool` that keeps one secret in a file outside the home
+    /// directory, and writes down how it was called.
+    fn keyring(&self) {
+        self.tool(
+            "secret-tool",
+            r#"echo "$*" >> "$HOME/../keyring.log"
+case "$1" in
+  store) cat > "$HOME/../kept" ;;
+  lookup) [ -f "$HOME/../kept" ] || exit 1; cat "$HOME/../kept" ;;
+  clear) rm -f "$HOME/../kept" ;;
+esac"#,
+        );
+    }
+
+    fn json(&self, args: &[&str], input: &str) -> serde_json::Value {
+        let said = self.run(args, input).good();
+        serde_json::from_str(&said).unwrap_or_else(|e| panic!("{e}: {said}"))
     }
 }
 
@@ -260,15 +279,29 @@ fn a_part_comes_back_alone_and_existing_files_are_kept() {
 
     let run = world.home().join("Documents/run.sh");
     fs::write(&run, "newer").unwrap();
-    let said = world.run(&["thaw", "documents", "--to", "~", "--passphrase-stdin"], PASS).bad();
-    assert!(said.contains("already there") && said.contains("nothing was changed"), "{said}");
-    let said = world.thaw(&["documents", "--to", "~", "--plan"]).good();
-    assert!(said.contains("Nothing was changed"), "{said}");
+    // The plan is the default: it says what is in the way and restores nothing.
     fs::remove_file(world.home().join("Documents/plan.txt")).unwrap();
+    for plan in [
+        &["thaw", "documents", "--to", "~", "--passphrase-stdin"][..],
+        &["thaw", "documents", "--to", "~", "--passphrase-stdin", "--plan"],
+    ] {
+        let said = world.run(plan, PASS).good();
+        assert!(said.contains("already there") && said.contains("kept as they are"), "{said}");
+        let how = "Nothing was changed. stockpot thaw --apply --to ~ --passphrase-stdin documents";
+        assert!(said.contains(how), "{said}");
+        assert!(!world.home().join("Documents/plan.txt").exists(), "a plan restored a file");
+    }
     let said = world.thaw(&["documents", "--to", "~"]).good();
     assert!(said.contains("were kept as they are"), "{said}");
     assert_eq!(fs::read_to_string(&run).unwrap(), "newer");
     assert!(world.home().join("Documents/plan.txt").exists());
+    let plan = ["thaw", "documents", "--to", "~", "--overwrite", "--passphrase-stdin"];
+    let said = world.run(&plan, PASS).good();
+    assert!(said.contains("they are REPLACED by the ones from the backup"), "{said}");
+    assert_eq!(fs::read_to_string(&run).unwrap(), "newer");
+    let plan = world.json(&[&plan[..], &["--json"]].concat(), PASS);
+    assert_eq!((&plan["overwrite"], &plan["to"]), (&true.into(), &"~".into()));
+    assert!(plan["taken"].as_u64().unwrap() > 0 && plan["items"][0] == "documents", "{plan}");
     world.thaw(&["documents", "--to", "~", "--overwrite"]).good();
     assert_eq!(fs::read_to_string(&run).unwrap(), "#!/bin/sh\n");
 
@@ -278,6 +311,10 @@ fn a_part_comes_back_alone_and_existing_files_are_kept() {
     let said = world.thaw(&["--to", "~/linked", "--overwrite"]).bad();
     assert!(said.contains("in the way"), "{said}");
     assert!(world.home().join("linked/Documents").is_symlink());
+    // The plan says so too, before anyone tries.
+    let plan = ["thaw", "--to", "~/linked", "--overwrite", "--passphrase-stdin"];
+    let said = world.run(&plan, PASS).good();
+    assert!(said.contains("--apply would stop") && said.contains("in the way"), "{said}");
 }
 
 #[test]
@@ -287,8 +324,12 @@ fn the_choices_are_remembered_and_a_second_run_adds_to_the_first() {
     world.write("Documents/later", "later", 0o644);
     let said = world.freeze(&[]).good();
     assert!(said.contains("Going in: documents, ~/Loose"), "{said}");
-    let said = world.thaw(&["--list"]).good();
+    let said = world.run(&["thaw", "--list", "--passphrase-stdin"], PASS).good();
     assert_eq!(said.matches("  documents\n").count(), 2, "{said}");
+    let list = world.json(&["thaw", "--list", "--json", "--passphrase-stdin"], PASS);
+    assert_eq!(list["backups"].as_array().unwrap().len(), 2);
+    assert_eq!(list["backups"][1]["id"], list["chosen"]);
+    assert_eq!(list["inside"][0]["name"], "documents");
     world.thaw(&["--to", "~/back"]).good();
     assert!(world.home().join("back/Loose/file").exists());
     assert!(world.home().join("back/Documents/later").exists());
@@ -317,10 +358,154 @@ fn a_folder_that_was_downloaded_again_still_opens() {
 fn a_plan_changes_nothing() {
     let world = furnished();
     let before = tree(&world.home());
-    let said = world.run(&["freeze", "--plan"], "").good();
-    assert!(said.contains("[x] documents"), "{said}");
-    assert!(said.contains("Nothing was changed"), "{said}");
+    for args in [&["freeze"][..], &["freeze", "--plan"]] {
+        let said = world.run(args, "").good();
+        assert!(said.contains("[x] documents"), "{said}");
+        assert!(said.contains("Where        ~/stockpot-backup (new"), "{said}");
+        assert!(said.contains("Passphrase   you choose one"), "{said}");
+        assert!(said.contains("In no group, so NOT going in"), "{said}");
+        let last = said.trim_end().lines().last().unwrap();
+        assert_eq!(last, "Nothing was changed. stockpot freeze --apply makes this backup.");
+    }
+    let said = world.run(&["freeze", "--groups", "keys", "--to", "~/my safe"], "").good();
+    let how = "stockpot freeze --apply --groups keys --to '~/my safe' makes this backup.";
+    assert!(said.contains(how) && said.contains("Going in: keys."), "{said}");
+
+    let plan = world.json(&["freeze", "--json"], "");
+    assert_eq!(plan["to"], "~/stockpot-backup");
+    assert_eq!(plan["place"]["state"], "new");
+    assert_eq!(plan["command"], "stockpot freeze --apply");
+    assert_eq!(plan["blocked"].as_array().unwrap().len(), 0);
+    let documents = &plan["groups"].as_array().unwrap()[0];
+    assert_eq!((&documents["name"], &documents["chosen"]), (&"documents".into(), &true.into()));
+    assert!(plan["bytes"].as_u64().unwrap() > 0 && plan["restic"] == true, "{plan}");
+    assert!(world.run(&["freeze", "--json", "--apply"], "").bad().contains("cannot be used with"));
     assert_eq!(tree(&world.home()), before);
+}
+
+/// A drive that is not plugged in is said in the plan, and stops a backup
+/// before it asks or writes anything.
+#[test]
+fn a_backup_folder_that_is_away_is_said_plainly() {
+    let world = furnished();
+    world.freeze(&["--to", "~/drive/safe", "--groups", "documents"]).good();
+    fs::rename(world.home().join("drive"), world.path("unplugged")).unwrap();
+    let before = tree(&world.home());
+
+    let said = world.run(&["freeze"], "").good();
+    assert!(said.contains("Where        ~/drive/safe (away: the folder is not there"), "{said}");
+    assert!(said.contains("--apply would stop: the backup folder ~/drive/safe is away"), "{said}");
+    assert!(said.contains("Plug its drive in, or name a folder with --to DIR"), "{said}");
+    let plan = world.json(&["freeze", "--json"], "");
+    assert_eq!(plan["place"]["state"], "away");
+
+    // No passphrase is read: the run stops before it would be.
+    let said = world.run(&["freeze", "--apply"], "").bad();
+    assert!(said.contains("is away") && said.contains("Nothing was changed"), "{said}");
+    let said = world.run(&["freeze", "--apply", "--when-there"], "").good();
+    assert!(said.contains("so no backup was made this time"), "{said}");
+    let said = world.run(&["thaw", "--passphrase-stdin"], PASS).bad();
+    assert!(said.contains("the backup folder ~/drive/safe is away"), "{said}");
+    assert_eq!(tree(&world.home()), before, "something was written with the folder away");
+
+    // Back in, the same command goes on where it was. Named again while it
+    // is away, the folder is made new.
+    fs::rename(world.path("unplugged"), world.home().join("drive")).unwrap();
+    world.freeze(&["--when-there"]).good();
+    fs::rename(world.home().join("drive"), world.path("unplugged")).unwrap();
+    let said = world.freeze(&["--to", "~/drive/safe"]).good();
+    assert!(said.contains("(new: the first backup makes it)"), "{said}");
+}
+
+/// The passphrase is kept by the system keyring when asked, and then a backup
+/// and a restore ask nothing.
+#[test]
+fn the_keyring_keeps_the_passphrase_when_asked_and_forgets_it_again() {
+    let world = furnished();
+    world.keyring();
+    let kept = world.path("kept");
+    // Without the wish, nothing is kept, and nothing can be asked on a pipe.
+    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    assert!(!kept.exists());
+    assert!(world.run(&["freeze", "--apply"], "").bad().contains("no terminal"));
+
+    let said = world.freeze(&["--keep-passphrase"]).good();
+    assert!(said.contains("The passphrase is kept in the system keyring (secret-tool)"), "{said}");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), PASS);
+    // One step from here on: no passphrase on stdin, no terminal, no answers.
+    let said = world.run(&["freeze"], "").good();
+    assert!(said.contains("Passphrase   kept in the system keyring (secret-tool)"), "{said}");
+    let said = world.run(&["freeze", "--apply"], "").good();
+    assert!(said.contains("complete and checked"), "{said}");
+    let said = world.run(&["thaw", "--apply", "--to", "~/back"], "").good();
+    assert!(said.contains("Restored and checked"), "{said}");
+
+    // A passphrase in the keyring that is wrong is said, and not used.
+    fs::write(&kept, "some other passphrase").unwrap();
+    let said = world.run(&["freeze", "--apply"], "").bad();
+    assert!(said.contains("does not open this backup"), "{said}");
+    world.freeze(&[]).good();
+    assert_eq!(fs::read_to_string(&kept).unwrap(), PASS, "the right one replaces it");
+
+    // Forgetting is a plan first, too.
+    let said = world.run(&["freeze", "--forget-passphrase"], "").good();
+    assert!(said.contains("Nothing was changed. stockpot freeze --forget-passphrase --apply"));
+    assert!(kept.exists());
+    let said = world.run(&["freeze", "--forget-passphrase", "--apply"], "").good();
+    assert!(said.contains("no longer has the passphrase"), "{said}");
+    assert!(!kept.exists());
+    assert!(world.run(&["freeze", "--apply"], "").bad().contains("no terminal"));
+    let said = world.run(&["freeze"], "").good();
+    assert!(said.contains("Passphrase   asked for when the backup starts\n"), "{said}");
+
+    // It never was an argument, and stockpot wrote it nowhere itself.
+    let calls = fs::read_to_string(world.path("keyring.log")).unwrap();
+    assert!(
+        calls.contains("service stockpot-freeze folder") && !calls.contains("horse"),
+        "{calls}"
+    );
+    for (path, (_, _, bytes)) in tree(&world.home()) {
+        let hit = bytes.windows(PASS.len()).any(|w| w == PASS.as_bytes());
+        assert!(!hit, "{}", path.display());
+    }
+}
+
+/// At a terminal the keyring is offered once, after the first passphrase.
+#[test]
+fn the_keyring_is_offered_once() {
+    let world = furnished();
+    world.keyring();
+    let first = format!("{PASS}\n{PASS}\ny\n");
+    let said = world.typed("freeze --apply --to ~/safe --groups keys", &first).good();
+    assert!(said.contains("Keep the passphrase there?"), "{said}");
+    assert!(said.contains("complete and checked"), "{said}");
+    assert_eq!(fs::read_to_string(world.path("kept")).unwrap(), PASS);
+    // The next backup asks nothing at all.
+    let said = world.typed("freeze --apply", "").good();
+    assert!(said.contains("complete and checked") && !said.contains("Keep the"), "{said}");
+
+    // A no is remembered just as well.
+    let other = furnished();
+    other.keyring();
+    let said =
+        other.typed("freeze --apply --to ~/safe --groups keys", &format!("{PASS}\n{PASS}\nn\n"));
+    assert!(said.good().contains("Keep the passphrase there?"));
+    let said = other.typed("freeze --apply", &format!("{PASS}\n")).good();
+    assert!(said.contains("complete and checked") && !said.contains("Keep the"), "{said}");
+    assert!(!other.path("kept").exists());
+}
+
+/// What the tab shows without running anything comes from the record.
+#[test]
+fn the_record_says_how_big_the_last_backup_was() {
+    let world = furnished();
+    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
+    let state = world.home().join(".local/state/stockpot");
+    let record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(state.join("freeze.json")).unwrap()).unwrap();
+    assert!(record["files"].as_u64().unwrap() >= 4, "{record}");
+    assert!(record["bytes"].as_u64().unwrap() > 0 && record["added"].as_u64().unwrap() > 0);
+    assert!(!state.join("freeze-failed.json").exists());
 }
 
 #[test]
@@ -332,8 +517,8 @@ fn what_cannot_work_is_refused_before_anything_is_written() {
         assert!(said.contains(why), "{said}");
         assert_eq!(tree(&world.home()), before, "{args:?}");
     };
-    let yes = ["freeze", "--yes", "--passphrase-stdin"];
-    refused(&["freeze"], "", "no terminal");
+    let yes = ["freeze", "--apply", "--passphrase-stdin"];
+    refused(&["freeze", "--apply"], "", "no terminal");
     refused(&yes, "short\n", "at least 12");
     refused(&yes, "", "empty");
     refused(&[&yes[..], &["--to", "~/Loose"]].concat(), PASS, "other files");
@@ -349,7 +534,7 @@ fn damage_and_a_wrong_passphrase_are_noticed() {
     world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
     let record = world.home().join(".local/state/stockpot/freeze.json");
     let first = fs::read_to_string(&record).unwrap();
-    let wrong = ["thaw", "--yes", "--passphrase-stdin", "--to", "~/back"];
+    let wrong = ["thaw", "--apply", "--passphrase-stdin", "--to", "~/back"];
     assert!(world.run(&wrong, "not the passphrase").bad().contains("does not open"));
 
     let data = world.home().join("safe/repo/data");
@@ -359,8 +544,15 @@ fn damage_and_a_wrong_passphrase_are_noticed() {
     bytes[10] ^= 1;
     fs::set_permissions(&pack, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&pack, bytes).unwrap();
+    let failed = record.with_file_name("freeze-failed.json");
+    assert!(!failed.exists());
     world.freeze(&[]).bad();
     assert_eq!(fs::read_to_string(&record).unwrap(), first, "a bad backup was recorded as good");
+    // The try is noted beside it, for the page that says where one stands.
+    let note: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&failed).unwrap()).unwrap();
+    assert!(note["why"].as_str().is_some_and(|why| !why.is_empty()), "{note}");
+    assert!(world.run(&["doctor"], "").text.contains("checked just now"));
 }
 
 #[test]
@@ -439,7 +631,7 @@ fn package_lists_are_made_from_the_home_directory() {
     let world = furnished();
     world.tool("cargo", "pwd");
     let mut command = Command::new(env!("CARGO_BIN_EXE_stockpot"));
-    command.args(["freeze", "--yes", "--passphrase-stdin", "--to", "~/safe"]);
+    command.args(["freeze", "--apply", "--passphrase-stdin", "--to", "~/safe"]);
     world.dress(&mut command);
     command.current_dir(world.home().join("repos/tool"));
     feed(command, PASS).good();
@@ -490,7 +682,26 @@ fn the_stove_shows_updates_and_installs_none() {
         assert!(said.contains("urgency High, needs a restart, needs the charger"), "{said}");
         assert!(said.contains("urgency unknown, installs right away"), "{said}");
         assert!(said.contains("LUKS") && said.contains("no backup yet"), "{said}");
+        assert!(said.contains("Power        charger in\nBattery      90%\n"), "{said}");
+        let last = said.trim_end().lines().last().unwrap();
+        let how = "Nothing was changed. stockpot stove --apply installs them, after the checks \
+                   and the word flash.";
+        assert_eq!(last, how);
     }
+    let said = world.run(&["stove", "reader"], "").good();
+    assert!(said.contains("stockpot stove --apply reader installs them"), "{said}");
+    let plan = world.json(&["stove", "--json"], "");
+    assert_eq!(plan["updates"][0]["id"], "aa11");
+    assert_eq!(plan["updates"][1]["name"], "Reader");
+    assert_eq!((&plan["word"], &plan["available"]), (&"flash".into(), &true.into()));
+    assert_eq!(plan["checks"][0]["mark"], "good");
+    assert_eq!(plan["blocked"].as_array().unwrap().len(), 0);
+    // What stands in the way is in the plan, before anyone tries.
+    world.power(false, 20);
+    let said = world.run(&["stove"], "").good();
+    assert!(said.contains("--apply would stop: the battery is below 30%"), "{said}");
+    assert_eq!(world.json(&["stove", "--json"], "")["checks"][1]["mark"], "bad");
+    world.power(true, 90);
     assert_eq!(tree(&world.home()), before);
     assert!(world.run(&["stove", "--apply"], "y\ny\ny\n").bad().contains("terminal"));
     assert!(installed(&world).is_empty());
@@ -516,23 +727,39 @@ fn firmware_waits_for_power_a_backup_and_a_yes() {
     // A backup on the same disk needs a copy elsewhere.
     let said = world.typed("stove --apply engine", "n\n").bad();
     assert!(said.contains("somewhere else"), "{said}");
-    // Enter alone is not a yes to installing.
-    let said = world.typed("stove --apply engine", "y\n\n").bad();
-    assert!(said.contains("passphrase") && said.contains("nothing was changed"), "{said}");
+    // Enter alone is not the word, and neither is a yes.
+    for answer in ["", "y", "yes"] {
+        let said = world.typed("stove --apply engine", &format!("y\n{answer}\n")).bad();
+        assert!(said.contains("Type flash to go on"), "{said}");
+        assert!(said.contains("passphrase") && said.contains("nothing was changed"), "{said}");
+    }
+    assert!(world.typed("stove --apply --word please engine", "y\n").bad().contains("is not it"));
     assert!(installed(&world).is_empty());
 
-    // Two on offer, the second switched off.
-    let said = world.typed("stove --apply", "2\n\ny\ny\n").good();
+    // Two on offer, one named.
+    let said = world.typed("stove --apply engine", "y\nflash\n").good();
     assert!(said.contains("restart when you are ready"), "{said}");
     assert_eq!(installed(&world), ["update aa11"]);
+    // The screen asked for the word already, and hands it over.
+    let said = world.typed("stove --apply --word flash bb22", "y\n").good();
+    assert!(!said.contains("Type flash"), "{said}");
+    assert_eq!(installed(&world), ["update aa11", "update bb22"]);
+}
+
+#[test]
+fn without_fwupd_the_stove_says_so() {
+    let world = World::new();
+    assert!(world.run(&["stove"], "").bad().contains("fwupdmgr is not installed"));
+    let plan = world.json(&["stove", "--json"], "");
+    assert_eq!(plan["available"], false);
+    assert!(plan["note"].as_str().unwrap().contains("fwupd is not installed"), "{plan}");
 }
 
 #[test]
 fn the_stove_makes_the_backup_it_asks_for() {
     let world = stove();
-    // Yes to a backup, the usual groups, a folder, the passphrase twice, a
-    // copy exists, and yes to the update.
-    let typed = format!("y\n\n~/safe\n{PASS}\n{PASS}\ny\ny\n");
+    // Yes to a backup, the passphrase twice, a copy exists, and the word.
+    let typed = format!("y\n{PASS}\n{PASS}\ny\nflash\n");
     let said = world.typed("stove --apply reader", &typed).good();
     assert!(said.contains("complete and checked"), "{said}");
     // The terminal shows what was typed ahead. Nothing may show it later.

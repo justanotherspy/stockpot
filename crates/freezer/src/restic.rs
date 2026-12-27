@@ -10,10 +10,7 @@ use std::{
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use serde::Deserialize;
 
-use crate::{
-    ask,
-    home::{Home, is_program, on_path, path_file, say, size},
-};
+use crate::home::{Home, is_program, on_path, path_file, say, size};
 
 /// The first restic whose restore can leave existing files alone.
 const OLDEST: (u32, u32) = (0, 17);
@@ -23,25 +20,29 @@ const UNREADABLE: i32 = 3;
 const LOCKED: i32 = 11;
 const WRONG_PASSPHRASE: i32 = 12;
 
-/// Finds restic, or offers to fetch it. `STOCKPOT_RESTIC` names another one.
-pub(crate) fn find(home: &Home, yes: bool) -> Result<PathBuf> {
+/// The restic that is here: the one `STOCKPOT_RESTIC` names, the one stockpot
+/// fetched, or one on `PATH` that is new enough. Only looks.
+pub(crate) fn locate(home: &Home) -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("STOCKPOT_RESTIC").filter(|v| !v.is_empty()) {
-        return Ok(named.into());
+        return Some(named.into());
     }
     if is_program(&home.restic()) {
-        return Ok(home.restic());
+        return Some(home.restic());
     }
-    if let Some(found) = on_path("restic") {
-        match version(&found) {
-            Some(version) if version >= OLDEST => return Ok(found),
-            _ => say(format_args!("{} is too old for this.", found.display())),
-        }
+    on_path("restic").filter(|found| version(found).is_some_and(|version| version >= OLDEST))
+}
+
+/// What a plan says where restic is still to be fetched.
+pub(crate) const FETCHED: &str =
+    "not here yet: --apply fetches the official release from GitHub and checks it";
+
+/// Finds restic, or fetches it: the plan said so.
+pub(crate) fn find(home: &Home) -> Result<PathBuf> {
+    if let Some(found) = locate(home) {
+        return Ok(found);
     }
-    say("restic does the encrypting, and stockpot runs it for you. It is not here yet.");
-    let question = "Fetch the official release from GitHub and check it?";
-    if !yes && !(ask::someone() && ask::yes(question, true)?) {
-        bail!("restic is needed (--yes fetches it)");
-    }
+    say("restic does the encrypting, and stockpot runs it for you. It is not here yet:");
+    say("fetching the official release from GitHub and checking it.");
     if !devup::install_restic()? || !is_program(&home.restic()) {
         bail!("restic could not be fetched, see above");
     }
@@ -145,6 +146,11 @@ struct Reason {
 impl Restic {
     pub fn new(program: PathBuf, repo: PathBuf, passphrase: String) -> Self {
         Self { program, repo, passphrase }
+    }
+
+    /// The way in, for the keyring the person asked to keep it in.
+    pub fn passphrase(&self) -> &str {
+        &self.passphrase
     }
 
     fn command(&self, args: &[&str]) -> Command {
