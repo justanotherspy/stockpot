@@ -256,9 +256,10 @@ impl<K: Kind> View for PlanPage<K> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.elsewhere() {
             return match key.code {
-                KeyCode::Char('a' | 'p' | 'r') | KeyCode::Enter if !ctrl => {
+                KeyCode::Char('a' | 'p') | KeyCode::Enter if !ctrl => {
                     Act::Say(ELSEWHERE.to_owned(), Tone::Plain)
                 }
+                // `r` is the screen's: the other tabs still look again.
                 _ => Act::Pass,
             };
         }
@@ -269,7 +270,12 @@ impl<K: Kind> View for PlanPage<K> {
             return Act::Pass;
         }
         match key.code {
-            KeyCode::Char('a') | KeyCode::Enter => self.ask(cx),
+            KeyCode::Char('a') => self.ask(cx),
+            // The question's sheet takes Enter for a yes, so an Enter that also
+            // asked would ask and answer when it is held down. It only says how.
+            KeyCode::Enter if self.any_open() => {
+                Act::Say(format!("Press a to {} what is chosen", K::VERB), Tone::Plain)
+            }
             KeyCode::Char('p') => {
                 self.again();
                 Act::Redraw
@@ -596,7 +602,7 @@ pub mod tests {
         // Nothing chosen.
         let mut page = looked::<Soup>(soups, &cx);
         press(&mut page, KeyCode::Char('*'), &cx);
-        let (text, _) = said(press(&mut page, KeyCode::Enter, &cx));
+        let (text, _) = said(press(&mut page, KeyCode::Char('a'), &cx));
         assert!(text.starts_with("Nothing is chosen"), "{text}");
         // Nothing that could be chosen.
         let mut page = looked::<Soup>(|| Look::Found(vec!["stock"]), &cx);
@@ -614,6 +620,23 @@ pub mod tests {
     }
 
     #[test]
+    fn enter_only_says_which_key_asks() {
+        let snapshot = Snapshot::default();
+        let cx = tabs::test_cx(&snapshot);
+        // The sheet takes Enter for a yes, so an Enter held down would ask and
+        // answer in one go. The question is put by `a` alone.
+        let mut page = looked::<Soup>(soups, &cx);
+        let Act::Say(text, tone) = press(&mut page, KeyCode::Enter, &cx) else {
+            panic!("it only says how")
+        };
+        assert_eq!((text.as_str(), tone), ("Press a to cook what is chosen", Tone::Plain));
+        assert!(matches!(page.reply(&Reply::Yes("soup.ask"), &cx), Act::None), "nothing was asked");
+        // With nothing to choose there is nothing to say.
+        let mut page = looked::<Soup>(|| Look::Found(vec!["stock"]), &cx);
+        assert!(matches!(press(&mut page, KeyCode::Enter, &cx), Act::Pass));
+    }
+
+    #[test]
     fn elsewhere_it_says_so_and_runs_nothing() {
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
@@ -623,10 +646,12 @@ pub mod tests {
         assert!(words(&text).contains("nothing on this page will run"), "{text}");
         assert!(page.hints(&cx).is_empty());
         assert_eq!(page.badge(&cx), None);
-        for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('p'), KeyCode::Char('r')] {
+        for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('p')] {
             assert!(matches!(press(&mut page, code, &cx), Act::Say(..)), "{code:?}");
         }
         assert!(matches!(press(&mut page, KeyCode::Char(' '), &cx), Act::Pass));
+        // `r` is left to the screen, which has the other tabs look again.
+        assert!(matches!(press(&mut page, KeyCode::Char('r'), &cx), Act::Pass));
         assert!(matches!(page.command(0, &cx), Act::Say(..)));
         assert!(matches!(page.command(1, &cx), Act::Say(..)));
         assert!(matches!(page.reply(&Reply::Yes("soup.ask"), &cx), Act::None));
