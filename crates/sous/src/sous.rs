@@ -18,6 +18,7 @@ use crate::{
     prefs::{self, Key, Prefs},
     seed::Seed,
     sprite,
+    status::Strain,
 };
 
 /// Where a sous lives: the machine's seed and the file its person's choices
@@ -184,6 +185,12 @@ impl Sous {
     /// manner. Empty for a quiet sous. The same moment gives the same line.
     pub fn line(&self, mood: Mood, today: &Today) -> &'static str {
         lines::line(&self.seed, self.manner, mood, today.day(), lines::turn(today.hour))
+    }
+
+    /// What it has to say about a `strain` on a session, picked as
+    /// [`Sous::line`] picks one for a mood. Empty for a quiet sous.
+    pub fn said_of(&self, strain: Strain, today: &Today) -> &'static str {
+        strain.line(&self.seed, self.manner, today.day(), lines::turn(today.hour))
     }
 
     /// What it makes of today's pot.
