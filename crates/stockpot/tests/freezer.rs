@@ -244,6 +244,21 @@ fn everything_comes_back_as_it_was() {
     assert_eq!(fs::read_to_string(list).unwrap(), "# apt-mark showmanual\nsome-package\n");
 }
 
+/// The first backup into a new folder inside something it backs up does not
+/// take the folder it is writing into, and the plan says so.
+#[test]
+fn a_first_backup_into_a_folder_it_backs_up_leaves_itself_out() {
+    let world = furnished();
+    let to = ["--to", "~/Documents/safe", "--groups", "documents"];
+    let plan = world.json(&[&["freeze", "--json"], &to[..]].concat(), "");
+    let own = plan["skipped"].as_array().unwrap().iter().find(|s| s["why"] == "the backup itself");
+    assert_eq!(own.map(|own| &own["paths"][0]), Some(&"~/Documents/safe".into()), "{plan}");
+    world.freeze(&to).good();
+    world.thaw(&["--to", "~/back"]).good();
+    assert!(world.home().join("back/Documents/plan.txt").exists());
+    assert!(!world.home().join("back/Documents/safe").exists(), "the backup is in the backup");
+}
+
 #[test]
 fn nothing_in_the_folder_gives_anything_away() {
     let world = furnished();
