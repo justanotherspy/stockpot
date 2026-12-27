@@ -837,6 +837,23 @@ fn renovate(f: &Facts) -> Check {
     }
 }
 
+/// The checks that can carry a fix, for a list to pick from. Whether one
+/// does depends on what was read: a check that passes, or one the token may
+/// not change, has none.
+pub const FIXABLE: &[&str] = &[
+    "secret-scanning",
+    "push-protection",
+    "non-provider-patterns",
+    "dependabot-alerts",
+    "dependabot-updates",
+    "private-reporting",
+    "merge-methods",
+    "sha-pinning",
+    "token-default",
+    "actions-approve",
+    "immutable-releases",
+];
+
 /// Every posture check of one repository, in a fixed order.
 #[must_use]
 pub fn checks(f: &Facts) -> Vec<Check> {
@@ -995,6 +1012,42 @@ pub(crate) mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 25, "two checks share an id");
+    }
+
+    #[test]
+    fn the_list_of_fixable_checks_is_the_checks_that_offer_a_fix() {
+        let mut f = sound();
+        f.repo.security = Some(SecuritySettings {
+            secret_scanning: Switch::Off,
+            push_protection: Switch::Off,
+            non_provider_patterns: Switch::Off,
+            dependabot_security_updates: Switch::On,
+        });
+        f.repo.merge =
+            Some(MergeSettings { squash: true, merge_commit: true, ..MergeSettings::default() });
+        f.vulnerability_alerts = Ok(false);
+        f.private_reporting = Ok(false);
+        f.immutable_releases = Ok(false);
+        f.actions = Ok(ActionsPermissions {
+            enabled: true,
+            allowed_actions: "all".into(),
+            sha_pinning_required: Some(false),
+        });
+        f.workflow = Ok(WorkflowPermissions {
+            default_permissions: "write".into(),
+            can_approve_reviews: true,
+        });
+        let offered: Vec<String> =
+            checks(&f).into_iter().filter(|c| c.fix.is_some()).map(|c| c.id).collect();
+        assert_eq!(offered, FIXABLE);
+        // Every other check is one no single request puts right.
+        let mut bare = f.clone();
+        bare.rules = Ok(BranchRules::default());
+        bare.rulesets = Ok(vec![]);
+        bare.files = Ok(Files::default());
+        let offered: Vec<String> =
+            checks(&bare).into_iter().filter(|c| c.fix.is_some()).map(|c| c.id).collect();
+        assert_eq!(offered, FIXABLE);
     }
 
     #[test]

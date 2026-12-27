@@ -10,7 +10,12 @@ use std::{
 use clap::{Args, Subcommand, ValueEnum};
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 use serde::Serialize;
-use shuck_gh::{repos::valid_name, target, write::MergeMethod};
+use shuck_gh::{
+    gh::{api_message, api_status},
+    repos::valid_name,
+    target,
+    write::MergeMethod,
+};
 
 use crate::{
     apply::{self, StepReport},
@@ -161,7 +166,7 @@ pub struct ListArgs {
 pub struct PrArgs {
     /// Its number, OWNER/NAME#NUMBER, or its URL
     #[arg(value_name = "N|URL")]
-    pub target: String,
+    pub target: Option<String>,
     /// Show the patches too: of every file, or of FILE
     #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = "")]
     pub diff: Option<String>,
@@ -199,7 +204,7 @@ pub struct SecureArgs {
     #[command(flatten)]
     pub scope: Scope,
     /// Plan the fixes: of every check that has one, or of the checks named
-    #[arg(long, value_name = "ID", num_args = 0..)]
+    #[arg(long, value_name = "ID", num_args = 0.., value_delimiter = ',')]
     pub fix: Option<Vec<String>>,
     /// Plan or apply.
     #[command(flatten)]
@@ -275,6 +280,15 @@ struct Chosen {
     words: Vec<String>,
 }
 
+/// Why a repository could not be read, without its address, so that one
+/// refusal reads the same for every repository it hit.
+fn why_not(err: &color_eyre::Report) -> String {
+    match (api_status(err), api_message(err)) {
+        (Some(status), Some(said)) => format!("could not be read ({status}: {said})"),
+        _ => format!("could not be read ({err:#})"),
+    }
+}
+
 fn load(session: &Session, names: &[(String, String)], wants: Wants) -> Result<Loaded> {
     let mut loaded = Loaded { repos: Vec::new(), failed: Vec::new() };
     let one = names.len() == 1;
@@ -282,7 +296,7 @@ fn load(session: &Session, names: &[(String, String)], wants: Wants) -> Result<L
         match got {
             Ok(repo) => loaded.repos.push(repo),
             Err(e) if one => return Err(e),
-            Err(e) => loaded.failed.push((format!("{owner}/{name}"), format!("{e:#}"))),
+            Err(e) => loaded.failed.push((format!("{owner}/{name}"), why_not(&e))),
         }
     }
     Ok(loaded)
@@ -337,6 +351,37 @@ fn pull_target(dir: &Path, text: &str) -> Result<(String, String, u64)> {
         );
     }
     Ok((found.owner, found.repo, found.number))
+}
+
+/// The pull request `skim pr` is about, and what its `--diff` asks for.
+/// `--diff` written before the pull request takes it as its FILE, and
+/// without a pull request there is nothing to show, so `skim pr --diff 12`
+/// is read as the patches of 12.
+fn target_and_diff(args: &PrArgs) -> Result<(&str, Option<&str>)> {
+    match (args.target.as_deref(), args.diff.as_deref()) {
+        (Some(target), diff) => Ok((target, diff)),
+        (None, Some(taken)) if !taken.is_empty() => Ok((taken, Some(""))),
+        (None, _) => bail!("Say which pull request: its number, OWNER/NAME#NUMBER, or its URL"),
+    }
+}
+
+/// The repository `skim secure` is about, and the checks `--fix` names.
+/// `--fix` written before the repository takes it as an ID. No check has a
+/// slash in its name, so that value is the repository.
+fn scope_and_fixes(args: &SecureArgs) -> (Scope, Option<Vec<String>>) {
+    let slashed = |id: &String| id.contains('/');
+    match &args.fix {
+        Some(ids)
+            if args.scope.repo.is_none()
+                && args.scope.owner.is_none()
+                && ids.iter().filter(|id| slashed(id)).count() == 1 =>
+        {
+            let repo = ids.iter().find(|id| slashed(id)).cloned();
+            let rest = ids.iter().filter(|id| !slashed(id)).cloned().collect();
+            (Scope { repo, owner: None }, Some(rest))
+        }
+        fix => (args.scope.clone(), fix.clone()),
+    }
 }
 
 fn skim(command: &str) -> Vec<String> {
@@ -407,24 +452,45 @@ fn repos(session: &Session, dir: &Path, args: &ReposArgs, out: &mut impl Write) 
                 _ => named(dir, text),
             })
             .collect::<Result<Vec<_>>>()?;
-        let words = match names.as_slice() {
-            [(owner, repo)] => vec![format!("{owner}/{repo}")],
-            _ => vec!["REPO".to_owned()],
-        };
-        Chosen { names, words }
+        Chosen { names, words: Vec::new() }
     };
     let loaded = load(session, &chosen.names, Wants::ALL)?;
     loaded.print(out, args.json, show::repos)?;
-    let ready: usize = loaded.repos.iter().map(Repo::ready_updates).sum();
-    if ready > 0 && !args.json {
+    if args.json {
+        return Ok(());
+    }
+    // Where to go next: one plan for the owner, or one for each repository
+    // that was named and has something ready.
+    let plan_of = |scope: &[String]| {
         let mut words = skim("updates");
-        words.extend(chosen.words);
+        words.extend(scope.iter().cloned());
         words.push("--merge-ready".to_owned());
+        show::command_line(&words)
+    };
+    let waiting: Vec<(String, usize)> = loaded
+        .repos
+        .iter()
+        .map(|repo| (repo.slug(), repo.ready_updates()))
+        .filter(|(_, ready)| *ready > 0)
+        .collect();
+    let ready: usize = waiting.iter().map(|(_, ready)| ready).sum();
+    if ready > 0 {
+        writeln!(out)?;
+    }
+    if ready > 0 && !chosen.words.is_empty() {
         writeln!(
             out,
-            "\n{ready} update(s) can be merged now. See the plan: {}",
-            show::command_line(&words)
+            "{ready} update(s) can be merged now. See the plan: {}",
+            plan_of(&chosen.words)
         )?;
+    } else {
+        for (slug, ready) in waiting {
+            writeln!(
+                out,
+                "{ready} update(s) of {slug} can be merged now. See the plan: {}",
+                plan_of(std::slice::from_ref(&slug))
+            )?;
+        }
     }
     Ok(())
 }
@@ -460,7 +526,8 @@ fn updates(session: &Session, dir: &Path, args: &UpdatesArgs, out: &mut impl Wri
 }
 
 fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> Result<()> {
-    let (owner, repo, number) = pull_target(dir, &args.target)?;
+    let (target, diff) = target_and_diff(args)?;
+    let (owner, repo, number) = pull_target(dir, target)?;
     let detail = session.pull(&owner, &repo, number)?;
     let acts = Acts {
         approve: args.approve,
@@ -476,7 +543,7 @@ fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> R
         if args.json {
             show::json(out, &answer)?;
         } else {
-            show::pull(out, &detail, args.diff.as_deref())?;
+            show::pull(out, &detail, diff)?;
         }
         return Ok(());
     }
@@ -499,8 +566,9 @@ fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> R
 }
 
 fn secure(session: &Session, dir: &Path, args: &SecureArgs, out: &mut impl Write) -> Result<()> {
-    let chosen = scoped(session, dir, &args.scope)?;
-    let Some(ids) = &args.fix else {
+    let (scope, fix) = scope_and_fixes(args);
+    let chosen = scoped(session, dir, &scope)?;
+    let Some(ids) = &fix else {
         if args.change.apply {
             bail!("--apply needs --fix");
         }

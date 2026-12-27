@@ -415,7 +415,7 @@ fn a_repository_that_cannot_be_read_is_an_error_alone_and_a_line_among_others() 
     );
     let (done, text) = fake.skim(&["repos", "--repo", "o/r", "--repo", "o/nope"]);
     done.unwrap();
-    assert!(text.contains("o/nope: "), "{text}");
+    assert!(text.contains("  o/nope: could not be read (404: Not Found)\n"), "{text}");
     assert!(text.starts_with("o: 1 repository\n"), "{text}");
 }
 
@@ -1000,6 +1000,69 @@ fn a_fix_github_accepted_and_did_not_do_is_a_failure() {
     assert_eq!(fake.writes(), ["PATCH /repos/o/r"], "the second fix is not tried");
 }
 
+#[test]
+fn a_flag_written_first_does_not_take_the_target_for_its_value() {
+    // The screen's command page writes the flags before the words.
+    let mut world = lax();
+    world.pulls.insert(7, a_pull(7, "Tidy the readme", "dev", "tidy", '7'));
+    world.checks.insert(sha('7'), "success");
+    world.files.insert(
+        7,
+        json!([{"filename": "README.md", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b"}]),
+    );
+    let fake = Fake::start(world);
+    let (done, text) = fake.skim(&["pr", "--diff", "o/r#7"]);
+    assert!(done.is_ok(), "{text}");
+    assert!(text.starts_with("o/r#7  Tidy the readme\n"), "{text}");
+    assert!(text.contains("--- README.md"), "{text}");
+    let why = fake.skim(&["pr", "--diff"]).0.unwrap_err();
+    assert!(why.starts_with("Say which pull request"), "{why}");
+
+    let (done, all) = fake.skim(&["secure", "--fix", "o/r"]);
+    assert!(done.is_ok(), "{all}");
+    assert!(all.starts_with("Plan: fix the posture of o/r (4 steps"), "{all}");
+    let (done, two) = fake.skim(&["secure", "--fix", "--fix=secret-scanning,merge-methods", "o/r"]);
+    assert!(done.is_ok(), "{two}");
+    assert!(two.starts_with("Plan: fix the posture of o/r (2 steps"), "{two}");
+    let (_, same) = fake.skim(&["secure", "o/r", "--fix", "secret-scanning", "merge-methods"]);
+    assert_eq!(digest_in(&two), digest_in(&same));
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn one_refusal_on_many_repositories_is_said_once_with_their_names() {
+    let unread = |what: &str| skim::model::Unread {
+        what: what.to_owned(),
+        status: 403,
+        why: "token lacks access".to_owned(),
+    };
+    let repo = |name: &str, unread: Vec<skim::model::Unread>| skim::model::Repo {
+        owner: "o".to_owned(),
+        name: name.to_owned(),
+        unread,
+        ..skim::model::Repo::default()
+    };
+    let repos = [
+        repo("a", vec![unread("the code scanning alerts")]),
+        repo("b", vec![unread("the code scanning alerts"), unread("the rules of main")]),
+        repo("c", vec![]),
+    ];
+    let failed = [("o/gone".to_owned(), "could not be read (404: Not Found)".to_owned())];
+    let mut out = Vec::new();
+    skim::show::missing(&mut out, &repos, &failed).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "\nNot everything could be read. What is missing is not known to be fine:\n  \
+         o/gone: could not be read (404: Not Found)\n  \
+         could not read the code scanning alerts (403: token lacks access)\n    \
+         in 2 repositories: o/a, o/b\n  \
+         o/b: could not read the rules of main (403: token lacks access)\n"
+    );
+    let mut out = Vec::new();
+    skim::show::missing(&mut out, &repos[2..], &[]).unwrap();
+    assert!(out.is_empty(), "nothing is said when everything was read");
+}
+
 // ── Renovate, the owner's list, JSON ─────────────────────────────────────
 
 #[test]
@@ -1051,6 +1114,10 @@ fn with_no_owner_the_owner_of_the_checkout_is_listed_and_the_next_step_is_named(
     let v: Value = serde_json::from_str(&json).unwrap();
     assert_eq!((v["schema"].as_u64(), v["repos"][0]["name"].as_str()), (Some(1), Some("r")));
     assert_eq!(v["repos"][0]["updates"][3]["readiness"]["state"], "held");
+    // Named one by one, each repository with something ready gets its own plan.
+    let (_, named) = fake.skim(&["repos", "--repo", "o/r"]);
+    let hint = "3 update(s) of o/r can be merged now. See the plan: stockpot skim updates o/r --merge-ready\n";
+    assert!(named.ends_with(hint), "{named}");
     assert!(fake.writes().is_empty());
 }
 

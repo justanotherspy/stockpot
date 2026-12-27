@@ -140,9 +140,10 @@ fn updates_cell(repo: &Repo) -> String {
     }
 }
 
-/// What could not be read, a line each: repositories that did not answer
-/// at all, and the sources of the others that refused. Nothing is printed
-/// when everything was read.
+/// What could not be read: repositories that did not answer at all, and
+/// the sources of the others that refused. A refusal that hit several
+/// repositories is said once, with their names. Nothing is printed when
+/// everything was read.
 ///
 /// # Errors
 /// When `out` cannot be written.
@@ -151,19 +152,28 @@ pub fn missing(
     repos: &[Repo],
     failed: &[(String, String)],
 ) -> io::Result<()> {
-    let lines: Vec<String> = failed
-        .iter()
-        .map(|(slug, why)| format!("{}: {}", one_line(slug), one_line(why)))
-        .chain(repos.iter().flat_map(|r| {
-            r.unread
-                .iter()
-                .map(move |u| format!("{}: {}", one_line(&r.slug()), one_line(&u.line())))
-        }))
-        .collect();
-    if !lines.is_empty() {
+    let each = failed.iter().map(|(slug, why)| (one_line(slug), one_line(why))).chain(
+        repos
+            .iter()
+            .flat_map(|r| r.unread.iter().map(move |u| (one_line(&r.slug()), one_line(&u.line())))),
+    );
+    let mut reasons: Vec<(String, Vec<String>)> = Vec::new();
+    for (slug, why) in each {
+        match reasons.iter_mut().find(|(reason, _)| *reason == why) {
+            Some((_, slugs)) => slugs.push(slug),
+            None => reasons.push((why, vec![slug])),
+        }
+    }
+    if !reasons.is_empty() {
         writeln!(out, "\nNot everything could be read. What is missing is not known to be fine:")?;
-        for line in lines {
-            writeln!(out, "  {line}")?;
+    }
+    for (reason, slugs) in reasons {
+        match slugs.as_slice() {
+            [one] => writeln!(out, "  {one}: {reason}")?,
+            many => {
+                writeln!(out, "  {reason}")?;
+                writeln!(out, "    in {} repositories: {}", many.len(), many.join(", "))?;
+            }
         }
     }
     Ok(())
