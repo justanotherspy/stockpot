@@ -321,6 +321,22 @@ fn a_failed_lookup_costs_the_fix_and_not_the_finding() {
 }
 
 #[test]
+fn a_reference_that_names_no_repository_is_never_looked_up() {
+    // The owner and the action would be the path of the request for the tags.
+    let fake = Fake::default();
+    for uses in ["actions/..@v1", "actions/checkout?per_page=1@v4", "act ions/x@v1", "a/b#c@v1"] {
+        let f = judge(uses, Some(&fake));
+        assert_eq!(f.status, Status::Skipped, "{uses}");
+        assert!(
+            f.note.starts_with("cannot read the action reference: invalid action "),
+            "{uses}: {}",
+            f.note
+        );
+    }
+    assert!(fake.calls.borrow().is_empty(), "{:?}", fake.calls.borrow());
+}
+
+#[test]
 fn one_action_is_looked_up_once() {
     let fake = Fake::default();
     let yaml = "steps:\n  - uses: actions/checkout@v4\n  - uses: actions/checkout@v4\n";

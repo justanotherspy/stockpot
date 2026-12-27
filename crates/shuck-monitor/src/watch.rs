@@ -9,7 +9,7 @@ use std::{
 use color_eyre::{Result, eyre::bail};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use shuck_core::plain::one_line;
+use shuck_core::{names, plain::one_line};
 
 use crate::{
     git::{Trust, resolve_tree, work_tree_root_as},
@@ -288,10 +288,8 @@ fn split_hash_spec(s: &str) -> Option<(String, String, u64)> {
     let (slug, number) = s.split_once('#')?;
     let number = number.parse::<u64>().ok().filter(|n| *n > 0)?;
     let (owner, repo) = slug.split_once('/')?;
-    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
-        return None;
-    }
-    Some((owner.to_owned(), repo.to_owned(), number))
+    // Both go into the path of every poll: only what GitHub would name.
+    names::is_repo(owner, repo).then(|| (owner.to_owned(), repo.to_owned(), number))
 }
 
 /// The daemon's watches, persisted so a restart resumes following them.
@@ -429,6 +427,11 @@ mod tests {
         let w = parse_watch_spec(&args(&[dir.to_str().unwrap()]), here).unwrap();
         assert_eq!((w.kind, w.scopes.len()), (WatchKind::Tree, 2));
         assert!(parse_watch_spec(&args(&["o/r#0"]), here).is_err());
+        for bad in ["../..#1", "o/..#1", "o/r/x#1", "o/r?x#1", "o r/x#1", "../.. 1"] {
+            let words: Vec<&str> = bad.split(' ').collect();
+            let spec = parse_watch_spec(&args(&words), here);
+            assert!(spec.is_err(), "{bad:?} names no pull request: {spec:?}");
+        }
     }
 
     #[test]

@@ -145,6 +145,27 @@ fn checks_that_never_end_are_an_error_and_never_a_shorter_answer() {
 }
 
 #[test]
+fn a_path_that_walks_never_leaves_the_machine() {
+    // The parsers refuse such names; this holds for a caller with its own.
+    let m = serve(|_, _, _| json("[]"));
+    let c = Client::with_base("t", &m.base);
+    let e = c.list_action_tags("..", "..").unwrap_err();
+    assert!(format!("{e:#}").contains("/repos/../../tags"), "it says what was refused: {e:#}");
+    assert!(c.get_pr("o", "r/../../user", 1).is_err());
+    assert!(c.get_pr("o", "r?x=", 1).is_err());
+    assert!(c.get_pr("", "r", 1).is_err());
+    assert!(c.default_branch_sha("o", ".").is_err());
+    assert!(c.job_log("o/..", "r", 1).is_err());
+    assert!(c.list_action_tags("o", "%2e%2e").is_err());
+    assert!(c.file_content("o", "r", "src/../../../../user", "main").is_err());
+    assert!(c.file_content("o", "r#x", "src/a.rs", "").is_err());
+    assert_eq!(m.seen.lock().unwrap().len(), 0, "{:?}", m.seen.lock().unwrap());
+    // What GitHub names is asked for as before.
+    assert!(c.list_action_tags("my_org", "my.repo-1").unwrap().is_empty());
+    assert_eq!(m.seen.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn errors_keep_their_status_and_githubs_words() {
     let m = serve(|line, _, _| match line {
         l if l.contains("/pulls/1") => status(404, r#"{"message":"Not Found"}"#),

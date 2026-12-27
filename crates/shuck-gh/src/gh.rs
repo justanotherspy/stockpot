@@ -21,6 +21,7 @@ use ureq::{
 
 use crate::target;
 
+mod guard;
 mod paging;
 
 const API: &str = "https://api.github.com";
@@ -416,6 +417,7 @@ impl Client {
     }
 
     fn get(&self, url: &str) -> Result<Response<Body>> {
+        self.checked(url)?;
         let mut req = self
             .agent
             .get(url)
@@ -639,6 +641,7 @@ impl Client {
         let mut found = None;
         // A renamed repository answers 301 on the API host first.
         for _ in 0..5 {
+            self.checked(&url)?;
             let mut req = self
                 .agent
                 .get(&url)
@@ -901,6 +904,7 @@ impl Client {
             url.push_str(&format!("?ref={}", enc(git_ref, false)));
         }
         let what = || format!("get {path} from {owner}/{repo}");
+        self.checked(&url)?;
         // The raw media type spares a base64 decoder and has no 1 MB limit; a
         // directory still answers as a JSON array.
         let mut req = self.agent.get(&url).header("Accept", "application/vnd.github.raw+json");

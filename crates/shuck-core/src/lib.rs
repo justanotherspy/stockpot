@@ -14,6 +14,7 @@ pub mod golang;
 pub mod jsonout;
 pub mod logs;
 pub mod model;
+pub mod names;
 pub mod pins;
 pub mod plain;
 pub mod render;

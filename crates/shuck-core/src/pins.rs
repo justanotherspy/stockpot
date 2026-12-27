@@ -3,7 +3,9 @@
 //!
 //! [`scan`] is pure text work over the YAML events; [`audit`] classifies the
 //! references with a [`Resolver`] the caller supplies. A file whose YAML does
-//! not parse is one skipped finding, so it cannot hide the rest.
+//! not parse is one skipped finding, so it cannot hide the rest. A reference
+//! whose owner or action is not a name GitHub gives is skipped with a note and
+//! never handed to the resolver: a workflow file does not choose what is asked.
 
 use std::{
     cmp::Ordering,
