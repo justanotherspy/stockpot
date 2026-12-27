@@ -113,6 +113,36 @@ fn groups() -> Vec<String> {
     freezer::group_names()
 }
 
+/// What every look into the pantry takes.
+const PANTRY_LOOK: &[Field] = &[
+    field(
+        "scope",
+        Kind::Choice("--scope", &["all", "managed", "user", "project", "local", "plugin"]),
+        "only what one scope holds",
+    ),
+    PANTRY_DIR,
+    field("under", Kind::Text("--under"), "every repository below this folder as well"),
+    JSON,
+];
+const PANTRY_DIR: Field =
+    field("dir", Kind::Text("--dir"), "the repository; empty for the one you are in");
+/// A change to the pantry is spelled with `--apply`, so that a yes to its
+/// question does it. This turns it back into a look at the plan.
+const PANTRY_PLAN: Field =
+    field("plan", Kind::Switch("--plan"), "only show the plan, and change nothing");
+const PANTRY_IN: Field = field(
+    "scope",
+    Kind::Choice("--scope", &["user", "project", "local"]),
+    "the settings it is said in",
+);
+const PANTRY_WHICH: Field = field(
+    "scope",
+    Kind::Choice("--scope", &["wherever it is", "user", "project", "local"]),
+    "say which, if there are several",
+);
+const PANTRY_PLUGIN: Field = needed("plugin", Kind::Words, "its name, as name@marketplace");
+const PANTRY_SERVER: Field = needed("server", Kind::Words, "its name, as MCP servers shows it");
+
 pub const ENTRIES: &[Entry] = &[
     asking(
         show(
@@ -584,7 +614,238 @@ pub const ENTRIES: &[Entry] = &[
         "What is set up",
         &["pantry", "list"],
         "Everything Claude Code is set up with, scope by scope.",
-        &[JSON],
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "Plugins",
+        &["pantry", "plugins"],
+        "Plugins and marketplaces, and what each brings.",
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "Skills and agents",
+        &["pantry", "skills"],
+        "Skills, commands and agents, and where each comes from.",
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "Hooks",
+        &["pantry", "hooks"],
+        "Hooks by event, and what each one runs.",
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "MCP servers",
+        &["pantry", "mcp"],
+        "MCP servers by scope, secrets masked.",
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "Settings files",
+        &["pantry", "settings"],
+        "Settings files, the status line and memory files.",
+        PANTRY_LOOK,
+    ),
+    show(
+        CLAUDE,
+        "Check the setup",
+        &["pantry", "doctor"],
+        "Only what is wrong, and how to mend it.",
+        PANTRY_LOOK,
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Turn a plugin on",
+            &["pantry", "enable", "--apply"],
+            "Switch a plugin on in one settings file.",
+            &[PANTRY_PLUGIN, PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Turn this plugin on? What it brings runs from the next session.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Turn a plugin off",
+            &["pantry", "disable", "--apply"],
+            "Switch a plugin off in one settings file.",
+            &[PANTRY_PLUGIN, PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Turn this plugin off?",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Install a plugin",
+            &["pantry", "install", "--apply"],
+            "Install a plugin from a known marketplace.",
+            &[PANTRY_PLUGIN, PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Install this plugin? Its code runs from the next session.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Update a plugin",
+            &["pantry", "update", "--apply"],
+            "Bring a plugin up to what its marketplace has now.",
+            &[PANTRY_PLUGIN, PANTRY_WHICH, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Update this plugin? The version it replaces is not kept.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Uninstall a plugin",
+            &["pantry", "uninstall", "--apply"],
+            "Take a plugin's files off this machine.",
+            &[
+                PANTRY_PLUGIN,
+                PANTRY_WHICH,
+                field("keep data", Kind::Switch("--keep-data"), "leave its data folder"),
+                PANTRY_PLAN,
+                PANTRY_DIR,
+            ],
+        ),
+        "Uninstall this plugin? Its data folder goes for good, unless keep data is on.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Add a marketplace",
+            &["pantry", "marketplace", "add", "--apply"],
+            "Tell Claude Code about a marketplace.",
+            &[
+                needed("source", Kind::Message, "a GitHub owner/repo, a git URL or a folder"),
+                PANTRY_IN,
+                PANTRY_PLAN,
+                PANTRY_DIR,
+            ],
+        ),
+        "Add this marketplace? Claude Code fetches it now.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Remove a marketplace",
+            &["pantry", "marketplace", "remove", "--apply"],
+            "Forget a marketplace and its plugins.",
+            &[
+                needed("name", Kind::Words, "its name, as Plugins shows it"),
+                PANTRY_PLAN,
+                PANTRY_DIR,
+            ],
+        ),
+        "Remove this marketplace? Its plugins are uninstalled with it.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Turn an MCP server on",
+            &["pantry", "mcp", "enable", "--apply"],
+            "Let an MCP server start here again.",
+            &[PANTRY_SERVER, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Turn this MCP server on? It starts with the next session here.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Turn an MCP server off",
+            &["pantry", "mcp", "disable", "--apply"],
+            "Keep an MCP server from starting here.",
+            &[PANTRY_SERVER, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Turn this MCP server off here?",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Remove an MCP server",
+            &["pantry", "mcp", "remove", "--apply"],
+            "Take an MCP server's definition out.",
+            &[PANTRY_SERVER, PANTRY_WHICH, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Remove this MCP server? One defined outside .mcp.json is gone for good.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "All hooks off",
+            &["pantry", "hooks", "off", "--apply"],
+            "Switch every hook off in one settings file.",
+            &[PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Switch all hooks off there?",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "All hooks on",
+            &["pantry", "hooks", "on", "--apply"],
+            "Take that switch out again, so that hooks run.",
+            &[PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Let hooks run again? They run commands on their own.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Remove a hook",
+            &["pantry", "hook", "remove", "--apply"],
+            "Take one hook out of its settings file.",
+            &[
+                needed("hook", Kind::Words, "its name, the first column of Hooks"),
+                PANTRY_PLAN,
+                PANTRY_DIR,
+            ],
+        ),
+        "Take this hook out of its file?",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Set the status line",
+            &["pantry", "statusline", "set", "--apply"],
+            "Give Claude Code a command to draw it.",
+            &[
+                needed("command", Kind::Message, "what Claude Code runs to draw the line"),
+                PANTRY_IN,
+                PANTRY_PLAN,
+                PANTRY_DIR,
+            ],
+        ),
+        "Set the status line? Claude Code runs this command again and again.",
+        &["--plan"],
+    ),
+    asking(
+        show(
+            CLAUDE,
+            "Clear the status line",
+            &["pantry", "statusline", "clear", "--apply"],
+            "Take it out of one settings file.",
+            &[PANTRY_IN, PANTRY_PLAN, PANTRY_DIR],
+        ),
+        "Take the status line out of that file?",
+        &["--plan"],
     ),
     show(CLAUDE, "Your sous", &["sous", "show"], "Meet the companion this machine got.", &[JSON]),
     show(
