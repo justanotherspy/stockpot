@@ -1,20 +1,30 @@
 # stockpot
 
-garlic, garnish, shuck, restock and dead-drop as one Rust binary.
+Your tools, your laptop, your repositories and your Claude Code setup on one
+screen, from one Rust binary. garlic, garnish, shuck, restock and dead-drop live
+in it, with a few new ones.
+
+**Everything shows its plan first.** A command that would change something prints
+what it would do and changes nothing. Add `--apply` to do it. In the screen, a yes
+to a question that lists the steps does the same.
 
 ```
-stockpot                # every tool on one screen, a tab for each
-stockpot status         # everything at a glance: time, CI, pins, toolchain, mail, drops
-stockpot shuck logs     # the failing step's log for this branch's pull request
-stockpot garlic status  # today in Claude Code
-stockpot garnish setup  # the status line's own screen
-stockpot restock --plan # what a toolchain update would do (Pop!_OS only)
-stockpot restock --clean # see what takes up space, choose what to remove
-stockpot freeze         # an encrypted, checked backup of what you choose
-stockpot thaw           # restore it, all or a part
-stockpot stove          # firmware updates, with a backup check before any goes in
-stockpot serve          # dead-drop's ingest and garlic's shared state, one server
-stockpot drop "hello"   # send a dead drop
+stockpot                 # the screen: nine tabs, all of it
+stockpot status          # everything at a glance: time, CI, pins, toolchain, mail, drops
+stockpot setup           # what Claude Code still needs, and the plan for it
+stockpot shuck logs      # the failing step's log for this branch's pull request
+stockpot skim            # your repositories: CI, updates, pull requests, security
+stockpot pantry          # what Claude Code is set up with, scope by scope
+stockpot sous            # your companion, one of a kind on each machine
+stockpot garlic status   # today in Claude Code
+stockpot garnish setup   # the status line's own screen
+stockpot restock         # what a toolchain update would do (Pop!_OS only)
+stockpot restock --clean # what takes up space and could go
+stockpot freeze          # the plan for an encrypted, checked backup
+stockpot thaw            # the plan for restoring it, all or a part
+stockpot stove           # which firmware updates are waiting
+stockpot serve           # dead-drop's ingest and garlic's shared state, one server
+stockpot drop "hello"    # send a dead drop
 ```
 
 The first word picks the tool, and each tool keeps its own `--help`. Run through
@@ -28,24 +38,24 @@ to that name.
 
 ## The screen
 
-`stockpot` in a terminal opens a screen with a tab for each tool. The first visit
-starts with a short welcome that says what each one is for; `w` shows it again.
+`stockpot` in a terminal opens one screen with nine tabs. A number opens a tab,
+`←` and `→` go through its sections, `:` finds any command, `?` lists the keys.
 
-- **Home** lists what needs you, most pressing first. Enter does it.
-- **Laptop, GitHub, Time, Status line and Drops** each say what the tool does,
-  where to start, and how things stand. Beside that are all its commands, with
-  their options to fill in and the command line they make.
-- **Setup** shows what is connected to Claude Code and your shell, and does what
-  is missing.
+- **Home** lists what needs you, most pressing first. Enter goes there.
+- **Software** plans updates and frees disk space.
+- **Hardware** has the firmware updates and the facts of the laptop.
+- **Backups** says where you stand, makes the next backup and restores one.
+- **Station** checks the whole machine and links the short names.
+- **Claude** manages plugins, skills, hooks, MCP servers and the status line, for
+  you, a project or every repository under a folder.
+- **Repos** shows the health of your repositories, merges the updates that are
+  ready, reviews pull requests and checks security settings.
+- **Time** is garlic: today, the past weeks, the settings.
+- **Drops** is the queue of dead drops, and sends one.
 
-Every command is one `/` away. A command that needs a password or draws a screen
-of its own gets the whole terminal and brings you back after. Anything that
-changes or removes something asks first.
-
-`t` goes through eight themes and `a` turns the animations off; both are
-remembered. It draws up to sixty frames a second, fewer when you have not
-touched it for a while, and stands still when another window has the keyboard.
-`stockpot ui github` opens at a tab, and `?` lists the keys.
+The last section of a tab lists its commands, with their options to fill in and the
+command line they make. Commands run in a terminal inside the screen. What cannot
+be undone asks for a typed word.
 
 In a pipe or a script, `stockpot` alone is `stockpot status`.
 
@@ -61,14 +71,45 @@ The point of one binary is what the tools can do together:
 - **`stockpot mcp`** gives Claude read-only tools over all of it: status, today's
   time, failing CI logs, action pins, one action's pin, the toolchain plan.
 - **`stockpot status --json`** is the same snapshot the board draws, for scripts.
-- **`plugins/stockpot`** is the Claude Code plugin: hooks, the CI monitor, the MCP
-  server and a skill.
+- **`plugins/stockpot`** is the Claude Code plugin: a panel, status views, the sous
+  beside the prompt, the CI monitor, the MCP server and a skill. The marketplace in
+  `justanotherspy/claude-plugins` points at it.
+
+## Claude Code
+
+```sh
+stockpot setup           # a checklist, and the plan for what is missing
+stockpot setup --apply   # do it
+```
+
+The plugin is the first choice, and classic hooks in `settings.json` (`--hooks`) are
+the fallback. It is never both, because both would count every minute twice. Restart
+Claude Code afterwards. `stockpot setup --remove` plans the way back.
+
+If Claude Code's own buddy covers the end of the status line, run
+`stockpot garnish reserve buddy`. With the plugin, garnish is told how wide
+the footer really is and fits itself.
+
+**The sous** is a small companion. Its kind and its character come from this machine
+and stay the same. Its name, hat and manner are yours to choose (`stockpot sous wear`).
+Nothing about it leaves the machine.
+
+## Repositories
+
+`stockpot skim` reads. `skim updates --merge-ready` plans to merge every Renovate
+update that is ready, and leaves major ones out unless you say `--include-major`.
+`skim pr N --diff` reads a pull request in the terminal, and `--approve`, `--merge` and
+`--comment TEXT` plan what to do with it. `skim secure` checks up to 25 settings, and
+`--fix` plans the ones a single request can put right. A plan ends with the exact
+command that runs it, with a digest, so that what runs is what was shown. What could
+not be read is said, and is never counted as fine.
 
 ## Backup and firmware
 
 ```sh
-stockpot freeze          # choose what goes in, with sizes, then encrypt and check it
-stockpot thaw            # restore into a new folder
+stockpot freeze          # what would go in, with sizes (changes nothing)
+stockpot freeze --apply  # encrypt it, then read it back and check it
+stockpot thaw --apply    # restore into a new folder
 stockpot stove           # which firmware updates are waiting (changes nothing)
 stockpot stove --apply   # install them, after the checks and your yes
 ```
@@ -82,25 +123,26 @@ against the sha256 GitHub publishes, and `restock` keeps it current.
   PATH` adds anything else in the home directory.
 - Repos go in whole, with uncommitted and unpushed work. Build output, caches and
   downloaded toolchains stay out, and it lists what it skipped and which folders no
-  group covers. `freeze --plan` shows all that and changes nothing.
+  group covers. `freeze` alone shows all that and changes nothing.
 - File names and contents are encrypted before anything reaches the folder.
   Afterwards the whole folder is read back and checked. A second run adds only what
   changed. Old backups in the folder are never removed.
 - **The passphrase is the only way in. Lose it and the backup is lost.** stockpot
-  does not store it. Keep it somewhere other than the laptop.
+  does not store it unless you ask: `--keep-passphrase` puts it in the system keyring,
+  and a backup is then one step. Keep it somewhere other than the laptop too.
 - The backup is a local folder. Copy the whole folder off the laptop, for example to
   a private Google Drive folder, and again after each run: stockpot uploads nothing.
 
 Without questions, for a script:
 
 ```sh
-my-password-manager get backup | stockpot freeze --yes --passphrase-stdin \
+my-password-manager get backup | stockpot freeze --apply --passphrase-stdin \
     --groups documents,keys,repos --to ~/backup
 ```
 
 **`thaw`** takes groups or paths (`stockpot thaw keys .config/nvim --to ~/restored`),
 or restores everything. `--list` shows what there is. Files that are already there
-are kept unless you say otherwise.
+are kept unless you add `--overwrite`, and the plan lists which it would replace.
 
 **A fresh machine without stockpot** needs the folder, the passphrase and restic 0.17
 or newer. `HOW-TO-RESTORE.txt` in the folder says the same:
@@ -112,10 +154,10 @@ restic -r BACKUP_FOLDER/repo restore latest --target restored
 **`stove`** asks fwupd what is waiting and shows versions, urgency, and what needs a
 restart or the charger. `--apply` stops when the battery is low or a needed charger is
 out, looks for a checked backup from the last week and offers to make one, warns about
-the disk's passphrase when the disk is encrypted, and then asks. fwupd does the
+the disk's passphrase when the disk is encrypted, and then asks for the word `flash`. fwupd does the
 installing, and you do the restart.
 
-**With `restock`**: a full run, or `restock --plan`, ends with how many firmware updates
+**With `restock`**: a plan or a run of everything ends with how many firmware updates
 are waiting and how old the last backup is. It never installs firmware or starts a
 backup itself. `stockpot status`, `board` and `doctor` show the same.
 
@@ -130,9 +172,9 @@ nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpo
 builds the same thing. Then:
 
 ```sh
-stockpot link      # garlic, garnish, shuck, restock and devup become links to it
-stockpot setup     # wire the status line and hooks into Claude Code (--dry-run to look first)
-stockpot doctor    # what is wired, what is missing, what to do about it
+stockpot link --apply    # garlic, garnish, shuck, restock and devup become links to it
+stockpot setup --apply   # connect Claude Code (without --apply, both only show the plan)
+stockpot doctor          # what is wired, what is missing, what to do about it
 ```
 
 `link` never overwrites an installed original: it says what is in the way, and
@@ -146,8 +188,8 @@ If garlic, garnish or shuck came from the same tap, uninstall those casks before
 otherwise trip over the replaced links at their next upgrade.
 
 `brew upgrade --cask stockpot` upgrades every tool at once, and the links and
-settings follow. Before `brew uninstall`, run `stockpot setup --remove` and
-`stockpot link --remove`.
+settings follow. Before `brew uninstall`, run `stockpot setup --remove --apply` and
+`stockpot link --remove --apply`.
 
 garlic, garnish and restock keep their state where they keep it today, so nothing
 has to be migrated and going back is a matter of removing the links. The shuck
@@ -166,6 +208,9 @@ run beside it.
 | `crates/devup` | [devup](https://github.com/justanotherspy/devup) `4c710f7ac18b` (bash) | the engine, plus a plan; the module manifest and scripts began as the originals and are kept here now, built in |
 | `crates/serve` | [dead-drop](https://github.com/justanotherspy/dead-drop) `ccd2f012f602` (TypeScript, Cloudflare Workers) and garlic's `backend/` (axum and Redis) | one server, with a queue and state on disk in place of Cloudflare Queues, KV and Redis |
 | `crates/freezer` | new | `freeze`, `thaw` and `stove`, on top of restic and fwupd |
+| `crates/pantry` | new | what Claude Code is set up with: plugins, skills, hooks, MCP servers, by scope |
+| `crates/skim` | new | repository health, Renovate updates, pull request review, security settings |
+| `crates/sous` | new | the companion |
 | `crates/stockpot` | new | the binary: dispatch, the screen, status, board, line, hook, mcp, link, setup, doctor |
 
 What the ports do differently, on purpose:
@@ -194,8 +239,8 @@ Left out on purpose:
 
 - **hey-cli** is Basecamp's program, not one of these. `stockpot status` calls the
   installed `hey` for one number, the unseen count.
-- **The mods in claude-plugins** (garlic's panel among them) have to be TypeScript,
-  because Claude Code loads them. They keep working through the links.
+- **garlic's and shuck's own plugins** stay in their repositories and keep working
+  through the links. Switch them off when the stockpot plugin is on.
 - `shuck upgrade` and `shuck setup`: Homebrew does the first and `stockpot setup`
   the second.
 - `devup --doctor` checks the one laptop devup was written for, so it stays with
@@ -206,6 +251,7 @@ Left out on purpose:
 
 There is no CI. `just check`, run locally before every push, is the gate: format, clippy (panic paths denied in every crate but
 garlic, which keeps its own lints), tests, doctests. The backup tests run a real
-restic, which `just tools` puts in `target/tools`. `cargo build --release` makes the one binary.
+restic, which `just tools` puts in `target/tools`. `just plugin-check` checks the plugin and
+needs Claude Code, shellcheck and jq. `cargo build --release` makes the one binary.
 
 A release is a signed tag: [docs/releasing.md](docs/releasing.md).
