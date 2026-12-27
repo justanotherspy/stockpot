@@ -256,6 +256,78 @@ impl Queue {
         let (queued, dead) = self.ids();
         (queued.len(), dead.len())
     }
+
+    /// Everything that waits and everything given up on, for a person to
+    /// read. Unlike [`Queue::waiting`] this only reads: a file that is not an
+    /// entry stays where it is and is counted, and nothing is created, moved
+    /// or locked.
+    #[must_use]
+    pub fn look(&self) -> Listing {
+        let mut unreadable = 0_usize;
+        let mut read = |dir: &Path| {
+            let mut entries: Vec<Entry> = names(dir)
+                .into_iter()
+                .filter_map(|id| match read_entry(dir, &id) {
+                    Found::Entry(entry) => Some(*entry),
+                    Found::Gone => None,
+                    Found::Other => {
+                        unreadable = unreadable.saturating_add(1);
+                        None
+                    }
+                })
+                .collect();
+            entries.sort_by(|a, b| {
+                (&a.payload.ts, &a.payload.id).cmp(&(&b.payload.ts, &b.payload.id))
+            });
+            entries
+        };
+        let waiting = read(&self.queue);
+        let dead = read(&self.dead);
+        Listing { waiting, dead, unreadable }
+    }
+}
+
+/// What [`Queue::look`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// The entries that wait, oldest first.
+    pub waiting: Vec<Entry>,
+    /// The entries that were given up on, oldest first.
+    pub dead: Vec<Entry>,
+    /// Files in either place that are not an entry.
+    pub unreadable: usize,
+}
+
+/// The largest file [`Queue::look`] reads: far past any entry the server
+/// writes (a request body is capped at 16 KiB).
+const MAX_ENTRY_BYTES: u64 = 256 * 1024;
+
+/// What is in the place of one entry.
+enum Found {
+    /// The entry.
+    Entry(Box<Entry>),
+    /// Nothing any more: posted or moved since the listing.
+    Gone,
+    /// Something that is not that entry.
+    Other,
+}
+
+/// Reads the entry `id` in `dir`, changing nothing.
+fn read_entry(dir: &Path, id: &str) -> Found {
+    let path = file(dir, id);
+    match fs::metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Found::Gone,
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_ENTRY_BYTES => {}
+        _ => return Found::Other,
+    }
+    match fs::read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Found::Gone,
+        Err(_) => Found::Other,
+        Ok(bytes) => serde_json::from_slice::<Entry>(&bytes)
+            .ok()
+            .filter(|entry| entry.payload.id == id)
+            .map_or(Found::Other, |entry| Found::Entry(Box::new(entry))),
+    }
 }
 
 fn file(dir: &Path, id: &str) -> PathBuf {
@@ -354,6 +426,44 @@ mod tests {
         assert_eq!(queue.waiting(), [entry("a")]);
         assert_eq!(queue.counts(), (2, 0));
         assert!(queue.unreadable.lock().unwrap().contains("x"));
+    }
+
+    #[test]
+    fn a_look_reads_everything_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let none = Queue::at(&dir.path().join("never"));
+        assert_eq!(none.look(), Listing::default());
+        assert!(!dir.path().join("never").exists(), "a look makes no directory");
+
+        let queue = Queue::open(dir.path()).unwrap();
+        let later = Entry {
+            payload: Payload { ts: "2026-05-26T08:00:00.000Z".to_owned(), ..entry("a").payload },
+            attempts: 2,
+            not_before: 77,
+        };
+        queue.put(&later).unwrap();
+        queue.put(&entry("b")).unwrap();
+        let tried = Entry { attempts: 6, ..entry("c") };
+        queue.put(&tried).unwrap();
+        queue.bury(&tried).unwrap();
+        // Not entries: half a file, a directory, an entry under another name.
+        fs::write(dir.path().join("queue/x.json"), "{half").unwrap();
+        fs::create_dir(dir.path().join("dead/y.json")).unwrap();
+        fs::write(dir.path().join("dead/z.json"), serde_json::to_vec(&entry("q")).unwrap())
+            .unwrap();
+        fs::write(dir.path().join("queue/.t.json.1.tmp"), "{half").unwrap();
+        fs::remove_file(dir.path().join("queue.lock")).unwrap();
+        let before = queue.ids();
+
+        let listing = queue.look();
+        // Oldest first, with what the server knows of each.
+        assert_eq!(listing.waiting, [entry("b"), later]);
+        assert_eq!(listing.dead, [tried]);
+        assert_eq!(listing.unreadable, 3);
+        // Unlike `waiting`, nothing moved, and no lock was taken.
+        assert_eq!(queue.ids(), before);
+        assert!(dir.path().join("queue/x.json").is_file());
+        assert!(!dir.path().join("queue.lock").exists());
     }
 
     #[test]
