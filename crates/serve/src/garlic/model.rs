@@ -77,6 +77,11 @@ pub struct State {
     /// In-flight cursors, one per session with an interval still open.
     #[serde(default)]
     pub open: Vec<OpenCursor>,
+    /// When this day began, Unix seconds: the start of the day of the first
+    /// machine to reach it. The server's own note, which garlic does not
+    /// read; absent in state written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day_began: Option<f64>,
 }
 
 fn default_max_prompt_gap() -> f64 {

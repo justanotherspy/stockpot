@@ -280,8 +280,32 @@ fn today(reset_hour: u32, clock: &dyn Clock) -> Date {
 
 /// When the current tracking day began, in Unix seconds.
 fn day_start(reset_hour: u32, clock: &dyn Clock) -> f64 {
-    let midnight = today(reset_hour, clock).to_datetime(Time::midnight());
+    start_of(today(reset_hour, clock), reset_hour, clock)
+}
+
+/// When the tracking day `day` begins on this clock, in Unix seconds.
+fn start_of(day: Date, reset_hour: u32, clock: &dyn Clock) -> f64 {
+    let midnight = day.to_datetime(Time::midnight());
     clock.unix_at(midnight.saturating_add(i64::from(reset_hour.min(24)).hours()))
+}
+
+/// The earliest instant that counts toward the stored day, for this sender.
+///
+/// The stored day began when the first machine to reach it started it. A
+/// sender still in its own yesterday (a later `reset_hour`, a clock further
+/// west) has a day start a day too early, and what it sends from before the
+/// stored day began was yesterday's. A sender whose own start of that date is
+/// the earlier one said nothing in between, or it would have started the day,
+/// so its work since then is in no other day and counts.
+///
+/// Where the state does not say when its day began, it is the sender's own
+/// start of the stored date.
+fn floor_of_the_day(state: &State, config: &TimeConfig, clock: &dyn Clock) -> f64 {
+    let own = state.date.parse::<Date>().map_or_else(
+        |_| day_start(config.reset_hour, clock),
+        |day| start_of(day, config.reset_hour, clock),
+    );
+    state.day_began.filter(|began| began.is_finite()).map_or(own, |began| began.min(own))
 }
 
 /// Whether `cursor` is still inside the limit for its kind at `now`. Past it,
@@ -340,7 +364,13 @@ pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock)
         let excess = history.len().saturating_sub(HISTORY_MAX);
         history.drain(..excess);
     }
-    *state = State { date: today.to_string(), history, open, ..State::default() };
+    *state = State {
+        date: today.to_string(),
+        history,
+        open,
+        day_began: Some(start),
+        ..State::default()
+    };
     true
 }
 
@@ -452,8 +482,9 @@ pub fn set_ignored(state: &mut State, value: Option<bool>) -> bool {
 /// replaced; intervals from other sessions (i.e. other machines) are kept. The
 /// daily total is then recomputed as the union across everything stored.
 ///
-/// A client in another time zone can still be in yesterday. What it sends from
-/// before this server's day began is left out: it is not today's.
+/// A client can still be in yesterday: another time zone, or a later
+/// `reset_hour`. What it sends from before the stored day began is left out
+/// (see [`floor_of_the_day`]): it is not today's.
 ///
 /// When `check_nudges` is set (a prompt event in synchronous mode) the highest
 /// newly-crossed threshold and the bedtime window are evaluated against the
@@ -469,7 +500,7 @@ pub fn merge_intervals(
         let sessions: HashSet<&str> = incoming.iter().map(|i| i.session_id.as_str()).collect();
         let had_some = !state.intervals.is_empty();
         state.intervals.retain(|i| !sessions.contains(i.session_id.as_str()));
-        let start = day_start(config.reset_hour, clock);
+        let start = floor_of_the_day(state, config, clock);
         for iv in incoming {
             push_interval(&mut state.intervals, Interval { start: iv.start.max(start), ..iv });
         }
@@ -877,6 +908,100 @@ mod tests {
         assert_eq!(merge(vec![yesterday(), interval("a", start - 600.0, now)]), 20.0);
         // Nothing of the session is left, so neither is its time.
         assert_eq!(merge(vec![yesterday()]), 0.0);
+    }
+
+    /// Move `clock` to `hour:minute` on 2026-03-16 and say what Unix time
+    /// that is.
+    fn on_the_16th(clock: &FixedClock, hour: i8, minute: i8) -> f64 {
+        let reset = 1_710_567_900.0 - 1200.0;
+        let unix = reset + f64::from(i32::from(hour - 2) * 3600 + i32::from(minute) * 60);
+        clock.set_unix(unix);
+        clock.set_local(jiff::civil::date(2026, 3, 16).at(hour, minute, 0, 0));
+        unix
+    }
+
+    /// Two machines share a token. One resets at two, the other at four.
+    #[test]
+    fn a_later_reset_hour_does_not_book_yesterday_into_today() {
+        let clock = FixedClock::new(0.0);
+        let (two, four) = (config(), TimeConfig { reset_hour: 4, ..config() });
+        let hour = 3600.0;
+
+        // Ten past two: the first machine starts the 16th.
+        let now = on_the_16th(&clock, 2, 10);
+        let reset = now - 600.0;
+        let mut state = State {
+            date: "2026-03-15".to_string(),
+            intervals: vec![interval("a", reset - 6.0 * hour, reset - 4.5 * hour)],
+            accumulated_minutes: 90.0,
+            ..State::default()
+        };
+        assert!(apply_rollover(&mut state, &two, &clock));
+        assert_eq!(state.day_began, Some(reset));
+
+        // Three o'clock: the second is still in its 15th, and sends that day.
+        on_the_16th(&clock, 3, 0);
+        let yesterday = || interval("b", reset - 6.0 * hour, reset - 5.0 * hour);
+        assert!(!apply_rollover(&mut state, &four, &clock));
+        let (crossed, _) = merge_intervals(&mut state, &four, vec![yesterday()], true, &clock);
+        assert_eq!((state.accumulated_minutes, crossed), (0.0, None));
+        assert!(state.intervals.is_empty() && state.nudges_given.is_empty());
+
+        // What it did after the 16th began is the 16th's, whatever its own
+        // reset hour says: the 15th is closed.
+        let across = interval("c", reset - 1200.0, reset + 1800.0);
+        merge_intervals(&mut state, &four, vec![yesterday(), across], false, &clock);
+        assert_eq!(state.accumulated_minutes, 30.0);
+
+        // Noon, and ten more minutes of work on its own 16th.
+        let now = on_the_16th(&clock, 12, 0);
+        assert!(!apply_rollover(&mut state, &four, &clock));
+        merge_intervals(&mut state, &four, vec![interval("d", now - 600.0, now)], false, &clock);
+        assert_eq!(state.accumulated_minutes, 40.0);
+        assert_eq!(state.date, "2026-03-16");
+        assert_eq!(state.history, vec![HistoryEntry { date: "2026-03-15".into(), minutes: 90.0 }]);
+    }
+
+    /// The machine with the later hour can be the one that starts the day.
+    #[test]
+    fn a_day_started_late_still_counts_the_morning_of_an_earlier_riser() {
+        let clock = FixedClock::new(0.0);
+        let (two, four) = (config(), TimeConfig { reset_hour: 4, ..config() });
+        let now = on_the_16th(&clock, 4, 10);
+        let two_o_clock = now - 2.0 * 3600.0 - 600.0;
+        let mut state = State { date: "2026-03-15".to_string(), ..State::default() };
+        assert!(apply_rollover(&mut state, &four, &clock));
+        assert_eq!(state.day_began, Some(two_o_clock + 7200.0));
+
+        // The other machine said nothing since two. Its 16th began then.
+        let now = on_the_16th(&clock, 4, 30);
+        assert!(!apply_rollover(&mut state, &two, &clock));
+        let sent = vec![
+            interval("a", two_o_clock - 3600.0, two_o_clock - 1800.0),
+            interval("b", two_o_clock + 900.0, now),
+        ];
+        merge_intervals(&mut state, &two, sent, false, &clock);
+        assert_eq!(state.accumulated_minutes, 135.0);
+    }
+
+    #[test]
+    fn state_that_does_not_say_when_its_day_began_goes_by_the_senders_start_of_it() {
+        let clock = FixedClock::new(0.0);
+        let now = on_the_16th(&clock, 3, 0);
+        let sent = || vec![interval("a", now - 7.0 * 3600.0, now - 1800.0)];
+        for (reset_hour, minutes) in [(2, 30.0), (4, 0.0)] {
+            let config = TimeConfig { reset_hour, ..config() };
+            for day_began in [None, Some(f64::NAN), Some(f64::INFINITY)] {
+                let mut state =
+                    State { date: "2026-03-16".to_string(), day_began, ..State::default() };
+                merge_intervals(&mut state, &config, sent(), false, &clock);
+                assert_eq!(state.accumulated_minutes, minutes, "{reset_hour} {day_began:?}");
+            }
+        }
+        // A date that is no date: the sender's own day.
+        let mut state = State { date: "soon".to_string(), ..State::default() };
+        merge_intervals(&mut state, &config(), sent(), false, &clock);
+        assert_eq!(state.accumulated_minutes, 30.0);
     }
 
     #[test]

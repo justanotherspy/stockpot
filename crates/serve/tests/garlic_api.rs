@@ -428,6 +428,42 @@ async fn daily_rollover_archives_previous_day() {
 }
 
 #[tokio::test]
+async fn a_machine_with_a_later_reset_hour_does_not_bring_yesterday_into_today() {
+    // Two machines on one token and in one zone: one resets at two, the other
+    // at four.
+    let h = server_on_utc(local_at(2026, 3, 15, 22, 0), false);
+    let evening = h.clock.now_unix();
+    let work = |session: &str, start: f64, end: f64| json!({ "session_id": session, "kind": "agent", "start": start, "end": end });
+    let push = |reset_hour: u32, intervals: Vec<Value>| json!({ "reset_hour": reset_hour, "check_nudges": true, "intervals": intervals });
+    let early = work("early", evening - 5400.0, evening);
+    let (_, body) = post(&h.app, "/v1/intervals", push(2, vec![early])).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 90.0);
+
+    // Ten past two: the first machine starts the 16th.
+    h.set_utc(local_at(2026, 3, 16, 2, 10));
+    let (_, body) = post(&h.app, "/v1/intervals", push(2, vec![])).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["accumulated_minutes"], 0.0);
+
+    // Three: the second is still in its 15th and sends that whole day.
+    h.set_utc(local_at(2026, 3, 16, 3, 0));
+    let late = || work("late", evening - 3600.0, evening);
+    let (_, body) = post(&h.app, "/v1/intervals", push(4, vec![late()])).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["accumulated_minutes"], 0.0);
+    assert!(body["crossed_threshold"].is_null(), "{body}");
+    assert_eq!(body["state"]["nudges_given"], json!([]));
+
+    // Noon, ten minutes into its own 16th.
+    h.set_utc(local_at(2026, 3, 16, 12, 0));
+    let now = h.clock.now_unix();
+    let today = work("today", now - 600.0, now);
+    let (_, body) = post(&h.app, "/v1/intervals", push(4, vec![today])).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 10.0);
+    assert_eq!(body["state"]["history"], json!([{ "date": "2026-03-15", "minutes": 90.0 }]));
+}
+
+#[tokio::test]
 async fn the_day_is_the_senders_not_the_servers() {
     // Ten to two at night on the server, ten to six in the evening for a
     // client eight hours behind: nearly six hours into its day's work.
