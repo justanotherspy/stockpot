@@ -101,11 +101,29 @@ describe('drawings', () => {
   })
 })
 
+/** A day with something on every page: red CI, loose pins, no backup, urgent firmware, one agent out. */
+const hardDay = (on: Parameters<typeof world>[0]) => {
+  const day = status({ ci: RED, pins: { total: 4, unpinned: 2 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
+  return world(on, { near: day, far: day, missions: holding(MISSION), hasSpymaster: true })
+}
+
+/** Opens each page in turn and holds what it draws to its words. */
+const drawPages = async ($: Engine, it: World, surface: (typeof SURFACES)[number], pages: [page: string, words: string[]][]) => {
+  for (const [page, words] of pages) {
+    await type($, page)
+    await settle(it)
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const text = await shown(ui)
+    for (const word of words) expect(text).toContain(word)
+    await ui.unmount()
+  }
+}
+
+// Three tests a surface, and each page drawn once, so that none comes near the runner's five seconds on a busy machine.
 for (const surface of SURFACES) {
   describe(`on ${surface}`, () => {
-    test('every band look, every page and the card draw', async ($, on) => {
-      const day = status({ ci: RED, pins: { total: 4, unpinned: 2 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
-      const it = world(on, { near: day, far: day, missions: holding(MISSION), hasSpymaster: true })
+    test('every band look draws', async ($, on) => {
+      const it = hardDay(on)
       await begin($)
       await settle(it)
       for (const band of ['line', 'tickets', 'gauges', 'alerts', 'off']) {
@@ -117,13 +135,29 @@ for (const surface of SURFACES) {
         else expect(text).not.toContain('CI')
         await ui.unmount()
       }
-      for (const [page, words] of [['', 'Next nudge at 2h 00m'], ['', '1 update waiting, 1 urgent (stockpot stove --plan)'], ['', 'none yet (stockpot freeze --plan)'], ['ci', 'expected 3 croissants'], ['agents', 'NIGHT HERON'], ['kitchen', 'Biscuit, a common kettle, is steady: nothing needs you.'], ['kitchen', 'stockpot pantry'], ['views', 'Above the prompt'], ['week', 'Mon 2h 00m'], ['reset', 'gone for good']] as const) {
-        await type($, page)
-        await settle(it)
-        const ui = await $.ui.mount({ ...PANE, surface })
-        expect(await shown(ui)).toContain(words)
-        await ui.unmount()
-      }
+    })
+
+    test('the pages of the day draw: today, CI and the agents', async ($, on) => {
+      const it = hardDay(on)
+      await begin($)
+      await settle(it)
+      await drawPages($, it, surface, [
+        ['', ['Next nudge at 2h 00m', '1 update waiting, 1 urgent (stockpot stove --plan)', 'none yet (stockpot freeze --plan)']],
+        ['ci', ['expected 3 croissants']],
+        ['agents', ['NIGHT HERON']],
+      ])
+    })
+
+    test('the kitchen, the views, the reports and the card draw', async ($, on) => {
+      const it = hardDay(on)
+      await begin($)
+      await settle(it)
+      await drawPages($, it, surface, [
+        ['kitchen', ['Biscuit, a common kettle, is steady: nothing needs you.', 'stockpot pantry']],
+        ['views', ['Above the prompt']],
+        ['week', ['Mon 2h 00m']],
+        ['reset', ['gone for good']],
+      ])
       const card = await $.ui.mount({ ...PANE, props: { ...PANE.props, placement: 'widget', bodyColumns: 30 }, surface })
       expect(await shown(card)).toContain('CI 1 failing')
     })
