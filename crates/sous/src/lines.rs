@@ -352,7 +352,7 @@ pub fn pool(manner: Manner, mood: Mood) -> &'static [&'static str] {
 }
 
 /// One of `lines`: `start` decides where the day begins and `turn` moves on.
-fn nth(lines: &'static [&'static str], start: u64, turn: u32) -> &'static str {
+pub(crate) fn nth(lines: &'static [&'static str], start: u64, turn: u32) -> &'static str {
     let Ok(count) = u64::try_from(lines.len()) else { return "" };
     let at = start.checked_rem(count).unwrap_or(0).wrapping_add(u64::from(turn));
     let at = usize::try_from(at.checked_rem(count).unwrap_or(0)).unwrap_or(0);

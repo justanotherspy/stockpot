@@ -92,6 +92,9 @@ pub fn report_with(
     for row in settings_rows(&chain, project, &loaded.config, crate::time::animate_from_env()) {
         let _ = writeln!(o, "{row}");
     }
+    let footer = std::env::var(crate::cli::FOOTER_COLUMNS_ENV).ok();
+    let width = width_row(crate::cli::env_columns(), footer.as_deref(), &loaded.config);
+    let _ = writeln!(o, "{:<24}{width}", "width");
     let _ = writeln!(o);
     if let Some(note) = &unresolved {
         let _ = writeln!(o, "config   {}", crate::ansi::plain_text(note));
@@ -260,6 +263,83 @@ pub fn settings_rows(
     rows.push(row("voice.enabled", &voice));
     rows.push(row("tui", &tui_row(chain)));
     rows
+}
+
+/// The `width` row (SPEC § 2.1, § 7): the box a tick run here would render
+/// to and every step that led to it, so "why is my line this wide" has an
+/// answer.
+///
+/// `columns` is the terminal's (`COLUMNS`, else `GARNISH_COLUMNS`),
+/// `footer` the raw `GARNISH_FOOTER_COLUMNS`. A variable that is set and
+/// does not count is named with the reason, or the person who set it is
+/// left wondering why nothing moved.
+#[must_use]
+pub fn width_row(columns: Option<usize>, footer: Option<&str>, config: &Config) -> String {
+    use config::{Beside, HARNESS_PADDING, MIN_WIDTH};
+    // Empty is unset, as for every variable garnish reads.
+    let footer = footer.filter(|raw| !raw.trim().is_empty());
+    let room = config.room(columns, crate::cli::footer_from(footer));
+    let row = room.terminal.saturating_sub(HARNESS_PADDING);
+    let terminal = match columns {
+        None => format!("COLUMNS unset, so {}", room.terminal),
+        Some(given) if given != room.terminal => {
+            format!("COLUMNS {given}, taken as {}", room.terminal)
+        }
+        Some(given) => format!("COLUMNS {given}"),
+    };
+    let mut text =
+        format!("{} cells: {terminal}, less {HARNESS_PADDING} for Claude Code's box", room.width);
+    let beside = row.saturating_sub(room.footer);
+    let var = crate::cli::FOOTER_COLUMNS_ENV;
+    match room.beside {
+        Beside::Nothing => {}
+        Beside::Reserved(kept) if kept < config.reserve_right => {
+            let _ = write!(
+                text,
+                ", less reserve_right {kept} ({} asked, but at most half the row)",
+                config.reserve_right
+            );
+        }
+        Beside::Reserved(kept) => {
+            let _ = write!(text, ", less reserve_right {kept}");
+        }
+        Beside::Measured(cells) if cells >= row => {
+            let _ = write!(text, ", nothing beside the prompt ({var}={cells})");
+        }
+        Beside::Measured(cells) if room.footer > cells => {
+            let _ = write!(
+                text,
+                ", less {beside} beside the prompt ({var}={cells} would take more than half the row)"
+            );
+        }
+        Beside::Measured(cells) => {
+            let _ = write!(text, ", less {beside} beside the prompt ({var}={cells})");
+        }
+    }
+    if config.padding > 0 {
+        let _ = write!(text, ", less padding {}", config.padding);
+    }
+    if room.footer.saturating_sub(config.padding) < MIN_WIDTH {
+        let _ = write!(text, ", never below {MIN_WIDTH}");
+    }
+    match (room.beside, footer) {
+        (Beside::Measured(_), _) if config.reserve_right > 0 => {
+            let _ = write!(
+                text,
+                "; reserve_right {} is not subtracted from a measured footer",
+                config.reserve_right
+            );
+        }
+        (Beside::Measured(_), _) | (_, None) => {}
+        (_, Some(raw)) => {
+            let shown = line_of(&crate::ansi::plain_text(raw));
+            let _ = write!(
+                text,
+                "; {var}={shown:?} is ignored: not a whole number of at least {MIN_WIDTH}"
+            );
+        }
+    }
+    text
 }
 
 /// The `statusLine.padding` row: the value and its file and, when the
@@ -591,12 +671,13 @@ fn probe(root: &Path, link: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Str
 /// Every `GARNISH_*` test hook, named by the constant each reader uses so a
 /// new hook cannot be added without a row here (SPEC § 9 Test hooks; a unit
 /// test scans the source for a hook this list forgot).
-pub const TEST_HOOKS: [&str; 10] = [
+pub const TEST_HOOKS: [&str; 11] = [
     config::CONFIG_ENV,
     crate::cache::CACHE_DIR_ENV,
     crate::time::NOW_ENV,
     crate::spawn::NO_SPAWN_ENV,
     crate::cli::COLUMNS_ENV,
+    crate::cli::FOOTER_COLUMNS_ENV,
     crate::debug::DEBUG_ENV,
     crate::time::ANIMATE_ENV,
     crate::claude_settings::MANAGED_SETTINGS_ENV,
@@ -796,6 +877,72 @@ mod tests {
     use super::*;
     use crate::cache::Scope;
     use std::collections::BTreeMap;
+
+    /// SPEC § 2.1, § 7: the `width` row names the box and every step to it,
+    /// and says so when a variable that is set does not count.
+    #[test]
+    fn the_width_row_says_what_is_in_force_and_why() {
+        let config = |text: &str| config::parse(text, &crate::modules::SCHEMAS).0;
+        let plain = config("");
+        let reserved = config("reserve_right = 14");
+        let padded = config("reserve_right = 14\npadding = 2");
+        let box_ = "less 4 for Claude Code's box";
+        assert_eq!(width_row(Some(120), None, &plain), format!("116 cells: COLUMNS 120, {box_}"));
+        assert_eq!(
+            width_row(None, Some(""), &plain),
+            format!("116 cells: COLUMNS unset, so 120, {box_}")
+        );
+        assert_eq!(
+            width_row(Some(120), None, &padded),
+            format!("100 cells: COLUMNS 120, {box_}, less reserve_right 14, less padding 2")
+        );
+        assert_eq!(
+            width_row(Some(120), Some("103"), &plain),
+            format!(
+                "103 cells: COLUMNS 120, {box_}, less 13 beside the prompt (GARNISH_FOOTER_COLUMNS=103)"
+            )
+        );
+        assert_eq!(
+            width_row(Some(120), Some(" 103 "), &reserved),
+            format!(
+                "103 cells: COLUMNS 120, {box_}, less 13 beside the prompt (GARNISH_FOOTER_COLUMNS=103); reserve_right 14 is not subtracted from a measured footer"
+            )
+        );
+        assert_eq!(
+            width_row(Some(80), Some("116"), &plain),
+            format!(
+                "76 cells: COLUMNS 80, {box_}, nothing beside the prompt (GARNISH_FOOTER_COLUMNS=116)"
+            )
+        );
+        assert_eq!(
+            width_row(Some(120), Some("20"), &plain),
+            format!(
+                "58 cells: COLUMNS 120, {box_}, less 58 beside the prompt (GARNISH_FOOTER_COLUMNS=20 would take more than half the row)"
+            )
+        );
+        assert_eq!(
+            width_row(Some(120), None, &config("reserve_right = 1000")),
+            format!(
+                "58 cells: COLUMNS 120, {box_}, less reserve_right 58 (1000 asked, but at most half the row)"
+            )
+        );
+        assert_eq!(
+            width_row(Some(120), Some("wide\u{1b}[31m"), &reserved),
+            format!(
+                "102 cells: COLUMNS 120, {box_}, less reserve_right 14; GARNISH_FOOTER_COLUMNS=\"wide\" is ignored: not a whole number of at least 10"
+            )
+        );
+        assert_eq!(
+            width_row(Some(12), Some("9"), &padded),
+            format!(
+                "10 cells: COLUMNS 12, {box_}, less reserve_right 4 (14 asked, but at most half the row), less padding 2, never below 10; GARNISH_FOOTER_COLUMNS=\"9\" is ignored: not a whole number of at least 10"
+            )
+        );
+        assert!(
+            width_row(Some(999_999), None, &plain)
+                .starts_with("4096 cells: COLUMNS 999999, taken as 4100, ")
+        );
+    }
 
     /// Every `GARNISH_*` hook the code reads is in [`TEST_HOOKS`] (so
     /// `doctor` prints it when it is set) and in the SPEC § 9 table (so a

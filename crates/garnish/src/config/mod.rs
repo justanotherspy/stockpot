@@ -253,6 +253,78 @@ pub const MAX_WIDTH: usize = 4096;
 /// the reference; the renderers clamp again.
 pub const MAX_CELLS: usize = 1024;
 
+/// What a render knows about the cells beside the prompt (SPEC § 2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    /// Nothing measured and nothing reserved: the whole footer row.
+    Nothing,
+    /// `reserve_right` kept this many cells free (the key's value, or half
+    /// the row when the key asks for more).
+    Reserved(usize),
+    /// The footer row was measured at this many cells
+    /// (`GARNISH_FOOTER_COLUMNS`), so `reserve_right` was not applied.
+    Measured(usize),
+}
+
+/// The room one render has ([`Config::room`]), with the steps that led to
+/// it, so `doctor` can say what width is in force and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// The terminal's columns as used: `COLUMNS`, or 120 when it is unset.
+    pub terminal: usize,
+    /// The footer row the status line shares with nothing: the terminal
+    /// less [`HARNESS_PADDING`], less what stands beside the prompt.
+    pub footer: usize,
+    /// How the cells beside the prompt were accounted for.
+    pub beside: Beside,
+    /// The box every row is rendered to: the footer less `padding`.
+    pub width: usize,
+}
+
+impl Room {
+    /// The room of a terminal `columns` wide (120 when unknown) with
+    /// `reserve_right` cells kept free and `padding` taken off: the one
+    /// place these are combined (SPEC § 2.1).
+    ///
+    /// A measured `footer` counts from [`MIN_WIDTH`] up, and then
+    /// `reserve_right` is not subtracted, since a measured footer already
+    /// has the cells beside the prompt taken off. Neither takes more than
+    /// half of the row, and the box is never below [`MIN_WIDTH`] nor above
+    /// [`MAX_WIDTH`], so no number, however wrong, blanks the line or sizes
+    /// a buffer.
+    #[must_use]
+    pub fn of(
+        columns: Option<usize>,
+        footer: Option<usize>,
+        reserve_right: usize,
+        padding: usize,
+    ) -> Self {
+        let terminal = columns.unwrap_or(120).min(MAX_WIDTH.saturating_add(HARNESS_PADDING));
+        let row = terminal.saturating_sub(HARNESS_PADDING);
+        // What the cells beside the prompt may take at most; Claude Code
+        // gives them a third of the terminal, so half is already generous.
+        let most = row / 2;
+        let least = row.saturating_sub(most);
+        let (footer, beside) = match footer.filter(|cells| *cells >= MIN_WIDTH) {
+            Some(cells) => (cells.min(row).max(least), Beside::Measured(cells)),
+            None if reserve_right == 0 => (row, Beside::Nothing),
+            None => {
+                let kept = reserve_right.min(most);
+                (row.saturating_sub(kept), Beside::Reserved(kept))
+            }
+        };
+        let width = footer.saturating_sub(padding).max(MIN_WIDTH);
+        Self { terminal, footer, beside, width }
+    }
+
+    /// The room with nothing reserved and no `padding`: what a render that
+    /// has no config to ask falls back to.
+    #[must_use]
+    pub fn plain(columns: Option<usize>, footer: Option<usize>) -> Self {
+        Self::of(columns, footer, 0, 0)
+    }
+}
+
 /// Longest string a config may put on a row, in characters: a status line,
 /// not a document.
 ///
@@ -288,6 +360,10 @@ pub struct Config {
     /// Extra cells subtracted from the width on top of [`HARNESS_PADDING`]
     /// (`2 × statusLine.padding` when that setting is non-zero).
     pub padding: usize,
+    /// Cells kept free on the right of every row for what stands beside
+    /// the prompt (`/buddy`, a plugin's cell), at most [`MAX_CELLS`]; a
+    /// measured footer replaces it ([`Config::room`], SPEC § 2.1).
+    pub reserve_right: usize,
     /// Pad module columns to the widest module in each across lines so the
     /// separators line up (SPEC § 4).
     pub align: bool,
@@ -367,6 +443,7 @@ struct RawConfig {
     stale_style: Option<StaleStyle>,
     stale_after: Option<u32>,
     padding: Option<u16>,
+    reserve_right: Option<u16>,
     align: Option<bool>,
     right_justify: Option<RightJustify>,
     hide_empty_rows: Option<bool>,
@@ -396,7 +473,7 @@ struct RawConfig {
 /// Every key the top level of the file accepts, in the order the "expected
 /// one of" message names them (`line` and `hide_empty_lines` are the
 /// aliases of SPEC § 4.3).
-pub const TOP_KEYS: [&str; 24] = [
+pub const TOP_KEYS: [&str; 25] = [
     "preset",
     "icons",
     "theme",
@@ -405,6 +482,7 @@ pub const TOP_KEYS: [&str; 24] = [
     "stale_style",
     "stale_after",
     "padding",
+    "reserve_right",
     "align",
     "right_justify",
     "hide_empty_rows",
@@ -457,6 +535,7 @@ impl RawConfig {
                 "stale_style" => raw.stale_style = enum_field(&key, &value, errors),
                 "stale_after" => raw.stale_after = field(&key, value, errors),
                 "padding" => raw.padding = field(&key, value, errors),
+                "reserve_right" => raw.reserve_right = field(&key, value, errors),
                 "align" => raw.align = field(&key, value, errors),
                 "right_justify" => raw.right_justify = enum_field(&key, &value, errors),
                 // `hide_empty_lines` is the permanent alias of
@@ -592,17 +671,19 @@ impl Config {
         resolve(&RawConfig::default(), schemas, &mut errors)
     }
 
-    /// Effective width for rendering: `COLUMNS` (or `GARNISH_COLUMNS`,
-    /// `--width`, then 120) minus [`HARNESS_PADDING`] minus `padding`,
-    /// never below [`MIN_WIDTH`] nor above [`MAX_WIDTH`].
+    /// Effective width for rendering: [`Config::room`]'s box.
     #[must_use]
-    pub fn width(&self, columns: Option<usize>) -> usize {
-        columns
-            .unwrap_or(120)
-            .min(MAX_WIDTH.saturating_add(HARNESS_PADDING))
-            .saturating_sub(HARNESS_PADDING)
-            .saturating_sub(self.padding)
-            .max(MIN_WIDTH)
+    pub fn width(&self, columns: Option<usize>, footer: Option<usize>) -> usize {
+        self.room(columns, footer).width
+    }
+
+    /// The room a render of this config has, and how it was arrived at
+    /// ([`Room::of`], SPEC § 2.1). `columns` is `COLUMNS` (or
+    /// `GARNISH_COLUMNS`, `--width`); `footer` the measured footer row
+    /// (`GARNISH_FOOTER_COLUMNS`), when there is one.
+    #[must_use]
+    pub fn room(&self, columns: Option<usize>, footer: Option<usize>) -> Room {
+        Room::of(columns, footer, self.reserve_right, self.padding)
     }
 
     /// Separator for a row at animation frame `frame`: the row's own
@@ -717,6 +798,7 @@ fn resolve(raw: &RawConfig, schemas: &[ModuleSchema], errors: &mut Vec<ConfigErr
         stale_style: raw.stale_style.unwrap_or_default(),
         stale_after,
         padding: usize::from(raw.padding.unwrap_or(0)),
+        reserve_right: resolve_reserve(raw.reserve_right, errors),
         align: raw.align.unwrap_or(false),
         right_justify: raw.right_justify.unwrap_or_default(),
         hide_empty_rows: raw.hide_empty_rows.unwrap_or(true),
@@ -793,6 +875,17 @@ fn resolve_stale_after(raw: Option<u32>, errors: &mut Vec<ConfigError>) -> u32 {
     stale_after.max(1)
 }
 
+/// `reserve_right` as the file gives it: a cell count like any other, so
+/// one above [`MAX_CELLS`] is reported and nothing is reserved.
+fn resolve_reserve(raw: Option<u16>, errors: &mut Vec<ConfigError>) -> usize {
+    let cells = usize::from(raw.unwrap_or(0));
+    if cells > MAX_CELLS {
+        errors.push(problem("reserve_right", &format!("must be at most {MAX_CELLS} cells")));
+        return 0;
+    }
+    cells
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,19 +937,107 @@ mod tests {
         assert_eq!(c.frame.style, FrameStyle::Rounded);
         assert!(c.frame.fill);
         assert_eq!(c.modules.get("path").map(|m| m.int("depth")), Some(2));
-        assert_eq!(c.width(Some(100)), 96);
+        assert_eq!(c.width(Some(100), None), 96);
     }
 
     #[test]
     fn width_subtracts_the_harness_frame_then_padding() {
         let schemas = schemas();
         let c = Config::defaults(&schemas);
-        assert_eq!(c.width(None), 116, "default COLUMNS is 120");
-        assert_eq!(c.width(Some(80)), 76);
-        assert_eq!(c.width(Some(12)), MIN_WIDTH, "never below the floor");
-        assert_eq!(c.width(Some(0)), MIN_WIDTH);
+        assert_eq!(c.width(None, None), 116, "default COLUMNS is 120");
+        assert_eq!(c.width(Some(80), None), 76);
+        assert_eq!(c.width(Some(12), None), MIN_WIDTH, "never below the floor");
+        assert_eq!(c.width(Some(0), None), MIN_WIDTH);
         let (c, _) = parse("padding = 2", &schemas);
-        assert_eq!(c.width(Some(80)), 74, "statusLine.padding = 1 costs two more cells");
+        assert_eq!(c.width(Some(80), None), 74, "statusLine.padding = 1 costs two more cells");
+    }
+
+    /// SPEC § 2.1: the box under every combination of the two ways garnish
+    /// learns what stands beside the prompt. Nothing set is the old width;
+    /// the key alone is subtracted; the measurement alone is taken as it
+    /// is; with both the measurement wins and the key is not subtracted a
+    /// second time; `padding` comes off last either way.
+    #[test]
+    fn the_room_beside_the_prompt_is_measured_or_reserved_never_both() {
+        let schemas = schemas();
+        let plain = Config::defaults(&schemas);
+        let (reserved, errs) = parse("reserve_right = 14", &schemas);
+        assert_eq!(errs, Vec::new());
+        let (both_keys, _) = parse("reserve_right = 14\npadding = 2", &schemas);
+        // Unset: the whole footer row.
+        let room = plain.room(Some(120), None);
+        assert_eq!(room, Room { terminal: 120, footer: 116, beside: Beside::Nothing, width: 116 });
+        // The key only.
+        let room = reserved.room(Some(120), None);
+        assert_eq!((room.footer, room.beside, room.width), (102, Beside::Reserved(14), 102));
+        assert_eq!(both_keys.width(Some(120), None), 100, "padding comes off the reserved row");
+        // The variable only: a 12-wide cell took 13 of the 116.
+        let room = plain.room(Some(120), Some(103));
+        assert_eq!((room.footer, room.beside, room.width), (103, Beside::Measured(103), 103));
+        // Both: measured, and the 14 are not taken off again.
+        assert_eq!(reserved.width(Some(120), Some(103)), 103);
+        assert_eq!(reserved.room(Some(120), Some(116)).width, 116, "nothing stands there now");
+        assert_eq!(both_keys.width(Some(120), Some(103)), 101);
+        // A value left over from a wider terminal cannot widen the row.
+        assert_eq!(plain.width(Some(80), Some(116)), 76);
+        assert_eq!(plain.room(Some(80), Some(116)).beside, Beside::Measured(116));
+        // No `COLUMNS` at all: the default terminal, still narrowed.
+        assert_eq!(plain.width(None, Some(103)), 103);
+        assert_eq!(reserved.width(None, None), 102);
+    }
+
+    /// SPEC § 2.1: a bad number never blanks the line and never sizes a
+    /// buffer. A variable below the floor is ignored (the guess stands);
+    /// neither input takes more than half of the row; tiny terminals keep
+    /// the floor; huge ones the cap.
+    #[test]
+    fn nonsense_about_the_room_never_blanks_the_line() {
+        let schemas = schemas();
+        let plain = Config::defaults(&schemas);
+        let (reserved, _) = parse("reserve_right = 14", &schemas);
+        for junk in [0, 1, 9] {
+            assert_eq!(plain.width(Some(120), Some(junk)), 116, "{junk} is not a footer");
+            assert_eq!(reserved.width(Some(120), Some(junk)), 102, "{junk}: the guess stands");
+            assert_eq!(reserved.room(Some(120), Some(junk)).beside, Beside::Reserved(14));
+        }
+        // From the floor up it counts, but no cell is wider than half a row.
+        assert_eq!(plain.width(Some(120), Some(10)), 58);
+        assert_eq!(plain.width(Some(120), Some(57)), 58);
+        assert_eq!(plain.width(Some(120), Some(59)), 59);
+        assert_eq!(plain.width(Some(120), Some(usize::MAX)), 116);
+        // The key: capped at the schema's bound when read, at half when used.
+        let (huge, errs) = parse("reserve_right = 1024", &schemas);
+        assert_eq!(errs, Vec::new());
+        assert_eq!(huge.room(Some(120), None).beside, Beside::Reserved(58));
+        assert_eq!(huge.width(Some(120), None), 58);
+        assert_eq!(huge.width(Some(usize::MAX), None), MAX_WIDTH - 1024);
+        for bad in ["reserve_right = 1025", "reserve_right = 70000", "reserve_right = -1"] {
+            let (c, errs) = parse(bad, &schemas);
+            assert_eq!(errs.len(), 1, "{bad}: {errs:?}");
+            assert_eq!(errs[0].path, "reserve_right");
+            assert_eq!(c.reserve_right, 0, "{bad}: nothing is reserved");
+            assert_eq!(c.width(Some(120), None), 116);
+        }
+        assert_eq!(parse("reserve_right = \"buddy\"", &schemas).1[0].path, "reserve_right");
+        // Tiny terminals: the floor, whatever else is said.
+        for columns in [0, 4, 12, 14] {
+            for footer in [None, Some(0), Some(10), Some(500)] {
+                for config in [&plain, &reserved, &huge] {
+                    let room = config.room(Some(columns), footer);
+                    assert_eq!(room.width, MIN_WIDTH, "{columns} {footer:?}");
+                    assert!(room.footer <= columns, "{room:?}");
+                }
+            }
+        }
+        // 30 columns: 26 of row, at most 13 kept free.
+        assert_eq!(reserved.width(Some(30), None), 13);
+        assert_eq!(plain.width(Some(30), Some(12)), 13);
+        // Huge terminals: the cap, with and without a measurement.
+        assert_eq!(plain.width(Some(usize::MAX), Some(usize::MAX)), MAX_WIDTH);
+        assert_eq!(plain.width(Some(5000), Some(4500)), MAX_WIDTH);
+        // Padding larger than the footer leaves the floor, not zero.
+        let (padded, _) = parse("padding = 60000", &schemas);
+        assert_eq!(padded.width(Some(120), Some(103)), MIN_WIDTH);
     }
 
     #[test]
@@ -992,7 +1173,7 @@ format = "12h"
         assert_eq!(path.icon("folder"), ">");
         assert_eq!(path.color("dir"), c.theme.role(Role::Danger));
         assert_eq!(c.modules.get("clock").unwrap().str("format"), "12h");
-        assert_eq!(c.width(Some(100)), 94);
+        assert_eq!(c.width(Some(100), None), 94);
     }
 
     /// Every `*_step` key takes the same range, the reference prints the

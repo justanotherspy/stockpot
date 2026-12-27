@@ -392,6 +392,15 @@ so the two stay in step; an explicit `animate` wins over the setting, and
   narrower than the terminal, plus 2 cells per unit of `statusLine.padding`.
   garnish subtracts the 4 on its own; if `statusLine.padding` is set in
   `settings.json`, set `padding` in the config to twice that value.
+- **Right edge cut since `/buddy` (or a plugin's drawing) stands beside
+  the prompt** → what stands there narrows the status line and Claude Code
+  does not tell the command. Keep the cells free: `garnish reserve buddy`
+  (14 cells), `garnish reserve pot` (12, stockpot's pot), `garnish reserve
+  both` (26), a number of your own, or `garnish reserve off`. It writes
+  `reserve_right` in the config and nothing else. A plugin that knows the
+  real width can report it in `GARNISH_FOOTER_COLUMNS`; garnish then uses
+  the measurement and leaves `reserve_right` out. `garnish doctor` prints
+  the width in force and how it came about.
 - **Too much for one row** → `overflow = "ticker"` scrolls a left group that
   is wider than the box, one cell per tick (`ticker_step`), wrapping around
   after `ticker_gap`; the right group stays put. It moves as often as Claude

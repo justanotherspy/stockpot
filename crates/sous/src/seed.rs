@@ -71,6 +71,34 @@ impl Seed {
         Self::of(&format!("fallback:{}:{}", name.trim(), home.trim()))
     }
 
+    /// This machine's seed, found without starting a program: what a status
+    /// line may spend every second.
+    ///
+    /// It is the seed [`Seed::find`] gives wherever that one only reads.
+    /// Where the platform would have to be asked (a Mac with no `SOUS_SEED`)
+    /// there is `None`: a seed made of anything else would be another sous.
+    pub fn quiet(
+        var: &dyn Fn(&str) -> Option<String>,
+        read: &dyn Fn(&Path) -> Option<String>,
+    ) -> Option<Self> {
+        Self::quiet_on(cfg!(target_os = "macos"), var, read)
+    }
+
+    /// [`Seed::quiet`] on a platform that asks a program for its id (`asks`)
+    /// or on one that has a file for it.
+    fn quiet_on(
+        asks: bool,
+        var: &dyn Fn(&str) -> Option<String>,
+        read: &dyn Fn(&Path) -> Option<String>,
+    ) -> Option<Self> {
+        let asked = std::cell::Cell::new(false);
+        let seed = Self::find(var, read, &|| {
+            asked.set(true);
+            None
+        });
+        (!(asks && asked.get())).then_some(seed)
+    }
+
     /// This machine's seed, from the real environment.
     pub fn here() -> Self {
         Self::find(
@@ -195,6 +223,25 @@ mod tests {
         assert_eq!(Seed::find(&home, &named, &no), Seed::of("fallback:galley:/home/cook"));
         // With nothing at all to read there is still one answer, always the same.
         assert_eq!(Seed::find(&none, &nothing, &no), Seed::find(&none, &nothing, &no));
+    }
+
+    #[test]
+    fn a_quiet_seed_is_the_same_seed_or_none_where_a_program_would_be_asked() {
+        let id =
+            |file: &Path| (file == Path::new("/etc/machine-id")).then(|| "0123abcd\n".to_owned());
+        let given = |name: &str| (name == SEED_ENV).then(|| "pick me".to_owned());
+        let home = |name: &str| (name == "HOME").then(|| "/home/cook".to_owned());
+        let nothing = |_: &Path| None;
+        let no = || None;
+        for asks in [false, true] {
+            // What is given or on file needs no program, on any platform.
+            assert_eq!(Seed::quiet_on(asks, &given, &nothing), Some(Seed::of("given:pick me")));
+            assert_eq!(Seed::quiet_on(asks, &none, &id), Some(Seed::find(&none, &id, &no)));
+        }
+        // Linux with no id file falls back as `find` does; a Mac would have
+        // run `ioreg`, so a quiet caller gets no sous there.
+        assert_eq!(Seed::quiet_on(false, &home, &nothing), Some(Seed::find(&home, &nothing, &no)));
+        assert_eq!(Seed::quiet_on(true, &home, &nothing), None);
     }
 
     #[test]

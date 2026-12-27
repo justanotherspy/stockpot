@@ -92,8 +92,15 @@ impl Prefs {
     /// What `file` says, or nothing chosen when it cannot be read. One small
     /// read, and never an error: this is what a status line calls.
     pub fn read(file: &Path) -> Self {
-        text(file)
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        text(file).map(|text| Self::parse(&text)).unwrap_or_default()
+    }
+
+    /// What the file's `text` says, for a caller that reads the file its own
+    /// way. As forgiving as [`Prefs::read`]: text that is not a JSON object
+    /// chooses nothing.
+    pub fn parse(text: &str) -> Self {
+        serde_json::from_str::<Value>(text)
+            .ok()
             .and_then(|value| value.as_object().map(Self::of))
             .unwrap_or_default()
     }
