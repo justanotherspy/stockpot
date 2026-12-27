@@ -34,6 +34,10 @@ const GULP: usize = 256;
 /// How long the last words of a command that ended may take to arrive.
 const LAST_WORDS: Duration = Duration::from_millis(400);
 
+/// How long what a command started gets to end, once the command itself has
+/// ended because it was asked to.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// How a command stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -57,6 +61,12 @@ pub struct Term {
     pub state: State,
     /// Set once somebody asked it to stop.
     pub stopped: bool,
+    /// The group the command leads: itself and everything it started.
+    group: u32,
+    /// When what is left of a group that was asked to end is made to. Set
+    /// only between a stop and the end of the whole group, so a command that
+    /// ended by itself keeps what it left running.
+    reap: Option<Instant>,
     size: (u16, u16),
 }
 
@@ -85,6 +95,7 @@ impl Term {
             command = command.env(name, value);
         }
         let child = command.spawn(pts).map_err(other)?;
+        let group = child.id();
         let pty = Arc::new(pty);
         let (tell, output) = mpsc::sync_channel(GULP);
         let reader = Arc::clone(&pty);
@@ -108,6 +119,8 @@ impl Term {
             ending: None,
             state: State::Running,
             stopped: false,
+            group,
+            reap: None,
             size: (rows, cols),
         })
     }
@@ -121,7 +134,13 @@ impl Term {
         {
             self.child = None;
             self.ending = Some((status.code(), Instant::now()));
+            // It ended because it was asked to: what it started has a moment
+            // to follow, and is then made to.
+            self.reap = self.stopped.then(|| Instant::now() + PATIENCE);
             news = true;
+        }
+        if self.reap.is_some_and(|due| Instant::now() >= due) {
+            self.finish();
         }
         let mut silent = false;
         for _ in 0..GULP {
@@ -245,14 +264,26 @@ impl Term {
         if self.state == State::Running { self.started.elapsed() } else { self.took }
     }
 
-    /// Asks the command to end; a second time makes it.
+    /// Asks the command and everything it started to end; a second time
+    /// makes them. A command that ended by itself is left alone, with
+    /// whatever it left running.
     pub fn stop(&mut self) {
-        let Some(child) = self.child.as_mut() else { return };
-        if self.stopped || !signal(child.id(), "-TERM") {
-            signal(child.id(), "-KILL");
-            let _ = child.kill();
+        if self.child.is_none() && self.reap.is_none() {
+            return;
+        }
+        if self.stopped || !signal(self.group, "-TERM") {
+            self.finish();
         }
         self.stopped = true;
+    }
+
+    /// Ends the whole group now.
+    fn finish(&mut self) {
+        signal(self.group, "-KILL");
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+        }
+        self.reap = None;
     }
 
     /// Paints the terminal into `area`, with its cursor when `focus` is on it.
@@ -304,25 +335,35 @@ impl Term {
 }
 
 impl Drop for Term {
-    /// Nothing outlives the screen.
+    /// Nothing that was running outlives the screen: the command is asked to
+    /// end, and after a moment it and whatever it started are made to.
     fn drop(&mut self) {
-        if self.child.is_none() {
+        if self.child.is_none() && self.reap.is_none() {
             return;
         }
-        self.stopped = false;
-        self.stop();
+        if self.child.is_some() {
+            self.stopped = false;
+            self.stop();
+        }
         let patience = Instant::now();
-        while let Some(child) = self.child.as_mut() {
-            if !matches!(child.try_wait(), Ok(None)) {
+        // The group, not its leader: a child that shrugs off the request is
+        // still there when the leader has gone.
+        while signal(self.group, "-0") {
+            // A leader that ended is taken off the books, or the group would
+            // look alive for as long as it is owed a wait.
+            if self.child.as_mut().is_some_and(|child| !matches!(child.try_wait(), Ok(None))) {
+                self.child = None;
+                continue;
+            }
+            if patience.elapsed() > PATIENCE {
+                signal(self.group, "-KILL");
                 break;
             }
-            if patience.elapsed() > Duration::from_secs(2) {
-                signal(child.id(), "-KILL");
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -473,6 +514,73 @@ mod tests {
         term.stop();
         wait(&mut term);
         assert_eq!(term.state, State::Ended(None));
+    }
+
+    /// Whether anything of the group `term` led is still there.
+    fn lingers(group: u32) -> bool {
+        signal(group, "-0")
+    }
+
+    #[test]
+    fn what_a_stopped_command_started_goes_too_even_when_it_will_not_listen() {
+        // The child ignores the request and the terminal closing; the shell that
+        // started it does not.
+        let mut term = run("(trap '' TERM HUP; exec sleep 300) & wait");
+        let group = term.group;
+        std::thread::sleep(Duration::from_millis(150));
+        term.stop();
+        wait(&mut term);
+        assert!(lingers(group), "the child that would not listen is still there");
+        let since = Instant::now();
+        while lingers(group) {
+            term.pump();
+            assert!(since.elapsed() < PATIENCE + Duration::from_secs(10), "it was never made to");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_second_stop_ends_what_the_first_left() {
+        let mut term = run("(trap '' TERM HUP; exec sleep 300) & wait");
+        let group = term.group;
+        std::thread::sleep(Duration::from_millis(150));
+        term.stop();
+        wait(&mut term);
+        term.stop();
+        let since = Instant::now();
+        while lingers(group) {
+            assert!(since.elapsed() < Duration::from_secs(10), "the second stop did nothing");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn closing_the_screen_takes_a_running_command_and_its_children_along() {
+        let term = run("(trap '' TERM HUP; exec sleep 300) & trap '' TERM HUP; sleep 300");
+        let group = term.group;
+        std::thread::sleep(Duration::from_millis(150));
+        drop(term);
+        // The children were made to end, which takes the kernel a moment.
+        let since = Instant::now();
+        while lingers(group) {
+            assert!(since.elapsed() < Duration::from_secs(5), "something outlived the screen");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_command_that_ended_by_itself_keeps_what_it_left_running() {
+        let mut term = run("sleep 30 & echo started");
+        let group = term.group;
+        wait(&mut term);
+        term.stop();
+        for _ in 0..5 {
+            term.pump();
+        }
+        assert!(lingers(group), "what it left running was ended");
+        drop(term);
+        assert!(lingers(group), "closing the screen ended what a finished command left");
+        signal(group, "-KILL");
     }
 
     #[test]
