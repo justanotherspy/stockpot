@@ -1,8 +1,13 @@
 //! Go's `flag` package, as far as shuck uses it: `-x` and `--x` are the same
 //! flag, a value follows after `=` or a space, and flags may come after the
-//! target.
+//! target. Every shuck command line reads its flags here, the monitor's
+//! included, so one spelling means one thing everywhere.
 
-use std::{collections::HashMap, fmt::Write as _, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write as _,
+    time::Duration,
+};
 
 /// What a flag takes, with its default.
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +40,7 @@ pub struct Parsed {
     values: HashMap<&'static str, String>,
     ints: HashMap<&'static str, i64>,
     times: HashMap<&'static str, Duration>,
+    given: HashSet<&'static str>,
     /// Everything that is not a flag.
     pub rest: Vec<String>,
 }
@@ -62,6 +68,13 @@ impl Parsed {
     #[must_use]
     pub fn time(&self, name: &str) -> Duration {
         self.times.get(name).copied().unwrap_or_default()
+    }
+
+    /// Whether the flag was on the command line, whatever its value: what
+    /// tells a default from the same value asked for.
+    #[must_use]
+    pub fn given(&self, name: &str) -> bool {
+        self.given.contains(name)
     }
 }
 
@@ -127,6 +140,7 @@ pub fn parse(specs: &[Spec], args: &[String]) -> Result<Parsed, Stop> {
                 .ok_or_else(|| Stop::Bad(format!("flag needs an argument: -{name}")))?,
         };
         let bad = || Stop::Bad(format!("invalid value {value:?} for flag -{name}: parse error"));
+        out.given.insert(name);
         match kind {
             Kind::Bool => {
                 let on = match value.as_str() {
@@ -244,6 +258,14 @@ mod tests {
         let p = go(&["--", "--json"]).unwrap();
         assert_eq!((p.on("json"), p.rest.len(), p.int("context")), (false, 1, 10));
         assert!(!go(&["--json=false"]).unwrap().on("json"));
+    }
+
+    #[test]
+    fn a_flag_that_was_given_is_told_from_its_default() {
+        let p = go(&["--interval", "15s", "--json=false"]).unwrap();
+        assert!(p.given("interval") && p.given("json"));
+        assert!(!p.given("context") && !p.given("nope"));
+        assert_eq!(p.time("interval"), Duration::from_secs(15));
     }
 
     #[test]

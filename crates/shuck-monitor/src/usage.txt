@@ -40,3 +40,7 @@ Flags:
   --no-pins           run: do not audit workflow files for stale action pins
   --watch-ttl <d>     run: drop watches nobody asks about after this long (0 = never)
   --token <token>     run: GitHub token (overrides GITHUB_TOKEN/GH_TOKEN)
+
+Flags are read as everywhere in shuck: -x and --x are the same flag, a switch
+takes =true or =false, and a duration is written 90s, 1h30m or 250ms. A flag,
+a value or a word that is not understood is an error (exit 2), never ignored.

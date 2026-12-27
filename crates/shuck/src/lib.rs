@@ -3,7 +3,6 @@
 //! [`run`] is the command. [`report_for`], [`report_text`], [`pins_report`] and
 //! [`action_pin`] are the same answers for the dashboard and the MCP server.
 
-mod flags;
 mod inspect;
 mod security;
 mod usage;
@@ -16,11 +15,12 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
-use flags::{Kind, Parsed, Spec, Stop, go_duration};
 use inspect::Options;
 use serde::Serialize;
 use shuck_core::{
-    action, golang, jsonout,
+    action,
+    flags::{self, Kind, Parsed, Spec, Stop, go_duration},
+    golang, jsonout,
     model::{Report, SecurityReport},
     pins,
     plain::plain,
@@ -566,4 +566,95 @@ pub fn pins_report(dir: &Path) -> Result<pins::Report> {
 /// When the reference is malformed, or no tag matches.
 pub fn action_pin(spec: &str) -> Result<String> {
     Ok(resolve_action(action::parse_ref(spec)?, "", false)?.pin_line())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What one spelling means to a command: a value, or the mistake's words.
+    type Read<T> = Result<T, String>;
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(ToOwned::to_owned).collect()
+    }
+
+    fn told<T>(parsed: Result<Parsed, Stop>, get: impl Fn(&Parsed) -> T) -> Read<T> {
+        match parsed {
+            Ok(p) => Ok(get(&p)),
+            Err(Stop::Bad(why)) => Err(why),
+            Err(Stop::Help) => Err("help".to_owned()),
+        }
+    }
+
+    /// The same words to a report command and to a monitor subcommand.
+    fn both<T>(report: &str, monitor: &str, get: impl Fn(&Parsed) -> T + Copy) -> [Read<T>; 2] {
+        let specs: Vec<Spec> = INSPECT.into_iter().chain(DEFAULT).collect();
+        [
+            told(flags::parse(&specs, &words(report)), get),
+            told(shuck_monitor::cli::parse_flags("events", &words(monitor)), get),
+        ]
+    }
+
+    #[test]
+    fn a_flag_means_the_same_to_a_report_and_to_the_monitor() {
+        // A switch, in every spelling Go takes and a few it refuses.
+        for (spelling, want) in [
+            ("--json", Some(true)),
+            ("-json", Some(true)),
+            ("\u{2014}json", Some(true)),
+            ("\u{2013}json", Some(true)),
+            ("--json=true", Some(true)),
+            ("--json=TRUE", Some(true)),
+            ("--json=T", Some(true)),
+            ("--json=1", Some(true)),
+            ("--json=false", Some(false)),
+            ("--json=0", Some(false)),
+            ("", Some(false)),
+            ("--json=yes", None),
+            ("--json=on", None),
+            ("--json=", None),
+        ] {
+            let [report, monitor] = both(spelling, spelling, |p| p.on("json"));
+            assert_eq!(report, monitor, "{spelling}");
+            assert_eq!(report.clone().ok(), want, "{spelling}: {report:?}");
+        }
+
+        // A duration: `--interval` there, `--wait` here.
+        for (value, want) in [
+            ("1h30m", Some(5_400_000)),
+            ("90s", Some(90_000)),
+            ("1.5h", Some(5_400_000)),
+            ("250ms", Some(250)),
+            ("500000us", Some(500)),
+            ("+1s", Some(1000)),
+            ("0", Some(0)),
+            ("5", None),
+            ("1x", None),
+            ("-1s", None),
+        ] {
+            let report =
+                told(flags::parse(&DEFAULT, &words(&format!("--interval {value}"))), |p| {
+                    p.time("interval").as_millis()
+                });
+            let monitor = told(
+                shuck_monitor::cli::parse_flags("events", &words(&format!("--wait={value}"))),
+                |p| p.time("wait").as_millis(),
+            );
+            assert_eq!(report.clone().ok(), want, "{value}: {report:?}");
+            assert_eq!(monitor.clone().ok(), want, "{value}: {monitor:?}");
+            // The mistake is worded the same but for the flag's name.
+            if let (Err(there), Err(here)) = (report, monitor) {
+                assert_eq!(there.replace("-interval", "-wait"), here, "{value}");
+            }
+        }
+
+        // A flag neither has, and one that lost its value.
+        for spelling in ["--nope", "--nope=1", "--context", "---json"] {
+            let [report, monitor] = both(spelling, &spelling.replace("context", "limit"), |_| ());
+            let report = report.map_err(|why| why.replace("-context", "-limit"));
+            assert!(report.is_err(), "{spelling}");
+            assert_eq!(report, monitor, "{spelling}");
+        }
+    }
 }

@@ -9,6 +9,7 @@ pub mod action;
 pub mod classify;
 pub mod distil;
 pub mod files;
+pub mod flags;
 pub mod golang;
 pub mod jsonout;
 pub mod logs;

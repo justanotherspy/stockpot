@@ -13,7 +13,10 @@ use color_eyre::{
 };
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
-use shuck_core::plain::{self, one_line, plain};
+use shuck_core::{
+    flags::{self, Kind, Parsed, Spec, Stop, go_duration},
+    plain::{self, one_line, plain},
+};
 use shuck_gh::token;
 
 use crate::{
@@ -62,16 +65,16 @@ pub fn run(args: Vec<OsString>) -> i32 {
     } else {
         String::new()
     };
-    let result = match sub.as_str() {
-        "" | "status" => status(&args),
-        "watch" => watch(&args),
-        "unwatch" => unwatch(&args),
-        "events" => events(&args),
-        "stream" => stream(&args),
-        "poke" => poke(&args),
-        "stop" => stop(&args),
-        "run" | "start" => run_daemon(&args),
-        "log" | "logs" => log(),
+    let run: fn(&Parsed) -> Result<()> = match sub.as_str() {
+        "" | "status" => status,
+        "watch" => watch,
+        "unwatch" => unwatch,
+        "events" => events,
+        "stream" => stream,
+        "poke" => poke,
+        "stop" => stop,
+        "run" | "start" => run_daemon,
+        "log" | "logs" => log,
         "hook" => return hook(&args),
         "help" => return help(),
         other => {
@@ -81,11 +84,20 @@ pub fn run(args: Vec<OsString>) -> i32 {
             return 2;
         }
     };
-    match result {
+    let flags = match parse_flags(&sub, &args) {
+        Ok(flags) => flags,
+        Err(Stop::Help) => return help(),
+        // A flag that cannot be read is never guessed at: `--json=yes` taken
+        // for "off" would print text to a program that asked for JSON.
+        Err(Stop::Bad(why)) => {
+            let _ = writeln!(stderr(), "shuck: {}", plain(&why));
+            return 2;
+        }
+    };
+    match run(&flags) {
         Ok(()) => 0,
         // The reader hung up: `| head` is not an error.
         Err(err) if is_broken_pipe(&err) => 0,
-        Err(err) if err.downcast_ref::<Help>().is_some() => help(),
         Err(err) => {
             // An error quotes what it could not read or what GitHub answered.
             let _ = writeln!(stderr(), "shuck: {}", plain(&format!("{err:#}")));
@@ -103,99 +115,67 @@ fn help() -> i32 {
     0
 }
 
-/// `-h` was given.
-#[derive(Debug)]
-struct Help;
+const JSON: Spec = ("json", Kind::Bool, "JSON with schema_version");
 
-impl std::fmt::Display for Help {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("help requested")
-    }
-}
+/// What a subcommand takes: its flags, and how many words beside them.
+type Takes = (&'static [Spec], usize);
 
-impl std::error::Error for Help {}
+/// A target is one word, or `owner/repo 42`.
+const TARGET: usize = 2;
 
-/// Parsed flags: `-name` or `--name`, a value after `=` or as the next word,
-/// anywhere among the arguments.
-#[derive(Debug, Default)]
-struct Flags {
-    given: Vec<(String, String)>,
-    rest: Vec<String>,
-}
-
-impl Flags {
-    fn parse(args: &[String], switches: &[&str], values: &[&str]) -> Result<Self> {
-        let mut flags = Self::default();
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            if arg == "--" {
-                flags.rest.extend(args.by_ref().cloned());
-                break;
-            }
-            let Some(flag) = arg.strip_prefix('-').filter(|f| !f.is_empty()) else {
-                flags.rest.push(arg.clone());
-                continue;
-            };
-            let flag = flag.strip_prefix('-').unwrap_or(flag);
-            let (name, inline) =
-                flag.split_once('=').map_or((flag, None), |(n, v)| (n, Some(v.to_owned())));
-            if matches!(name, "h" | "help") {
-                return Err(Help.into());
-            }
-            let value = if switches.contains(&name) {
-                inline.unwrap_or_else(|| "true".to_owned())
-            } else if values.contains(&name) {
-                inline
-                    .or_else(|| args.next().cloned())
-                    .ok_or_else(|| eyre!("flag needs an argument: -{name}"))?
-            } else {
-                bail!("flag provided but not defined: -{name}");
-            };
-            flags.given.push((name.to_owned(), value));
+/// The flags and words of each subcommand that has any; `None` for a name
+/// that is not one.
+fn takes(sub: &str) -> Option<Takes> {
+    Some(match sub {
+        "" | "status" => {
+            (&[JSON, ("no-start", Kind::Bool, "do not start the monitor if it is not running")], 0)
         }
-        Ok(flags)
-    }
-
-    fn value(&self, name: &str) -> Option<&str> {
-        self.given.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
-    }
-
-    fn on(&self, name: &str) -> bool {
-        self.value(name).is_some_and(|v| matches!(v, "true" | "1" | "t"))
-    }
-
-    fn duration(&self, name: &str) -> Result<Option<Duration>> {
-        let Some(raw) = self.value(name) else { return Ok(None) };
-        parse_duration(raw)
-            .map(Some)
-            .ok_or_else(|| eyre!("invalid value \"{raw}\" for flag -{name}: not a duration"))
-    }
+        "watch" => (&[JSON], TARGET),
+        "unwatch" | "poke" => (&[], TARGET),
+        "events" => (
+            &[
+                JSON,
+                ("all", Kind::Bool, "the whole retained journal, not just what is new"),
+                ("follow", Kind::Bool, "keep printing events as they arrive"),
+                ("consumer", Kind::Text(READER), "the identity whose cursor advances"),
+                ("limit", Kind::Int(0), "at most this many (0 = no limit)"),
+                ("wait", Kind::Time(Duration::ZERO), "block up to this long when nothing is new"),
+            ],
+            0,
+        ),
+        "stream" => (&[JSON], 0),
+        "run" | "start" => (
+            &[
+                ("detached", Kind::Bool, "log to the monitor's log file and exit when idle"),
+                ("stay", Kind::Bool, "keep running even with nothing left to watch"),
+                ("no-pins", Kind::Bool, "do not audit workflow files for stale action pins"),
+                ("watch-ttl", Kind::Time(Duration::ZERO), "drop watches nobody asks about"),
+                ("token", Kind::Text(""), "GitHub token (overrides GITHUB_TOKEN/GH_TOKEN)"),
+            ],
+            0,
+        ),
+        "stop" | "log" | "logs" => (&[], 0),
+        _ => return None,
+    })
 }
 
-/// Go's duration syntax: `90s`, `1h30m`, `1.5h`, `250ms`, or a bare `0`.
-fn parse_duration(raw: &str) -> Option<Duration> {
-    if raw == "0" {
-        return Some(Duration::ZERO);
+/// Reads the flags of `shuck monitor <sub>` the way [`run`] does, with the
+/// parser every other shuck command uses: the same spellings of a flag, of a
+/// switch's value and of a duration mean the same here as there.
+///
+/// # Errors
+/// [`Stop::Help`] for `-h`; [`Stop::Bad`] for a flag the subcommand does not
+/// have, a value that cannot be read, a word where none is taken, or a name
+/// that is no subcommand.
+pub fn parse_flags(sub: &str, args: &[String]) -> Result<Parsed, Stop> {
+    let Some((specs, words)) = takes(sub) else {
+        return Err(Stop::Bad(format!("unknown subcommand {sub:?}")));
+    };
+    let parsed = flags::parse(specs, args)?;
+    match parsed.rest.get(words) {
+        Some(extra) => Err(Stop::Bad(format!("unexpected argument {extra:?}"))),
+        None => Ok(parsed),
     }
-    let mut rest = raw;
-    let mut total = Duration::ZERO;
-    while !rest.is_empty() {
-        let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
-        let (number, tail) = rest.split_at_checked(digits)?;
-        let unit = tail.find(|c: char| c.is_ascii_digit()).unwrap_or(tail.len());
-        let (unit, tail) = tail.split_at_checked(unit)?;
-        let scale = match unit {
-            "h" => 3600.0,
-            "m" => 60.0,
-            "s" => 1.0,
-            "ms" => 1e-3,
-            _ => return None,
-        };
-        let part = Duration::try_from_secs_f64(number.parse::<f64>().ok()? * scale).ok()?;
-        total = total.checked_add(part)?;
-        rest = tail;
-    }
-    (!raw.is_empty()).then_some(total)
 }
 
 /// The words after the subcommand's flags as something to follow.
@@ -223,8 +203,7 @@ fn say_json<T: Serialize>(body: T) -> Result<()> {
 /// `events` would show.
 const READER: &str = "cli";
 
-fn status(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &["json", "no-start"], &[])?;
+fn status(flags: &Parsed) -> Result<()> {
     let (json, no_start) = (flags.on("json"), flags.on("no-start"));
     let mut client = Client::new()?;
     client.auto_start = !no_start;
@@ -268,16 +247,6 @@ fn with_token<T>(client: &mut Client, call: impl Fn(&Client) -> Result<T>) -> Re
     }
 }
 
-/// `1h2m3s`, the way Go prints a duration of whole seconds.
-fn go_duration(secs: u64) -> String {
-    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    match (h, m) {
-        (0, 0) => format!("{s}s"),
-        (0, _) => format!("{m}m{s}s"),
-        _ => format!("{h}h{m}m{s}s"),
-    }
-}
-
 /// The status as text. A watch's folder, branch and note, a target and its
 /// last error were all named by someone else, so each goes in on one line with
 /// nothing that steers a terminal.
@@ -286,7 +255,7 @@ pub(crate) fn render_status(st: &Status, now: Timestamp) -> String {
         "shuck monitor {} — running (pid {}, up {})",
         one_line(&st.version),
         st.pid,
-        go_duration(st.uptime / 1_000_000_000)
+        go_duration(Duration::from_secs(st.uptime / 1_000_000_000))
     )];
     if st.rate_limit > 0 {
         lines.push(format!("GitHub quota: {}/{} remaining", st.rate_remaining, st.rate_limit));
@@ -325,7 +294,8 @@ fn target_line(t: &TargetStatus, now: Timestamp) -> String {
         let left = next.duration_since(now).as_millis();
         parts.push(match u64::try_from(left) {
             Ok(ms) if ms > 0 => {
-                format!("next check in {}", go_duration(ms.saturating_add(500) / 1000))
+                let secs = Duration::from_secs(ms.saturating_add(500) / 1000);
+                format!("next check in {}", go_duration(secs))
             }
             _ => "checking now".to_owned(),
         });
@@ -336,8 +306,7 @@ fn target_line(t: &TargetStatus, now: Timestamp) -> String {
     parts.join(" · ")
 }
 
-fn watch(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &["json"], &[])?;
+fn watch(flags: &Parsed) -> Result<()> {
     let spec = spec(&flags.rest)?;
     let stored = with_token(&mut Client::new()?, |c| c.watch(spec.clone()))?;
     match stored {
@@ -350,21 +319,18 @@ fn watch(args: &[String]) -> Result<()> {
     }
 }
 
-fn unwatch(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &[], &[])?;
+fn unwatch(flags: &Parsed) -> Result<()> {
     let spec = spec(&flags.rest)?;
     passive()?.unwatch(&spec.id)?;
     say(&format!("stopped watching {}", one_line(&spec.id)))
 }
 
-fn poke(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &[], &[])?;
+fn poke(flags: &Parsed) -> Result<()> {
     let id = if flags.rest.is_empty() { String::new() } else { spec(&flags.rest)?.id };
     say(&one_line(&passive()?.poke(&id)?))
 }
 
-fn stop(args: &[String]) -> Result<()> {
-    Flags::parse(args, &[], &[])?;
+fn stop(_: &Parsed) -> Result<()> {
     let stopped = passive()?.stop().is_ok();
     say(if stopped { "shuck monitor: stopped" } else { "shuck monitor: not running" })
 }
@@ -372,7 +338,7 @@ fn stop(args: &[String]) -> Result<()> {
 /// Prints the daemon's log. It holds titles and error texts written by others,
 /// and lines from before the daemon kept them clean, so it is never copied to
 /// the terminal as it is.
-fn log() -> Result<()> {
+fn log(_: &Parsed) -> Result<()> {
     let Ok(file) = std::fs::File::open(Paths::new(&dir()?).log) else {
         return say("shuck monitor: no log yet");
     };
@@ -393,9 +359,8 @@ fn hook(args: &[String]) -> i32 {
     0
 }
 
-fn events(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &["json", "all", "follow"], &["consumer", "limit", "wait"])?;
-    let wait = flags.duration("wait")?.unwrap_or_default();
+fn events(flags: &Parsed) -> Result<()> {
+    let wait = flags.time("wait");
     let follow = flags.on("follow");
     if follow && !wait.is_zero() {
         bail!(
@@ -403,11 +368,11 @@ fn events(args: &[String]) -> Result<()> {
              it"
         );
     }
-    let limit = flags.value("limit").map_or(Ok(0), |raw| {
-        raw.parse().map_err(|_| eyre!("invalid value \"{raw}\" for flag -limit: not a number"))
+    let limit = usize::try_from(flags.int("limit")).map_err(|_| {
+        eyre!("invalid value \"{}\" for flag -limit: not a count", flags.int("limit"))
     })?;
     let request = Request {
-        consumer: flags.value("consumer").unwrap_or(READER).to_owned(),
+        consumer: flags.text("consumer"),
         limit,
         all: flags.on("all"),
         ..Request::default()
@@ -478,8 +443,7 @@ fn emit_events(events: &[Event], json: bool) -> Result<()> {
 /// What a plugin monitor runs: registers the session's tree and prints every
 /// event for it. A stream that cannot run says so once and exits 0, because a
 /// failure in a notification is a problem the session cannot act on.
-fn stream(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &["json"], &[])?;
+fn stream(flags: &Parsed) -> Result<()> {
     if std::env::var_os("SHUCK_MONITOR_DISABLE").is_some_and(|v| !v.is_empty()) {
         return Ok(());
     }
@@ -546,8 +510,7 @@ fn stand_down(err: &color_eyre::Report, json: bool) -> Result<()> {
 }
 
 /// Runs the daemon in this process.
-fn run_daemon(args: &[String]) -> Result<()> {
-    let flags = Flags::parse(args, &["detached", "stay", "no-pins"], &["watch-ttl", "token"])?;
+fn run_daemon(flags: &Parsed) -> Result<()> {
     let detached = flags.on("detached");
     // The log is opened before anything can fail: a detached daemon has no other
     // way to say why it did not start.
@@ -564,12 +527,11 @@ fn run_daemon(args: &[String]) -> Result<()> {
         if passive()?.call(&Request { op: Op::Ping, ..Request::default() }).is_ok() {
             return Err(AlreadyRunning.into());
         }
-        let token = token::resolve(flags.value("token").unwrap_or(""))?;
-        let watch_ttl = match flags.duration("watch-ttl")? {
+        let token = token::resolve(&flags.text("token"))?;
+        let watch_ttl = match flags.time("watch-ttl") {
             // Zero on the command line means never, and never is negative below.
-            Some(d) if d.is_zero() => SignedDuration::from_secs(-1),
-            Some(d) => SignedDuration::try_from(d)?,
-            None => SignedDuration::ZERO,
+            d if d.is_zero() && flags.given("watch-ttl") => SignedDuration::from_secs(-1),
+            d => SignedDuration::try_from(d)?,
         };
         let client = shuck_gh::gh::Client::new(&token);
         let opts = Options {
@@ -610,26 +572,52 @@ mod tests {
 
     #[test]
     fn flags_are_read_the_way_go_reads_them_and_anywhere() {
-        let args = words("--json o/r 7 -limit=3 --wait 1h30m");
-        let flags = Flags::parse(&args, &["json"], &["limit", "wait"]).unwrap();
+        let flags = parse_flags("events", &words("--json -limit=3 --wait 1h30m")).unwrap();
+        assert!(flags.on("json") && !flags.on("all"));
+        assert_eq!((flags.int("limit"), flags.time("wait")), (3, Duration::from_secs(5400)));
+        assert_eq!(flags.text("consumer"), READER);
+        let flags = parse_flags("watch", &words("o/r --json 7")).unwrap();
         assert!(flags.on("json"));
         assert_eq!(flags.rest, ["o/r", "7"]);
-        assert_eq!(flags.value("limit"), Some("3"));
-        assert_eq!(flags.duration("wait").unwrap(), Some(Duration::from_secs(5400)));
-        assert!(Flags::parse(&words("--nope"), &[], &[]).is_err());
-        assert!(Flags::parse(&words("--wait"), &[], &["wait"]).is_err());
+        // No subcommand is the status.
+        assert!(parse_flags("", &words("-no-start")).unwrap().on("no-start"));
+        // Zero asked for is not the zero nobody asked for.
+        assert!(parse_flags("run", &words("--watch-ttl 0")).unwrap().given("watch-ttl"));
+        assert!(!parse_flags("run", &[]).unwrap().given("watch-ttl"));
+        assert_eq!(parse_flags("stop", &words("-h")).unwrap_err(), Stop::Help);
     }
 
     #[test]
-    fn durations_follow_go() {
-        for (raw, ms) in [("0", 0), ("90s", 90_000), ("1.5h", 5_400_000), ("250ms", 250)] {
-            assert_eq!(parse_duration(raw), Some(Duration::from_millis(ms)), "{raw}");
-        }
-        for raw in ["", "5", "h", "5x", "1.2.3s"] {
-            assert_eq!(parse_duration(raw), None, "{raw}");
-        }
-        assert_eq!(go_duration(59), "59s");
-        assert_eq!(go_duration(3600), "1h0m0s");
+    fn what_cannot_be_read_is_a_usage_error_and_never_a_guess() {
+        let bad = |sub: &str, line: &str| match parse_flags(sub, &words(line)) {
+            Err(Stop::Bad(why)) => why,
+            other => format!("{other:?}"),
+        };
+        // These used to mean "off", and the caller got text for JSON.
+        assert_eq!(
+            bad("status", "--json=yes"),
+            "invalid boolean value \"yes\" for -json: parse error"
+        );
+        assert!(parse_flags("status", &words("--json=TRUE")).unwrap().on("json"));
+        // A dash a phone or a chat window wrote is the flag it was meant as,
+        // not a word to follow as a folder.
+        assert!(parse_flags("watch", &words("\u{2014}json")).unwrap().on("json"));
+        assert_eq!(bad("status", "--nope"), "flag provided but not defined: -nope");
+        assert_eq!(bad("events", "--wait"), "flag needs an argument: -wait");
+        assert_eq!(bad("events", "--wait 5"), "invalid value \"5\" for flag -wait: parse error");
+        assert_eq!(bad("events", "--limit x"), "invalid value \"x\" for flag -limit: parse error");
+        // A word where none is taken was dropped without a word.
+        assert_eq!(bad("status", "o/r"), "unexpected argument \"o/r\"");
+        assert_eq!(bad("events", "--json later"), "unexpected argument \"later\"");
+        assert_eq!(bad("log", "--follow"), "flag provided but not defined: -follow");
+        assert_eq!(bad("watch", "o/r 7 8"), "unexpected argument \"8\"");
+        assert_eq!(bad("hook", ""), "unknown subcommand \"hook\"");
+
+        // And the command answers 2 before it has asked the monitor anything.
+        let run_with = |line: &str| run(words(line).into_iter().map(OsString::from).collect());
+        assert_eq!(run_with("status --json=yes"), 2);
+        assert_eq!(run_with("stop now"), 2);
+        assert_eq!(run_with("stream --jsno"), 2);
     }
 
     #[test]
