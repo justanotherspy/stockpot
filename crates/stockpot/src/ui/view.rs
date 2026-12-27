@@ -73,6 +73,10 @@ pub struct Run {
     pub tag: &'static str,
     /// Whether ending well is worth confetti.
     pub party: bool,
+    /// Whether it stays out of sight: for a command that takes a moment and
+    /// asks nothing. It is shown after all when it fails, and ctrl-o shows
+    /// it at any time.
+    pub quiet: bool,
 }
 
 /// A question with a yes and a no, asked before anything is changed.

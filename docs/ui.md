@@ -110,6 +110,10 @@ from the shared snapshot.
   machine it returns `Act::Ask`, and on `Reply::Yes` with its tag,
   `Act::Run`. `kit::plan::PlanList` does the list, the choosing and the
   question.
+- **A small change runs quietly.** A command that takes a moment and
+  asks nothing (`Run { quiet: true, .. }`) stays out of sight: the page
+  stays where it is and a message says how it went. It is shown after all
+  when it fails. It still comes after an `Ask`.
 - **Tags** on `Ask`, `Pick`, `Prompt` and `Run` are unique in the screen
   and begin with the page's name: `software.updates.apply`. A reply goes
   to every page in the tab, so a page ignores tags it does not know.

@@ -415,8 +415,8 @@ impl Shell {
         match Term::start(&program, &run.args, &dir, &run.env, self.term_size()) {
             Ok(term) => {
                 self.world.running = Some(run.title.clone());
+                self.job_shown = !run.quiet;
                 self.job = Some(Job { term, run, line, origin, told: false });
-                self.job_shown = true;
             }
             Err(e) => {
                 self.say(format!("Cannot start {}: {e}", program.display()), Tone::Bad);
@@ -924,6 +924,10 @@ impl Shell {
                     self.say(format!("{title}: exit code {code}{why}"), Tone::Bad);
                 }
                 None => self.say(format!("{title}: ended by a signal"), Tone::Bad),
+            }
+            // A quiet command that failed has something to say after all.
+            if code != Some(0) && !stopped && self.job.as_ref().is_some_and(|job| job.run.quiet) {
+                self.job_shown = true;
             }
             // Whatever it did, the machine may look different now.
             self.refresh();
@@ -1614,6 +1618,34 @@ mod tests {
         assert!(shell.job.is_none());
         assert!(drawn(&mut shell, 100, 20).contains("Cannot start /no/such/program"));
         assert_eq!(first.borrow().replies, [Reply::Ran("page.ran", None)]);
+    }
+
+    #[test]
+    fn a_quiet_command_stays_out_of_sight_unless_it_fails() {
+        let (mut shell, first, _) = shell();
+        let quiet = |script: &str| Run {
+            title: "tidy".into(),
+            program: Some("/bin/sh".into()),
+            args: vec!["-c".into(), script.into()],
+            tag: "page.ran",
+            quiet: true,
+            ..Run::default()
+        };
+        shell.apply(Act::Run(quiet("echo fine")), Origin::View(0, 0));
+        assert!(shell.running() && !shell.job_shown);
+        finish(&mut shell);
+        assert!(!shell.job_shown);
+        assert!(drawn(&mut shell, 100, 20).contains("tidy: done"));
+
+        shell.apply(Act::Run(quiet("echo it broke; exit 3")), Origin::View(0, 0));
+        finish(&mut shell);
+        assert!(shell.job_shown, "a failure is shown");
+        let text = drawn(&mut shell, 100, 20);
+        assert!(text.contains("it broke"), "{text}");
+        assert_eq!(
+            first.borrow().replies,
+            [Reply::Ran("page.ran", Some(0)), Reply::Ran("page.ran", Some(3))]
+        );
     }
 
     #[test]
