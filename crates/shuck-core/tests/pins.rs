@@ -186,6 +186,37 @@ fn workflow_files_reads_only_what_github_reads() {
     }
 }
 
+/// Sparse files of the largest size cost no disk, so a checkout can hold any
+/// number of them: the read stops at a total and says so, and never hands back
+/// the files it got to as if they were all of them.
+#[test]
+fn workflow_files_are_held_up_to_a_total_and_never_in_part() {
+    const LARGEST: u64 = 1 << 20;
+    let sparse = |root: &Path, count: usize| {
+        let dir = root.join(".github/workflows");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..count {
+            fs::File::create(dir.join(format!("w{i:03}.yml"))).unwrap().set_len(LARGEST).unwrap();
+        }
+    };
+
+    let within = tempfile::tempdir().unwrap();
+    sparse(within.path(), 3);
+    assert_eq!(pins::workflow_files(within.path()).unwrap().len(), 3);
+
+    let past = tempfile::tempdir().unwrap();
+    sparse(past.path(), 40);
+    // Only the count is kept of an answer, so that a failure here does not
+    // print the megabytes that were read.
+    let refused = pins::workflow_files(past.path()).map(|files| files.len());
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("more than 32 MiB together"), "{refused}");
+    assert!(refused.contains(".github/workflows/w032.yml"), "{refused}");
+    let report = pins::repository(past.path(), None).map(|report| report.findings.len());
+    let report = report.unwrap_err().to_string();
+    assert!(report.contains("more than 32 MiB together"), "{report}");
+}
+
 /// Answers from a fixed tag table and records every call.
 #[derive(Default)]
 struct Fake {

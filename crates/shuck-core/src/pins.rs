@@ -281,6 +281,12 @@ pub fn is_sha(r: &str) -> bool {
 /// The largest file [`workflow_files`] reads.
 const MAX_WORKFLOW_FILE_SIZE: u64 = 1 << 20;
 
+/// The most [`workflow_files`] holds, every file together. The checkout may be
+/// an archive someone else packed, and a file of the largest size costs no
+/// disk when it is sparse: without this a thousand of them are a gigabyte of
+/// memory. Real repositories keep well under a tenth of it.
+const MAX_WORKFLOW_BYTES: u64 = 32 << 20;
+
 /// The spellings GitHub accepts for an action manifest.
 const ACTION_MANIFESTS: [&str; 2] = ["action.yml", "action.yaml"];
 
@@ -289,21 +295,24 @@ const ACTION_MANIFESTS: [&str; 2] = ["action.yml", "action.yaml"];
 /// directory is not an error and an oversized file is skipped.
 ///
 /// # Errors
-/// When a directory or file exists but cannot be read.
+/// When a directory or file exists but cannot be read, and when the files
+/// together are more than is held at once: a part of them would read as a
+/// checkout with fewer references than it has.
 pub fn workflow_files(root: impl AsRef<Path>) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     let root = root.as_ref();
     let mut out = BTreeMap::new();
+    let mut left = MAX_WORKFLOW_BYTES;
     for name in dir_entries(root, ".github/workflows", false)? {
         if is_yaml(&name) {
-            add_file(&mut out, root, format!(".github/workflows/{name}"))?;
+            add_file(&mut out, &mut left, root, format!(".github/workflows/{name}"))?;
         }
     }
     for name in ACTION_MANIFESTS {
-        add_file(&mut out, root, name.to_owned())?;
+        add_file(&mut out, &mut left, root, name.to_owned())?;
     }
     for dir in dir_entries(root, ".github/actions", true)? {
         for name in ACTION_MANIFESTS {
-            add_file(&mut out, root, format!(".github/actions/{dir}/{name}"))?;
+            add_file(&mut out, &mut left, root, format!(".github/actions/{dir}/{name}"))?;
         }
     }
     Ok(out)
@@ -328,12 +337,27 @@ fn dir_entries(root: &Path, rel: &str, dirs: bool) -> Result<Vec<String>, Error>
     Ok(names)
 }
 
-fn add_file(out: &mut BTreeMap<String, Vec<u8>>, root: &Path, rel: String) -> Result<(), Error> {
+/// Reads `root/rel` into `out` and takes its size off `left`, the bytes that
+/// may still be held.
+fn add_file(
+    out: &mut BTreeMap<String, Vec<u8>>,
+    left: &mut u64,
+    root: &Path,
+    rel: String,
+) -> Result<(), Error> {
     // A link can lead to a pipe or a device, which never ends, and the file
     // can be swapped for one after any check of its path: the read itself
     // refuses what is not a regular file of a sane size.
     match files::read_regular(&root.join(&rel), MAX_WORKFLOW_FILE_SIZE) {
         Ok(Some(data)) => {
+            let size = u64::try_from(data.len()).unwrap_or(u64::MAX);
+            *left = left.checked_sub(size).ok_or_else(|| {
+                Error::new(format!(
+                    "the workflow and action files are more than {} MiB together ({rel} is past \
+                     it); they are not read in part, so nothing is said about them",
+                    MAX_WORKFLOW_BYTES >> 20
+                ))
+            })?;
             out.insert(rel, data);
             Ok(())
         }
