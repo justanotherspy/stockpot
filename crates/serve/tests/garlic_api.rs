@@ -413,9 +413,11 @@ async fn daily_rollover_archives_previous_day() {
     // Day 1: ten minutes.
     post(&h.app, "/v1/intervals", span("a", "agent", 1000.0, 1600.0)).await;
 
-    // Cross into the next day and read state back.
+    // Cross into the next day and read state back. The wall clock and the
+    // Unix time move by the same day: what is stored is from before the new
+    // day began only if both say so.
     h.clock.set_local(local_at(2026, 3, 17, 12, 0));
-    h.clock.advance_secs(660.0);
+    h.clock.advance_secs(86_400.0);
     let (status, body) =
         call(&h.app, Method::GET, "/v1/state?reset_hour=2", Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -523,6 +525,55 @@ async fn machines_more_than_a_day_apart_share_a_day_and_do_not_end_one_anothers(
         assert_eq!(body["state"]["history"], json!([]), "{round}");
         assert_eq!(body["crossed_threshold"], Value::Null, "{round}");
     }
+}
+
+/// A laptop eight hours behind UTC and a cloud session on UTC, both with the
+/// default reset hour of two. The laptop's 15th runs on for eight hours after
+/// the cloud's 16th began.
+#[tokio::test]
+async fn a_day_another_machine_ends_is_not_counted_again_in_the_new_one() {
+    let h = server_on_utc(local_at(2026, 3, 16, 3, 30), false);
+    let midnight = h.clock.now_unix() - 12_600.0;
+    let push = |offset_hours: i32, intervals: Value| {
+        let body = json!({
+            "utc_offset_seconds": offset_hours * 3600,
+            "check_nudges": true,
+            "intervals": intervals,
+        });
+        post(&h.app, "/v1/intervals", body)
+    };
+    // The laptop has worked since midnight, UTC, and sends its whole day.
+    let laptop = || {
+        let now = h.clock.now_unix();
+        push(
+            -8,
+            json!([{ "session_id": "laptop", "kind": "agent", "start": midnight, "end": now }]),
+        )
+    };
+    let (_, body) = laptop().await;
+    assert_eq!(body["state"]["date"], "2026-03-15");
+    assert_eq!(body["state"]["accumulated_minutes"], 210.0);
+    assert_eq!(body["crossed_threshold"], 210);
+
+    // The cloud's first prompt of its 16th, which began at two. The hour and
+    // a half the laptop has worked since then is the new day's, and nobody is
+    // nudged for it again.
+    let yesterday = json!([{ "date": "2026-03-15", "minutes": 120.0 }]);
+    h.set_utc(local_at(2026, 3, 16, 3, 31));
+    let (_, body) = push(0, json!([])).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["history"], yesterday);
+    assert_eq!(body["state"]["accumulated_minutes"], 90.0);
+    assert_eq!(body["state"]["nudges_given"], json!([30, 60, 90]));
+    assert_eq!(body["crossed_threshold"], Value::Null);
+
+    // The laptop is still in its 15th and sends that whole day again.
+    h.set_utc(local_at(2026, 3, 16, 3, 35));
+    let (_, body) = laptop().await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["history"], yesterday);
+    assert_eq!(body["state"]["accumulated_minutes"], 95.0);
+    assert_eq!(body["crossed_threshold"], Value::Null);
 }
 
 #[tokio::test]

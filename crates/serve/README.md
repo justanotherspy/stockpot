@@ -79,6 +79,11 @@ put two machines' days up to three dates apart, and a date further ahead than
 that is taken for a wrong clock and closed. What a machine that is behind sends
 from before the day began was yesterday's, and is left out of today.
 
+A new day begins at the `reset_hour` of the machine that starts it, which can
+be hours before its first request. What other machines had already sent of
+those hours moves into the new day with it, and only the time before goes into
+the history, so no minute is counted in two days.
+
 ### The API
 
 Every `/v1` request carries `Authorization: Bearer <token>`. The token is

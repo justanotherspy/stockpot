@@ -3,9 +3,10 @@
 //!
 //! This began as garlic-backend's engine and has changed since: a day follows
 //! a clock that a request can bring with it, a stored day ahead of the
-//! sender's is kept, and a merge leaves out what is from before the day
-//! began. The event half is gone. Every garlic since 0.3.2 accounts time
-//! itself and sends closed intervals, so the server opens and closes none.
+//! sender's is kept, a day that ends is split where the new one began, and a
+//! merge leaves out what is from before the day began. The event half is
+//! gone. Every garlic since 0.3.2 accounts time itself and sends closed
+//! intervals, so the server opens and closes none.
 //!
 //! The rules garlic itself goes by are not written out again here. The sweep
 //! that unions intervals is [`garlic::intervals`], and when a stored day still
@@ -197,20 +198,46 @@ const DAYS_APART: u32 = 3;
 /// [`day::stands_within`] says when a day is not over: a date ahead of the
 /// sender's today is kept, since clients may differ in `reset_hour` or in time
 /// zone, and the one whose day begins later must not throw the day away. Such
-/// a sender is behind by up to [`DAYS_APART`] days, and must never move the
+/// a sender is behind by up to `DAYS_APART` days, and must never move the
 /// date back: two that took turns at it would close the day at every request,
 /// each time adding its total to the history again.
+///
+/// The new day begins when the sender's does, which can be hours before this
+/// request. A machine whose own day ends later sent its work of those hours
+/// while the old day still stood, and will send it again as part of the day
+/// it is still in. So what is stored is split there: the time before goes
+/// into the history, the time since is the new day's. A threshold that time
+/// still reaches, and that was nudged for, stays given.
 pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
-    let today = current_date(config.reset_hour, clock);
-    if day::stands_within(&state.date, &today, DAYS_APART) {
+    let today = today(config.reset_hour, clock);
+    if day::stands_within(&state.date, &today.to_string(), DAYS_APART) {
         return false;
     }
+    let began = start_of(today, config.reset_hour, clock);
+    let stored = std::mem::take(&mut state.intervals);
+    // A total with no intervals behind it is all there is to go by.
+    let mut closed = state.accumulated_minutes;
+    let mut since = Vec::new();
+    if !stored.is_empty() {
+        let mut before = Vec::new();
+        for iv in stored {
+            push_interval(&mut before, Interval { end: iv.end.min(began), ..iv.clone() });
+            push_interval(&mut since, Interval { start: iv.start.max(began), ..iv });
+        }
+        closed = breakdown(&before).total;
+    }
     let mut history = std::mem::take(&mut state.history);
-    day::close(&mut history, &state.date, state.accumulated_minutes);
+    day::close(&mut history, &state.date, closed);
+    let minutes = breakdown(&since).total;
+    let mut nudges_given = std::mem::take(&mut state.nudges_given);
+    nudges_given.retain(|&threshold| minutes > 0.0 && minutes >= threshold as f64);
     *state = State {
-        date: today,
+        date: today.to_string(),
+        accumulated_minutes: minutes,
+        nudges_given,
         history,
-        day_began: Some(day_start(config.reset_hour, clock)),
+        intervals: since,
+        day_began: Some(began),
         ..State::default()
     };
     true
@@ -670,9 +697,15 @@ mod tests {
 
     /// A server on UTC whose clock reads `at`.
     fn server_on_utc(at: DateTime) -> Arc<FixedClock> {
-        let server = Arc::new(FixedClock::new(unix_of(at, &TimeZone::UTC)));
-        server.set_local(at);
+        let server = Arc::new(FixedClock::new(0.0));
+        turn_to(&server, at);
         server
+    }
+
+    /// Move a server on UTC to `at`.
+    fn turn_to(server: &FixedClock, at: DateTime) {
+        server.set_unix(unix_of(at, &TimeZone::UTC));
+        server.set_local(at);
     }
 
     /// Kiritimati is 14 hours ahead of UTC and Baker Island 12 behind: for two
@@ -717,6 +750,47 @@ mod tests {
             assert_eq!(!apply_rollover(&mut state, &config(), &clock), stands, "{stored}");
             assert_eq!(state.date == stored, stands, "{stored}");
         }
+    }
+
+    /// A laptop eight hours behind UTC and a machine on UTC, both with a reset
+    /// hour of two: the laptop's 15th runs on for eight hours after the other
+    /// machine's 16th began.
+    #[test]
+    fn a_day_another_machine_ends_keeps_what_was_already_sent_of_the_new_one() {
+        let at = |hour, minute| jiff::civil::date(2026, 3, 16).at(hour, minute, 0, 0);
+        let server = server_on_utc(at(3, 30));
+        let laptop = ClientClock::new(server.clone(), -8 * 3600).unwrap();
+        assert_eq!(current_date(2, &laptop), "2026-03-15");
+        let midnight = unix_of(at(0, 0), &TimeZone::UTC);
+        let whole_day = |until: f64| vec![interval("laptop", midnight, until)];
+        let mut state = State { date: "2026-03-15".to_string(), ..State::default() };
+
+        // Half past three: the laptop has worked since midnight, and says so.
+        let sent = whole_day(server.now_unix());
+        let nudge = merge_intervals(&mut state, &config(), sent, true, &laptop).0;
+        assert_eq!((state.accumulated_minutes, nudge), (210.0, Some(180)));
+
+        // A minute later the other machine begins the 16th, which is an hour
+        // and a half old. The two hours before it are the 15th's.
+        turn_to(&server, at(3, 31));
+        assert!(apply_rollover(&mut state, &config(), server.as_ref()));
+        assert_eq!(state.date, "2026-03-16");
+        let closed = [HistoryEntry { date: "2026-03-15".to_string(), minutes: 120.0 }];
+        assert_eq!(state.history, closed);
+        assert_eq!(state.accumulated_minutes, 90.0);
+        let since_two = interval("laptop", midnight + 7200.0, midnight + 12_600.0);
+        assert_eq!(state.intervals, [since_two]);
+        assert_eq!(state.day_began, Some(midnight + 7200.0));
+        assert_eq!(state.nudges_given, [60]);
+
+        // The laptop, still in its 15th, sends that whole day again. No
+        // minute is in both days, and no nudge is given twice.
+        turn_to(&server, at(3, 35));
+        assert!(!apply_rollover(&mut state, &config(), &laptop));
+        let sent = whole_day(server.now_unix());
+        let nudge = merge_intervals(&mut state, &config(), sent, true, &laptop).0;
+        assert_eq!((state.accumulated_minutes, nudge), (95.0, None));
+        assert_eq!(state.history, closed);
     }
 
     #[test]
