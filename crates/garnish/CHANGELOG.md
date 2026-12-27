@@ -15,6 +15,12 @@ file's section for it. `WORKLOG.md` holds the day-by-day detail.
   `remote-…`, `credential-…` or `http-…`, when the remote's address has
   the `<helper>::` form, or when the remote is a remote group (whose
   remotes git fetches with their own `uploadpack`).
+- Your credential helpers no longer answer over a connection the
+  repository describes. A repository whose own config sets any `http.*`
+  key (a proxy, `sslVerify`, `curloptResolve`, a cookie file) or
+  `remote.<name>.proxy` is not fetched on the timer, and `garnish doctor`
+  names the key. Set such a key in your own git config instead (for one
+  host: `http.<url>.proxy`).
 - Your own `GIT_ALLOW_PROTOCOL` only narrows the transports of the fetch
   (`file`, `https`, `http`, `ssh`): a list widened for another tool no
   longer lets a `git://` remote start the repository's `core.gitProxy`.

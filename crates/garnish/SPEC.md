@@ -1324,9 +1324,14 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   --show-scope --includes --list`, git 2.26) and for the remote's address
   (`git ls-remote --get-url`), and the fetch is not run when the
   repository's own config (scope `local` or `worktree`, files they include)
-  holds `remote.<name>.vcs` or an alias named `remote-…`, `credential-…` or
-  `http-…`, when the remote is a remote group, or when its address has the
-  `<helper>::` form. A helper that is not installed is looked up as an
+  holds `remote.<name>.vcs`, an alias named `remote-…`, `credential-…` or
+  `http-…`, any `http.*` key or `remote.<name>.proxy` (`proxyAuthMethod`
+  too), when the remote is a remote group, or when its address has the
+  `<helper>::` form. The `http.*` section and the proxy say how the remote
+  is reached (which proxy, whether the certificate is checked, which
+  address a host name stands for, cookies, headers), and the user's own
+  credential helpers answer over that connection, so only the user's own
+  config may say it. A helper that is not installed is looked up as an
   alias, a shell command in that file (`git remote-file` and `git
   remote-ssh` never are installed, and the user's own credential helper may
   not be); a group's remotes are fetched with their own `uploadpack`. The

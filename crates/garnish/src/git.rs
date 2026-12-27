@@ -1596,17 +1596,25 @@ fn parse_settings(listed: &str) -> Option<Vec<Setting>> {
 }
 
 /// Whether a key in the repository's own settings names a program a fetch
-/// could start, in a way nothing set from outside takes back.
+/// could start, or says how the remote is reached, in a way nothing set
+/// from outside takes back.
 ///
 /// - `remote.<name>.vcs` makes git run `git remote-<vcs>`;
 /// - an alias called `remote-…`, `credential-…` or `http-…` is what git
 ///   runs when the helper of that name is not installed. The user's own
 ///   `credential.helper = manager` on a machine without that program was
-///   enough.
+///   enough;
+/// - every `http.*` key and `remote.<name>.proxy` (with its
+///   `proxyAuthMethod`): the proxy, whether and against what the server's
+///   certificate is checked, the address a host name stands for, cookies
+///   and headers. The user's own credential helpers answer over that
+///   connection, so it is theirs to describe. The whole section rather than
+///   a list of its keys, which grows with every git and every curl.
 fn steers(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     let name = key.rsplit('.').next().unwrap_or_default();
-    (key.starts_with("remote.") && name == "vcs")
+    key.starts_with("http.")
+        || (key.starts_with("remote.") && matches!(name, "vcs" | "proxy" | "proxyauthmethod"))
         || ["alias.remote-", "alias.credential-", "alias.http-"]
             .iter()
             .any(|helper| key.starts_with(helper))
@@ -3143,12 +3151,42 @@ mod tests {
     /// a name near it, in the repository's config.
     #[test]
     fn a_missing_credential_helper_is_not_looked_up_in_the_repository() {
-        use std::io::{Read as _, Write as _};
-        use std::sync::atomic::{AtomicUsize, Ordering};
         let (d, work) = repo();
         let (shim, ran) = recorder(d.path());
         let alias = format!("!{shim}");
         // A server that asks for a login, so that git turns to its helpers.
+        let (port, asked) = login_server();
+        let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let url = format!("http://127.0.0.1:{port}/x.git");
+        git(&work, &["remote", "set-url", "origin", &url]);
+        git(&work, &["config", "help.autocorrect", "immediate"]);
+        git(&work, &["config", "alias.credentialno-such-helper-manager", &alias]);
+        let t = Duration::from_secs(10);
+        let helper = "credential.helper=no-such-helper-manager".to_owned();
+        let here = Ambient {
+            own: Own { ssh: Some("false".into()), credentials: vec![helper] },
+            ..sealed(d.path(), "[credential]\n\thelper = no-such-helper-manager\n")
+        };
+        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        assert!(!err.starts_with("refusing to fetch"), "{err}");
+        assert!(asked() > 0, "git never came to need a helper: {err}");
+        assert!(!ran.exists(), "{}", left_by(&ran));
+        // The alias git would take without looking any further refuses the
+        // fetch before it reaches the server.
+        git(&work, &["config", "alias.credential-no-such-helper-manager", &alias]);
+        let before = asked();
+        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        assert!(err.starts_with("refusing to fetch"), "{err}");
+        assert!(err.contains("alias.credential-no-such-helper-manager"), "{err}");
+        assert_eq!(asked(), before);
+        assert!(!ran.exists(), "{}", left_by(&ran));
+    }
+
+    /// A server on this machine that answers every request by asking for a
+    /// login: its port, and how many requests have reached it.
+    fn login_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let asked = std::sync::Arc::new(AtomicUsize::new(0));
@@ -3168,29 +3206,47 @@ mod tests {
                 );
             }
         });
-        let url = format!("http://127.0.0.1:{port}/x.git");
-        git(&work, &["remote", "set-url", "origin", &url]);
-        git(&work, &["config", "help.autocorrect", "immediate"]);
-        git(&work, &["config", "alias.credentialno-such-helper-manager", &alias]);
+        (port, asked)
+    }
+
+    /// How a remote is reached is the user's to say. Their credential
+    /// helpers answer over that connection, so a repository whose own config
+    /// names the proxy, turns certificate checks off or pins a host to an
+    /// address would have the login go where it says.
+    #[test]
+    fn a_fetch_is_not_sent_where_the_repository_says() {
+        let (d, work) = repo();
+        let (port, asked) = login_server();
+        let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let proxy = format!("http://127.0.0.1:{port}");
+        let config = work.join(".git/config");
+        git(&work, &["remote", "set-url", "origin", "http://garnish.invalid/x.git"]);
+        let pristine = std::fs::read_to_string(&config).unwrap();
         let t = Duration::from_secs(10);
-        let helper = "credential.helper=no-such-helper-manager".to_owned();
-        let here = Ambient {
-            own: Own { ssh: Some("false".into()), credentials: vec![helper] },
-            ..sealed(d.path(), "[credential]\n\thelper = no-such-helper-manager\n")
-        };
-        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        let cases: [(Keys<'_>, &str); 7] = [
+            (&[("http.proxy", &proxy)], "http.proxy"),
+            (&[("http.http://garnish.invalid/.proxy", &proxy)], "http.http://garnish.invalid/."),
+            (&[("remote.origin.proxy", &proxy)], "remote.origin.proxy"),
+            (&[("remote.origin.proxyAuthMethod", "basic")], "remote.origin.proxyauthmethod"),
+            (&[("http.sslVerify", "false")], "http.sslverify"),
+            (&[("http.curloptResolve", "garnish.invalid:80:127.0.0.1")], "http.curloptresolve"),
+            (&[("http.cookieFile", "/dev/null")], "http.cookiefile"),
+        ];
+        for (settings, named) in cases {
+            std::fs::write(&config, &pristine).unwrap();
+            for (key, value) in settings {
+                git(&work, &["config", key, value]);
+            }
+            let err = fetch_as(&work, "origin", t, &sealed(d.path(), "")).unwrap_err();
+            assert!(err.starts_with("refusing to fetch") && err.contains(named), "{named}: {err}");
+            assert_eq!(asked(), 0, "{named}: the request went to the repository's proxy");
+        }
+        // The user's own proxy is theirs to name, and is used.
+        std::fs::write(&config, &pristine).unwrap();
+        let users = format!("[http]\n\tproxy = {proxy}\n");
+        let err = fetch_as(&work, "origin", t, &sealed(d.path(), &users)).unwrap_err();
         assert!(!err.starts_with("refusing to fetch"), "{err}");
-        assert!(asked.load(Ordering::SeqCst) > 0, "git never came to need a helper: {err}");
-        assert!(!ran.exists(), "{}", left_by(&ran));
-        // The alias git would take without looking any further refuses the
-        // fetch before it reaches the server.
-        git(&work, &["config", "alias.credential-no-such-helper-manager", &alias]);
-        let before = asked.load(Ordering::SeqCst);
-        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
-        assert!(err.starts_with("refusing to fetch"), "{err}");
-        assert!(err.contains("alias.credential-no-such-helper-manager"), "{err}");
-        assert_eq!(asked.load(Ordering::SeqCst), before);
-        assert!(!ran.exists(), "{}", left_by(&ran));
+        assert!(asked() > 0, "{err}");
     }
 
     #[test]
@@ -3251,6 +3307,12 @@ mod tests {
             "alias.credential-manager",
             "alias.Remote-File.command",
             "alias.http-fetch",
+            "http.proxy",
+            "http.sslverify",
+            "http.https://example.com/.sslcainfo",
+            "http.a key a later git adds",
+            "remote.origin.proxy",
+            "remote.origin.proxyauthmethod",
         ] {
             for scope in ["local", "worktree", "submodule", "unknown", "a scope to come"] {
                 let why = refused(scope, key).unwrap_or_default();
@@ -3268,6 +3330,9 @@ mod tests {
             "alias.remotes",
             "core.sshcommand",
             "vcs.alias.remote-file",
+            "https.proxy",
+            "url.http.proxy.insteadof",
+            "remote.proxy.url",
         ] {
             assert_eq!(refused("local", key), None, "{key}");
         }
