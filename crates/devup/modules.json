@@ -1,6 +1,6 @@
 {
   "apt": {
-    "description": "OS packages — also updates every apt-installed tool. -qq only on update, never on upgrade (at -qq apt assumes yes and would skip the confirm)",
+    "description": "OS packages, and with them every apt-installed tool. -qq only on update, never on upgrade (at -qq apt assumes yes and would skip the confirm)",
     "cadence": "1d",
     "update": ["sudo apt update -qq", "sudo apt upgrade"]
   },
@@ -84,7 +84,8 @@
     "script": "modules/nvim.sh"
   },
   "ollama": {
-    "description": "Ollama via its official installer",
+    "description": "Ollama via its official installer, which runs sudo itself",
+    "sudo": true,
     "script": "modules/ollama.sh"
   },
   "awscli": {

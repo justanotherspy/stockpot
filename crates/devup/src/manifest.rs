@@ -92,6 +92,9 @@ pub struct Module {
     pub script: Option<String>,
     /// The command that prints the tool's bash completions.
     pub completions: Option<String>,
+    /// Whether it asks for the password, where the entry says so. Without
+    /// that, the plan reads it from the commands and the script.
+    pub sudo: Option<bool>,
 }
 
 impl Module {
@@ -115,6 +118,7 @@ impl Module {
             // The original asks whether it is empty, not whether it is there.
             script: text(field("script")).filter(|script| !script.is_empty()),
             completions: text(field("completions").get("generate").unwrap_or(&Value::Null)),
+            sudo: field("sudo").as_bool(),
         }
     }
 
@@ -280,7 +284,7 @@ mod tests {
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
             for key in entry.keys() {
                 assert!(
-                    ["description", "requires", "update", "script", "completions", "cadence"]
+                    ["description", "requires", "update", "script", "completions", "cadence", "sudo"]
                         .contains(&key.as_str()),
                     "{name}.{key}"
                 );
