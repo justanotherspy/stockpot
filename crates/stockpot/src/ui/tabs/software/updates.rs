@@ -27,8 +27,14 @@ pub fn look() -> Look<Vec<PlanItem>> {
     }
     match devup::plan() {
         Ok(items) => Look::Found(items),
-        Err(error) => Look::Failed(plain(&error.to_string())),
+        Err(error) => Look::Failed(why(&error)),
     }
+}
+
+/// Why no plan could be made, down to the cause: "bad manifest" and the file
+/// alone do not say what is wrong with the file.
+fn why(error: &color_eyre::Report) -> String {
+    plain(&format!("{error:#}"))
 }
 
 impl Kind for Updates {
@@ -473,6 +479,17 @@ pub mod tests {
             );
         }
         assert!(!Updates::running(&["a\u{1b}b".to_owned()]).contains('\u{1b}'));
+    }
+
+    #[test]
+    fn a_plan_that_could_not_be_made_says_what_is_wrong() {
+        let error = color_eyre::eyre::eyre!("not valid JSON: EOF at line 1 column 24")
+            .wrap_err("bad manifest /home/dan/.config/stockpot/devup.json\u{1b}[2J");
+        assert_eq!(
+            why(&error),
+            "bad manifest /home/dan/.config/stockpot/devup.json[2J: not valid JSON: EOF at line 1 \
+             column 24"
+        );
     }
 
     #[test]
