@@ -39,6 +39,13 @@ file's section for it. `WORKLOG.md` holds the day-by-day detail.
 - The fetch needs git 2.26 or later, the first that says which file a
   setting comes from. With an older git it is refused and `garnish doctor`
   says so.
+- A failed fetch no longer removes temporary packs it did not write. Every
+  `tmp_pack_*` written since the fetch began that no visible process had
+  open was removed after any failure, which could take the pack of a
+  `git pull` or `gc` running beside it, or of a git in a container on the
+  same checkout, and that command then failed. Now only a fetch killed at
+  its timeout is cleaned up after, and only the packs its own processes
+  had open (Linux).
 
 ## 0.3.1 — 2026-09-28 (PLAN Phases 19–23)
 

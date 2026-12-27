@@ -1354,7 +1354,16 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   failed`, or `timed out after N ms`), and a key or a remote in any message
   is shown without control characters, at most 120 characters of it, and
   without what an address in it holds before its `@`.
-  The partial packs of a fetch that was cut off are removed (Linux).
+  A fetch killed at its timeout has the temporary packs it was receiving
+  removed (Linux): the `tmp_pack_*` files in the repository's
+  `objects/pack` that the fetch's own process or one below it had open
+  (`/proc/<pid>/fd`), listed just before the kill. No other sign says whose
+  such a file is (one that nobody has open may be a `repack`'s between
+  closing it and renaming it, a new one another fetch's, and a git in a
+  container on the same checkout shows in no `/proc` read here), so
+  nothing else is removed and nothing at all after a fetch that failed by
+  itself; what is missed is left to git's own sweep of two-week-old
+  temporary files.
   A failed fetch records `fetch_error` and `fetch_attempt` without hiding
   local counts and is not retried within `fetch_interval`; a good one
   records `fetch_ok_at`. All three carry over between attempts, so the

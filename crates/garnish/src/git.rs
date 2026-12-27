@@ -1217,6 +1217,21 @@ pub fn run_program(
     timeout: Duration,
     want: Stdout,
 ) -> Result<Finished, Failure> {
+    run_watched(program, cwd, args, env, timeout, want, &mut |_| ())
+}
+
+/// [`run_program`], calling `doomed` with the child's process id once the
+/// timeout has passed and before the child is killed: the last moment its
+/// process tree can be asked what it holds.
+fn run_watched(
+    program: &Path,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+    timeout: Duration,
+    want: Stdout,
+    doomed: &mut dyn FnMut(u32),
+) -> Result<Finished, Failure> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -1244,6 +1259,7 @@ pub fn run_program(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() >= timeout => {
+                doomed(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(Failure::TimedOut(timeout));
@@ -1758,43 +1774,75 @@ fn own_ssh(settings: &[Setting], program: Option<&str>) -> String {
         .unwrap_or_else(|| "ssh".to_owned())
 }
 
-/// Removes the `tmp_pack_*` files left by a fetch that began at `since` and
-/// was cut off.
-///
-/// git itself keeps them for two weeks. One that another process of the user
-/// has open is somebody else's fetch and stays, so this needs `/proc`.
-pub fn drop_partial_packs(dirs: &Dirs, since: std::time::SystemTime) {
-    use std::os::unix::fs::MetadataExt as _;
-    let Ok(me) = std::fs::metadata("/proc/self") else { return };
-    let entries = |dir: &Path| {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()
-    };
-    let left = || {
-        let mut packs = entries(&dirs.common_dir.join("objects/pack"));
-        packs.retain(|path| {
-            path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_pack_"))
-                && std::fs::symlink_metadata(path).is_ok_and(|m| {
-                    m.is_file() && m.uid() == me.uid() && m.modified().is_ok_and(|t| t >= since)
-                })
-        });
-        packs
-    };
-    if left().is_empty() {
-        return;
-    }
-    // The fetch's own helpers end once they notice that it is gone.
-    std::thread::sleep(Duration::from_millis(500));
-    let open: Vec<PathBuf> = entries(Path::new("/proc"))
-        .iter()
-        .flat_map(|process| entries(&process.join("fd")))
-        .filter_map(|fd| std::fs::read_link(fd).ok())
+/// The parent a `/proc/<pid>/stat` line names: the second field after the
+/// command name, which is in brackets and may itself hold brackets and
+/// spaces.
+fn parent_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `pid` and every process below it, by the parent each process's
+/// `/proc/<pid>/stat` names. Only `pid` where there is no such `/proc`.
+fn process_family(pid: u32) -> Vec<u32> {
+    let parents: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let child = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            Some((child, parent_of(&String::from_utf8_lossy(&stat))?))
+        })
         .collect();
-    for pack in left() {
-        let real = std::fs::canonicalize(&pack).unwrap_or_else(|_| pack.clone());
-        if !open.contains(&real) {
-            let _ = std::fs::remove_file(pack);
-        }
+    let mut family = vec![pid];
+    let mut at = 0_usize;
+    while let Some(&parent) = family.get(at) {
+        let below: Vec<u32> = parents
+            .iter()
+            .filter(|(child, of)| *of == parent && !family.contains(child))
+            .map(|&(child, _)| child)
+            .collect();
+        family.extend(below);
+        at = at.saturating_add(1);
     }
+    family
+}
+
+/// The `tmp_pack_*` files of the repository at `cwd` that the process `pid`
+/// or one below it has open: the packs a fetch is still receiving.
+///
+/// Asked of a fetch at its timeout, before it is killed ([`fetch_pinned`]).
+/// Nothing else says whose a temporary pack is. One that no process has
+/// open may be a `repack`'s between closing it and renaming it, one written
+/// a moment ago another fetch's, and a git in another PID namespace on the
+/// same checkout shows in no `/proc` read here; removing by any of those
+/// signs took packs from commands that were still running.
+///
+/// Linux only: it reads `/proc`. Elsewhere it finds nothing, and git's own
+/// sweep of temporary files two weeks old stays the only one.
+fn open_partial_packs(cwd: &Path, pid: u32) -> Vec<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let Some(packs) = discover(cwd)
+        .and_then(|dirs| std::fs::canonicalize(dirs.common_dir.join("objects/pack")).ok())
+    else {
+        return Vec::new();
+    };
+    let mut open: Vec<PathBuf> = process_family(pid)
+        .iter()
+        .flat_map(|process| {
+            std::fs::read_dir(format!("/proc/{process}/fd")).into_iter().flatten().flatten()
+        })
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|path| {
+            path.parent() == Some(packs.as_path())
+                && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_pack_"))
+        })
+        .collect();
+    open.sort();
+    open.dedup();
+    open
 }
 
 /// [`fetch`] in surroundings as given.
@@ -1845,6 +1893,11 @@ fn unsteered(cwd: &Path, remote: &str, here: &Ambient) -> Result<Vec<Setting>, S
 /// A failure is described by [`fetch_args`] alone, with the remote as a
 /// message [`shown`]s it. The command line holds nothing of the user's;
 /// their settings stay in their files.
+///
+/// A fetch killed at the timeout leaves the packs it was receiving, and
+/// starts from nothing the next time, so those are removed: the ones its
+/// own processes had open when it was stopped ([`open_partial_packs`]), no
+/// others. A fetch that failed by itself wrote none.
 fn fetch_pinned(
     cwd: &Path,
     remote: &str,
@@ -1870,8 +1923,25 @@ fn fetch_pinned(
     if !here.asks {
         set.push(("GIT_ASKPASS", failing));
     }
-    let finished = run_program(&here.git, cwd, &args, &here.env(&set), timeout, Stdout::Discard)
-        .map_err(|failure| failure.describe(&format!("git {}", named.join(" "))))?;
+    let mut partial = Vec::new();
+    let mut at_timeout = |pid: u32| partial = open_partial_packs(cwd, pid);
+    let ran = run_watched(
+        &here.git,
+        cwd,
+        &args,
+        &here.env(&set),
+        timeout,
+        Stdout::Discard,
+        &mut at_timeout,
+    );
+    // Listed at a timeout only, and the fetch is dead by now: nothing will
+    // finish these, and git would keep them for two weeks.
+    for pack in partial {
+        if std::fs::symlink_metadata(&pack).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(pack);
+        }
+    }
+    let finished = ran.map_err(|failure| failure.describe(&format!("git {}", named.join(" "))))?;
     if finished.status.success() { Ok(()) } else { Err(git_failed(&named, finished)) }
 }
 
@@ -3611,24 +3681,105 @@ mod tests {
         assert_eq!(allowed_protocols(Some("")), "");
     }
 
+    #[test]
+    fn the_parent_of_a_process_is_read_past_any_name() {
+        for (stat, parent) in [
+            ("412 (git) S 77 412 77 0 -1 4194304 1 0", Some(77)),
+            ("412 (a) b (c) S 5 R 9 (x)) Z 31 412", Some(31)),
+            ("412 (git) S", None),
+            ("412 (git) S x 1", None),
+            ("412 git S 77", None),
+            ("", None),
+        ] {
+            assert_eq!(parent_of(stat), parent, "{stat:?}");
+        }
+    }
+
+    /// A stand-in for a fetch that is receiving: it holds one temporary pack
+    /// open itself and one in a child, and a file that is no temporary pack,
+    /// then says `ready` and stays. `$1` is the pack directory.
+    const RECEIVING: &str = "exec 3> \"$1/tmp_pack_mine\"\n\
+         ( exec 4> \"$1/tmp_pack_below\" > /dev/null 2>&1; exec sleep 8 ) &\n\
+         exec 5> \"$1/pack-kept.pack\"\n\
+         while [ ! -e \"$1/tmp_pack_below\" ]; do sleep 0.05; done\n\
+         echo ready\n\
+         exec sleep 8\n";
+
+    /// The pack directory of `work` with what other commands left in it: a
+    /// pack, a temporary pack nobody has open (a `repack` between closing
+    /// and renaming, or a fetch in another PID namespace), and one this
+    /// process holds open, which the caller keeps so.
+    fn packs_of_others(work: &Path) -> (PathBuf, std::fs::File) {
+        let packs = std::fs::canonicalize(work).unwrap().join(".git/objects/pack");
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::write(packs.join("pack-1.pack"), "x").unwrap();
+        std::fs::write(packs.join("tmp_pack_closed"), "x").unwrap();
+        let held = std::fs::File::create(packs.join("tmp_pack_held")).unwrap();
+        (packs, held)
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_the_packs_of_a_dead_fetch_are_dropped() {
-        let (_d, work) = repo();
-        let dirs = discover(&work).unwrap();
-        let pack = dirs.common_dir.join("objects/pack");
-        std::fs::create_dir_all(&pack).unwrap();
-        let since = std::time::SystemTime::now() - Duration::from_secs(60);
-        let file = |name: &str| std::fs::File::create(pack.join(name)).unwrap();
-        drop(file("tmp_pack_dead"));
-        drop(file("pack-1.pack"));
-        file("tmp_pack_old").set_modified(since - Duration::from_secs(60)).unwrap();
-        let open = file("tmp_pack_open");
-        drop_partial_packs(&dirs, since);
-        let left = |name: &str| pack.join(name).exists();
-        assert!(!left("tmp_pack_dead"));
-        assert!(left("tmp_pack_open") && left("tmp_pack_old") && left("pack-1.pack"));
-        drop(open);
+    fn the_packs_a_process_tree_has_open_are_the_ones_listed() {
+        use std::io::BufRead as _;
+        let (d, work) = repo();
+        let (packs, held) = packs_of_others(&work);
+        let receiving = script(d.path(), "receiving", &format!("#!/bin/sh\n{RECEIVING}"));
+        let mut child = Command::new(&receiving)
+            .arg(&packs)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n");
+        let open = open_partial_packs(&work, child.id());
+        assert_eq!(open, [packs.join("tmp_pack_below"), packs.join("tmp_pack_mine")]);
+        // The pack this process holds is in its own tree only, which the
+        // stand-in is part of; where there is no repository there are none.
+        let me = open_partial_packs(&work, std::process::id());
+        assert!(me.contains(&packs.join("tmp_pack_held")), "{me:?}");
+        assert!(me.contains(&packs.join("tmp_pack_mine")), "{me:?}");
+        assert!(process_family(std::process::id()).contains(&child.id()));
+        let nowhere = open_partial_packs(&d.path().join("nowhere"), child.id());
+        assert_eq!(nowhere, Vec::<PathBuf>::new());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(held);
+    }
+
+    /// Only a fetch killed at its timeout has its packs removed, and only
+    /// the ones its own processes had open. This used to run after every
+    /// failed fetch and take each temporary pack written since the fetch
+    /// began that no process in this `/proc` had open, which is also what a
+    /// pack of a running `gc`, of a later fetch or of a git in a container
+    /// looks like.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fetch_cut_off_takes_its_own_packs_with_it_and_no_others() {
+        let (d, work) = repo();
+        let (packs, held) = packs_of_others(&work);
+        let fake = |name: &str, fetch: &str| {
+            let body = format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' ls-remote '*) echo x ;;\n\
+                 *' fetch '*) set -- '{}'\n{fetch} ;;\nesac\n",
+                packs.display()
+            );
+            Ambient { git: script(d.path(), name, &body), ..sealed(d.path(), "") }
+        };
+        let left = |name: &str| packs.join(name).exists();
+        let others = || left("pack-1.pack") && left("tmp_pack_closed") && left("tmp_pack_held");
+        // A fetch that fails by itself: what it leaves stays, with the rest.
+        let failing = fake("git-failing", "echo x > \"$1/tmp_pack_left\"; exit 1");
+        assert!(fetch_as(&work, "origin", Duration::from_secs(5), &failing).is_err());
+        assert!(left("tmp_pack_left") && others());
+        let stalled = fake("git-stalled", RECEIVING);
+        let err = fetch_as(&work, "origin", Duration::from_secs(2), &stalled).unwrap_err();
+        assert!(err.ends_with("timed out after 2000 ms"), "{err}");
+        assert!(!left("tmp_pack_mine") && !left("tmp_pack_below"), "its own packs are left");
+        assert!(left("pack-kept.pack") && left("tmp_pack_left") && others());
+        drop(held);
     }
 
     /// `fetch` never starts maintenance or walks into submodules, and never

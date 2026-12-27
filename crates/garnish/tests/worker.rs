@@ -1351,6 +1351,30 @@ fn worker_fetch_failure_keeps_counts_and_is_not_retried_within_the_interval() {
     assert!(out.contains("⇡1"), "{out}");
 }
 
+/// A fetch that failed wrote no pack, so a temporary pack in the repository
+/// then is somebody else's: a `git pull`, a `gc` between closing its pack
+/// and renaming it, a git in a container on the same checkout. The worker
+/// used to remove every one written since its fetch began that no process
+/// it could see had open, and the other command then died on its rename.
+#[test]
+fn worker_a_failed_fetch_leaves_the_packs_of_others() {
+    let env = setup();
+    config(
+        &env,
+        "preset = \"minimal\"\n[[line]]\nmodules = [\"sync\"]\n[modules.sync]\nfetch_interval = 300\n",
+    );
+    git(&env.work, &["remote", "set-url", "origin", "/nonexistent/origin.git"]);
+    let packs = env.work.join(".git").join("objects").join("pack");
+    std::fs::create_dir_all(&packs).unwrap();
+    let other = packs.join("tmp_pack_other");
+    // Written while the fetch runs, as far as its stamp says.
+    let written = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+    std::fs::File::create(&other).unwrap().set_modified(written).unwrap();
+    run_workers(&env, &["sync"]);
+    assert!(sync_entry(&env).contains("fetch_error="), "{}", sync_entry(&env));
+    assert!(other.exists(), "a pack the failed fetch never wrote was removed");
+}
+
 /// SPEC § 9: the repo modules against a real repository, at every preset and
 /// icon set.
 ///
