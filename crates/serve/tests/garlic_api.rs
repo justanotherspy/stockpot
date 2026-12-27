@@ -485,6 +485,46 @@ async fn the_day_is_the_senders_not_the_servers() {
     assert_eq!(body["state"]["history"], json!([]));
 }
 
+/// New Zealand in its summer is 13 hours ahead of UTC and Hawaii 10 behind.
+/// With reset hours of midnight and four, their tracking dates are two apart
+/// for an hour of every day.
+#[tokio::test]
+async fn machines_more_than_a_day_apart_share_a_day_and_do_not_end_one_anothers() {
+    let h = server_on_utc(local_at(2026, 1, 16, 12, 30), false);
+    let now = h.clock.now_unix();
+    let push = |reset_hour: u32, offset_hours: i32, session: &str, start: f64, end: f64| {
+        let mut body = span(session, "agent", start, end);
+        let more = json!({
+            "reset_hour": reset_hour,
+            "utc_offset_seconds": offset_hours * 3600,
+            "check_nudges": true,
+        });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        post(&h.app, "/v1/intervals", body)
+    };
+    // Half past one on the 17th in Auckland: the day is ninety minutes old.
+    let auckland = || push(0, 13, "auckland", now - 1200.0, now);
+    // Half past two at night on the 16th in Honolulu: still the 15th there.
+    let honolulu = || push(4, -10, "honolulu", now - 7200.0, now - 3600.0);
+
+    let (_, body) = auckland().await;
+    assert_eq!(body["state"]["date"], "2026-01-17");
+    assert_eq!(body["crossed_threshold"], Value::Null);
+    for round in 0..3 {
+        let (_, body) = honolulu().await;
+        // Half an hour of Honolulu's hour is from after the day began.
+        assert_eq!(body["state"]["date"], "2026-01-17", "{round}");
+        assert_eq!(body["state"]["accumulated_minutes"], 50.0, "{round}");
+        let crossed = if round == 0 { json!(30) } else { Value::Null };
+        assert_eq!(body["crossed_threshold"], crossed, "{round}");
+        let (_, body) = auckland().await;
+        assert_eq!(body["state"]["date"], "2026-01-17", "{round}");
+        assert_eq!(body["state"]["accumulated_minutes"], 50.0, "{round}");
+        assert_eq!(body["state"]["history"], json!([]), "{round}");
+        assert_eq!(body["crossed_threshold"], Value::Null, "{round}");
+    }
+}
+
 #[tokio::test]
 async fn a_client_that_does_not_say_goes_by_the_servers_clock() {
     let h = server_on_utc(local_at(2026, 3, 16, 1, 50), false);

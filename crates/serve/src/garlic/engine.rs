@@ -2,7 +2,7 @@
 //! send merge into it, and when to nudge.
 //!
 //! This began as garlic-backend's engine and has changed since: a day follows
-//! a clock that a request can bring with it, a stored day one ahead of the
+//! a clock that a request can bring with it, a stored day ahead of the
 //! sender's is kept, and a merge leaves out what is from before the day
 //! began. The event half is gone. Every garlic since 0.3.2 accounts time
 //! itself and sends closed intervals, so the server opens and closes none.
@@ -184,16 +184,25 @@ fn floor_of_the_day(state: &State, config: &TimeConfig, clock: &dyn Clock) -> f6
     state.day_began.filter(|began| began.is_finite()).map_or(own, |began| began.min(own))
 }
 
+/// How many days ahead of a sender's own today the stored day can be and
+/// still stand. Two senders' days are never further apart: a clock is at most
+/// [`MAX_UTC_OFFSET_SECONDS`] from UTC either way, and a `reset_hour` moves a
+/// day by at most one more.
+const DAYS_APART: u32 = 3;
+
 /// Apply the daily rollover: if the stored day is over, archive it into
 /// `history` (when it had recorded time) and reset the daily fields. Returns
 /// `true` if the date changed (so callers can persist).
 ///
-/// [`day::stands`] says when a day is not over: a date one day ahead of the
+/// [`day::stands_within`] says when a day is not over: a date ahead of the
 /// sender's today is kept, since clients may differ in `reset_hour` or in time
-/// zone, and the one whose day begins later must not throw the day away.
+/// zone, and the one whose day begins later must not throw the day away. Such
+/// a sender is behind by up to [`DAYS_APART`] days, and must never move the
+/// date back: two that took turns at it would close the day at every request,
+/// each time adding its total to the history again.
 pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
     let today = current_date(config.reset_hour, clock);
-    if day::stands(&state.date, &today) {
+    if day::stands_within(&state.date, &today, DAYS_APART) {
         return false;
     }
     let mut history = std::mem::take(&mut state.history);
@@ -657,6 +666,57 @@ mod tests {
         server.set_local(server_reads);
         assert!(check_bedtime(&mut State::default(), &config(), server.as_ref()));
         assert!(!check_bedtime(&mut State::default(), &config(), &client));
+    }
+
+    /// A server on UTC whose clock reads `at`.
+    fn server_on_utc(at: DateTime) -> Arc<FixedClock> {
+        let server = Arc::new(FixedClock::new(unix_of(at, &TimeZone::UTC)));
+        server.set_local(at);
+        server
+    }
+
+    /// Kiritimati is 14 hours ahead of UTC and Baker Island 12 behind: for two
+    /// hours of every day their tracking dates are two apart.
+    #[test]
+    fn machines_more_than_a_day_apart_do_not_take_turns_at_ending_the_day() {
+        let server = server_on_utc(jiff::civil::date(2026, 3, 16).at(12, 30, 0, 0));
+        let east = ClientClock::new(server.clone(), 14 * 3600).unwrap();
+        let west = ClientClock::new(server.clone(), -12 * 3600).unwrap();
+        assert_eq!(current_date(2, &east), "2026-03-17");
+        assert_eq!(current_date(2, &west), "2026-03-15");
+
+        let config = TimeConfig { nudge_thresholds_minutes: vec![10, 20], ..config() };
+        let now = server.now_unix();
+        let mut state = State { date: "2026-03-16".to_string(), ..State::default() };
+        let mut nudged = Vec::new();
+        for _ in 0..3 {
+            for (clock, session, start, end) in
+                [(&east, "east", now - 1200.0, now), (&west, "west", now - 7200.0, now - 600.0)]
+            {
+                apply_rollover(&mut state, &config, clock);
+                let sent = vec![interval(session, start, end)];
+                nudged.push(merge_intervals(&mut state, &config, sent, true, clock).0);
+            }
+        }
+        // The day the east began half an hour ago stands, and is closed by
+        // nobody. The west's work since then is in it, and nothing is said
+        // twice.
+        assert_eq!(state.date, "2026-03-17");
+        assert_eq!(state.accumulated_minutes, 30.0);
+        assert!(state.history.is_empty(), "{:?}", state.history);
+        assert_eq!(nudged, [Some(20), None, None, None, None, None]);
+    }
+
+    #[test]
+    fn a_date_further_ahead_than_any_sender_could_be_is_over() {
+        let clock = FixedClock::new(1_710_567_900.0);
+        for (stored, stands) in [("2026-03-19", true), ("2026-03-20", false), ("2027-03-16", false)]
+        {
+            let mut state =
+                State { date: stored.to_string(), accumulated_minutes: 5.0, ..State::default() };
+            assert_eq!(!apply_rollover(&mut state, &config(), &clock), stands, "{stored}");
+            assert_eq!(state.date == stored, stands, "{stored}");
+        }
     }
 
     #[test]

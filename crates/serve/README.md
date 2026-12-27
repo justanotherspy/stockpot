@@ -72,10 +72,12 @@ laptop and cloud sessions on UTC are the usual case. Set `GARLIC_TZ` to the zone
 you live in and they share one day. The server says at start which of the two it
 is doing.
 
-A stored day that is one day ahead of the sender's own is kept, so a machine
-further west, or one with a later `reset_hour`, does not end a day another
-machine has begun. What such a machine sends from before that day began was
-yesterday's, and is left out of today.
+A stored day that is ahead of the sender's own is kept, so a machine further
+west, or one with a later `reset_hour`, does not end a day another machine has
+begun, and never moves the date back. Time zones and reset hours together can
+put two machines' days up to three dates apart, and a date further ahead than
+that is taken for a wrong clock and closed. What a machine that is behind sends
+from before the day began was yesterday's, and is left out of today.
 
 ### The API
 

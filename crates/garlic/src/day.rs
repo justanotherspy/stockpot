@@ -20,14 +20,26 @@ use crate::state::{HistoryEntry, DATE, HISTORY_MAX};
 /// reader's own tracking date is `today`. Both are `YYYY-MM-DD`.
 ///
 /// It is when the two are the same date, and also when the stored one is the
-/// day after: a flight west, a later `reset_hour` or another machine's time
-/// zone moves today back, and that must not throw the day away. Anything else
-/// (an older date, one further ahead, one that is no date) is a day that is
-/// over.
+/// day after: a flight west or a later `reset_hour` moves today back, and that
+/// must not throw the day away. Anything else (an older date, one further
+/// ahead, one that is no date) is a day that is over.
 pub fn stands(stored: &str, today: &str) -> bool {
+    stands_within(stored, today, 1)
+}
+
+/// [`stands`], for readers whose own days can be up to `apart` days apart:
+/// the stored day stands while it is `today` or no more than `apart` days
+/// ahead of it.
+///
+/// One machine is never more than a day from where it was. Machines that share
+/// a day can be: each has its own time zone and its own `reset_hour`, and the
+/// one furthest behind must not end the day the one furthest ahead began.
+pub fn stands_within(stored: &str, today: &str, apart: u32) -> bool {
     let date = |text: &str| NaiveDate::parse_from_str(text, DATE).ok();
     match (date(stored), date(today)) {
-        (Some(stored), Some(today)) => stored == today || Some(stored) == today.succ_opt(),
+        (Some(stored), Some(today)) => {
+            (0..=i64::from(apart)).contains(&stored.signed_duration_since(today).num_days())
+        }
         _ => false,
     }
 }
@@ -106,6 +118,29 @@ mod tests {
             ("", "", false),
         ] {
             assert_eq!(stands(stored, today), stands_, "{stored:?} {today:?}");
+        }
+    }
+
+    #[test]
+    fn readers_further_apart_keep_a_day_that_is_further_ahead() {
+        for (stored, today, apart, stands_) in [
+            ("2026-03-17", "2026-03-15", 1, false),
+            ("2026-03-17", "2026-03-15", 3, true),
+            ("2026-03-18", "2026-03-15", 3, true),
+            ("2026-03-01", "2026-02-26", 3, true),
+            ("2026-03-19", "2026-03-15", 3, false),
+            // Never a day that is behind, however far apart readers may be.
+            ("2026-03-14", "2026-03-15", 3, false),
+            ("2026-03-15", "2026-03-15", 0, true),
+            ("2026-03-16", "2026-03-15", 0, false),
+            ("soon", "2026-03-15", 3, false),
+            ("2026-03-15", "", u32::MAX, false),
+        ] {
+            assert_eq!(
+                stands_within(stored, today, apart),
+                stands_,
+                "{stored:?} {today:?} {apart}"
+            );
         }
     }
 
