@@ -893,8 +893,11 @@ fn the_posture_is_shown_check_by_check_with_the_fix_it_would_plan() {
     assert!(fake.writes().is_empty());
 }
 
+// These four are one story told in parts: every run reads the whole
+// posture, and a test that does it six times is slow on a busy machine.
+
 #[test]
-fn fixes_are_a_plan_then_one_request_each_and_the_setting_is_read_again() {
+fn a_fix_plan_names_each_request_and_what_it_left_out() {
     let fake = Fake::start(lax());
     let (done, text) = fake.skim(&[
         "secure",
@@ -911,7 +914,11 @@ fn fixes_are_a_plan_then_one_request_each_and_the_setting_is_read_again() {
     assert!(text.contains("Not planned:\n  push-protection  It already passes."));
     assert!(text.trim_end().ends_with(&format!("stockpot skim secure o/r --fix secret-scanning merge-methods push-protection --apply --expect {}", digest_in(&text))));
     assert!(fake.writes().is_empty());
+}
 
+#[test]
+fn fixes_are_one_request_each_and_the_setting_is_read_again() {
+    let fake = Fake::start(lax());
     let (done, text) =
         fake.skim(&["secure", "o/r", "--fix", "secret-scanning", "merge-methods", "--apply"]);
     done.unwrap();
@@ -921,19 +928,31 @@ fn fixes_are_a_plan_then_one_request_each_and_the_setting_is_read_again() {
         "{text}"
     );
     assert!(text.contains("      done   (200) merge-methods now reads "), "{text}");
-    // Asked again, there is nothing left to do, and nothing is sent.
-    // With no id, --fix means every check that has a fix left.
+    assert!(text.ends_with("2 of 2 steps done.\n"), "{text}");
+}
+
+#[test]
+fn fix_with_no_id_is_every_check_that_has_a_fix_left() {
+    let mut world = World::new();
+    world.gets.insert(
+        "/repos/o/r/actions/permissions/workflow".into(),
+        Reply::json(r#"{"default_workflow_permissions": "write", "can_approve_pull_request_reviews": true}"#),
+    );
+    let fake = Fake::start(world);
     let (done, text) = fake.skim(&["secure", "o/r", "--fix", "--apply"]);
     assert!(done.is_ok(), "{text}");
     assert!(text.contains("      done   (204) token-default now reads \"read\" (pass)."), "{text}");
     assert!(text.ends_with("2 of 2 steps done.\n"), "{text}");
     let put = "PUT /repos/o/r/actions/permissions/workflow";
-    assert_eq!(fake.writes(), ["PATCH /repos/o/r", "PATCH /repos/o/r", put, put]);
-    // Asked again, there is nothing left to do, and nothing is sent.
+    assert_eq!(fake.writes(), [put, put]);
+}
+
+#[test]
+fn with_nothing_left_to_fix_nothing_is_sent_and_a_fix_needs_a_real_check_and_one_repository() {
+    let fake = Fake::start(World::new());
     let (done, text) = fake.skim(&["secure", "o/r", "--fix", "--apply"]);
     assert!(done.is_ok(), "{text}");
     assert!(text.contains("0 of 0 steps done."), "{text}");
-    assert_eq!(fake.writes().len(), 4);
     assert!(
         fake.skim(&["secure", "o/r", "--fix", "no-such-check"])
             .0
@@ -944,6 +963,7 @@ fn fixes_are_a_plan_then_one_request_each_and_the_setting_is_read_again() {
         fake.skim(&["secure", "--owner", "o", "--fix"]).0.is_err(),
         "the owner's listing is not there, and a fix is for one repository"
     );
+    assert!(fake.writes().is_empty());
 }
 
 #[test]
@@ -1084,12 +1104,17 @@ fn renovate_says_whether_it_is_set_up_and_what_looks_off() {
     assert!(fake.writes().is_empty());
 }
 
-#[test]
-fn with_no_owner_the_owner_of_the_checkout_is_listed_and_the_next_step_is_named() {
+/// The busy repository, and an owner whose listing has it alone.
+fn listed() -> World {
     let mut world = busy();
     let listing = json!({"total_count": 1, "items": [{"name": "r", "owner": {"login": "o", "type": "User"}, "default_branch": "main"}]});
     world.gets.insert("/search/repositories".into(), Reply::json(&listing.to_string()));
-    let fake = Fake::start(world);
+    world
+}
+
+#[test]
+fn with_no_owner_the_owner_of_the_checkout_is_listed_and_the_next_step_is_named() {
+    let fake = Fake::start(listed());
     let dir = tempfile::tempdir().unwrap();
     let git = dir.path().join(".git");
     std::fs::create_dir_all(&git).unwrap();
@@ -1109,12 +1134,23 @@ fn with_no_owner_the_owner_of_the_checkout_is_listed_and_the_next_step_is_named(
         lines.last().unwrap(),
         &"3 update(s) can be merged now. See the plan: stockpot skim updates --owner o --merge-ready"
     );
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn an_owner_as_json_has_the_schema_and_every_update_with_its_readiness() {
+    let fake = Fake::start(listed());
     let (done, json) = fake.skim(&["repos", "--owner", "o", "--json"]);
     done.unwrap();
     let v: Value = serde_json::from_str(&json).unwrap();
     assert_eq!((v["schema"].as_u64(), v["repos"][0]["name"].as_str()), (Some(1), Some("r")));
     assert_eq!(v["repos"][0]["updates"][3]["readiness"]["state"], "held");
-    // Named one by one, each repository with something ready gets its own plan.
+    assert!(fake.writes().is_empty());
+}
+
+#[test]
+fn a_repository_named_one_by_one_gets_its_own_plan_line() {
+    let fake = Fake::start(busy());
     let (_, named) = fake.skim(&["repos", "--repo", "o/r"]);
     let hint = "3 update(s) of o/r can be merged now. See the plan: stockpot skim updates o/r --merge-ready\n";
     assert!(named.ends_with(hint), "{named}");
