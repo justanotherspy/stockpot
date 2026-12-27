@@ -3,7 +3,7 @@
 use std::{
     ffi::OsString,
     io::{Write, stderr, stdin, stdout},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -339,10 +339,16 @@ fn stop(_: &Parsed) -> Result<()> {
 /// and lines from before the daemon kept them clean, so it is never copied to
 /// the terminal as it is.
 fn log(_: &Parsed) -> Result<()> {
-    let Ok(file) = std::fs::File::open(Paths::new(&dir()?).log) else {
-        return say("shuck monitor: no log yet");
+    show_log(&Paths::new(&dir()?).log, &mut stdout().lock())
+}
+
+/// Writes the log at `path` to `out`, without whatever in it steers a terminal.
+fn show_log(path: &Path, out: &mut impl Write) -> Result<()> {
+    let Ok(file) = std::fs::File::open(path) else {
+        writeln!(out, "shuck monitor: no log yet")?;
+        return Ok(());
     };
-    plain::copy(file, &mut stdout().lock())?;
+    plain::copy(file, out)?;
     Ok(())
 }
 
@@ -689,6 +695,29 @@ mod tests {
         // The line `shuck monitor watch` answers with.
         let watching = format!("watching {}", watch.describe());
         assert!(!watching.contains(['\u{1b}', '\u{7}', '\n']), "{watching:?}");
+    }
+
+    #[test]
+    fn a_log_from_before_it_was_kept_clean_is_shown_clean() {
+        // What an older monitor wrote: a title as GitHub sent it. The forged
+        // line stays a line, as in any log, but nothing in it reaches the
+        // terminal as a command.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("daemon.log");
+        let raw = "2026-07-24T12:00:00Z event 1 ci.failed o/r#7: \u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[2K\n\
+                   2026-07-24T12:00:01Z event 2 \u{9b}31mci.passed\n";
+        std::fs::write(&path, raw).unwrap();
+        let mut out = Vec::new();
+        show_log(&path, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "2026-07-24T12:00:00Z event 1 ci.failed o/r#7: ]52;c;ZXZpbA==[2K\n\
+             2026-07-24T12:00:01Z event 2 31mci.passed\n"
+        );
+        // No log is said, not an error.
+        let mut out = Vec::new();
+        show_log(&tmp.path().join("none"), &mut out).unwrap();
+        assert_eq!(out, b"shuck monitor: no log yet\n");
     }
 
     #[test]
