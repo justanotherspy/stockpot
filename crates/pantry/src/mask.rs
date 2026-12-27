@@ -267,6 +267,12 @@ pub fn json(value: &Value) -> Value {
     shown(value, false)
 }
 
+/// The hook events whose names only sound like a secret. What is under
+/// them is a list of hooks, and a plan has to be able to show it.
+fn is_event(key: &str) -> bool {
+    matches!(key, "SessionStart" | "SessionEnd")
+}
+
 fn shown(value: &Value, secret: bool) -> Value {
     match value {
         Value::String(text) if secret => Value::String(self::value(text)),
@@ -277,7 +283,7 @@ fn shown(value: &Value, secret: bool) -> Value {
                 .map(|(key, inner)| {
                     let inside = secret
                         || matches!(key.as_str(), "env" | "headers")
-                        || (secret_name(key) && !inner.is_object());
+                        || (secret_name(key) && !is_event(key) && !inner.is_object());
                     let key = if looks_like_a_key(key) { MASK.to_owned() } else { key.clone() };
                     (key, shown(inner, inside))
                 })
@@ -399,5 +405,21 @@ mod tests {
         assert_eq!(shown["retries"], 3);
         assert_eq!(shown["type"], "http");
         assert_eq!(shown["url"], format!("https://example.com/mcp?key={MASK}"));
+    }
+
+    #[test]
+    fn a_hook_event_is_not_a_secret_because_of_its_name() {
+        let hooks = json!({
+            "SessionStart": [{"matcher": "startup", "hooks": [{"type": "command", "command": "stockpot hook session-start"}]}],
+            "SessionEnd": [{"hooks": [{"command": "x", "env": {"A": "s3cret"}}]}],
+            "session": "s3cret"
+        });
+        let shown = json(&hooks);
+        assert_eq!(shown["SessionStart"], hooks["SessionStart"]);
+        assert_eq!(
+            shown["SessionEnd"][0]["hooks"][0]["env"]["A"], MASK,
+            "what is secret under it stays masked"
+        );
+        assert_eq!(shown["session"], MASK);
     }
 }
