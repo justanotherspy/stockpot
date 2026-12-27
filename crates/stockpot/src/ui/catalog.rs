@@ -140,6 +140,23 @@ const PANTRY_WHICH: Field = field(
     Kind::Choice("--scope", &["wherever it is", "user", "project", "local"]),
     "say which, if there are several",
 );
+const SETUP_HOOKS: Field =
+    field("hooks", Kind::Switch("--hooks"), "the classic hooks in settings.json, not the plugin");
+const SETUP_PLUGIN: Field =
+    field("plugin", Kind::Switch("--plugin"), "the plugin, also where the hooks are in place");
+const SETUP_MCP: Field =
+    field("mcp", Kind::Switch("--mcp"), "register the MCP server too, where no plugin brings it");
+const SETUP_REMOVE: Field =
+    field("remove", Kind::Switch("--remove"), "take the wiring out instead");
+const SETUP_FILE: Field =
+    field("settings", Kind::Text("--settings"), "the settings file; empty for Claude Code's own");
+const SETUP_WAYS: &[Field] = &[SETUP_HOOKS, SETUP_PLUGIN, SETUP_MCP, SETUP_REMOVE, SETUP_FILE];
+const LINK_REMOVE: Field =
+    field("remove", Kind::Switch("--remove"), "take out the links it made instead");
+const LINK_FORCE: Field =
+    field("force", Kind::Switch("--force"), "replace other files, kept as NAME.bak");
+const LINK_DIR: Field = field("dir", Kind::Text("--dir"), "where; empty for next to this binary");
+const LINK_HOW: &[Field] = &[LINK_REMOVE, LINK_FORCE, LINK_DIR];
 const PANTRY_PLUGIN: Field = needed("plugin", Kind::Words, "its name, as name@marketplace");
 const PANTRY_SERVER: Field = needed("server", Kind::Words, "its name, as MCP servers shows it");
 
@@ -580,34 +597,41 @@ pub const ENTRIES: &[Entry] = &[
         "Check the wiring, tokens and tools, and say what to fix.",
         &[],
     ),
+    show(
+        CLAUDE,
+        "Check the setup",
+        &["setup"],
+        "The checklist for a working Claude Code, and the plan for what is missing. Changes nothing.",
+        SETUP_WAYS,
+    ),
     asking(
         show(
             CLAUDE,
             "Connect Claude Code",
-            &["setup"],
-            "Put the status line and hooks into Claude Code's settings.json.",
-            &[
-                field("dry run", Kind::Switch("--dry-run"), "only print the result"),
-                field("remove", Kind::Switch("--remove"), "take the wiring out again"),
-            ],
+            &["setup", "--apply"],
+            "Do what the checklist says is missing: the plugin or the hooks, and the status line.",
+            &[SETUP_HOOKS, SETUP_PLUGIN, SETUP_MCP, SETUP_REMOVE, SETUP_FILE, PANTRY_PLAN],
         ),
-        "Change Claude Code's settings.json?",
-        &["--dry-run"],
+        "Set Claude Code up as the plan says?",
+        &["--plan"],
+    ),
+    show(
+        STATION,
+        "Link the tools",
+        &["link"],
+        "The plan for making garlic, garnish, shuck, restock and devup links to this binary. Changes nothing.",
+        LINK_HOW,
     ),
     asking(
         show(
             STATION,
-            "Link the tools",
-            &["link"],
+            "Link the tools (do it)",
+            &["link", "--apply"],
             "Make garlic, garnish, shuck, restock and devup links to this binary.",
-            &[
-                field("remove", Kind::Switch("--remove"), "remove the links it made"),
-                field("force", Kind::Switch("--force"), "replace other files, kept as NAME.bak"),
-                field("dir", Kind::Text("--dir"), "where; empty for next to this binary"),
-            ],
+            &[LINK_REMOVE, LINK_FORCE, LINK_DIR, PANTRY_PLAN],
         ),
         "Change the links?",
-        &[],
+        &["--plan"],
     ),
     show(
         CLAUDE,
