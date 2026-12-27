@@ -251,7 +251,7 @@ pub fn set_ignored(state: &mut State, value: Option<bool>) -> bool {
 ///
 /// A client can still be in yesterday: another time zone, or a later
 /// `reset_hour`. What it sends from before the stored day began is left out
-/// (see [`floor_of_the_day`]): it is not today's.
+/// (see `floor_of_the_day`): it is not today's.
 ///
 /// When `check_nudges` is set (a prompt event in synchronous mode) the highest
 /// newly-crossed threshold and the bedtime window are evaluated against the
