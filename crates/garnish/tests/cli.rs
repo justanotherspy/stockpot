@@ -45,6 +45,9 @@ fn run_in(
         // A developer running with animations off must not turn the
         // suite red; a test that wants the switch sets it through `extra`.
         .env_remove("GARNISH_ANIMATE")
+        // A suite run inside a session whose plugin reports the footer's
+        // width (SPEC § 2.1) must lay out to `COLUMNS` alone.
+        .env_remove("GARNISH_FOOTER_COLUMNS")
         // No managed settings file (SPEC § 9); a test that wants one
         // points the hook at its own through `extra`.
         .env("GARNISH_MANAGED_SETTINGS", "")
@@ -821,6 +824,7 @@ fn tick(config: &Path, home: &Path, payload: &str, extra: &[(&str, &str)]) -> St
         .env("COLUMNS", "84")
         .env_remove("NO_COLOR")
         .env_remove("GARNISH_ANIMATE")
+        .env_remove("GARNISH_FOOTER_COLUMNS")
         .env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
         .env_remove("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
         .env_remove("DISABLE_AUTO_COMPACT")
@@ -1147,6 +1151,7 @@ fn an_empty_path_variable_is_unset_not_a_path() {
             .env("NO_COLOR", "1")
             .env("COLUMNS", "84")
             .env_remove("GARNISH_ANIMATE")
+            .env_remove("GARNISH_FOOTER_COLUMNS")
             .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2075,4 +2080,174 @@ fn a_home_dot_file_is_the_config_the_writing_commands_see() {
         .count();
     assert_eq!(backups, 1);
     assert!(!xdg.exists(), "no XDG config was created");
+}
+
+/// The cells of the one row a config with a left and a right group draws
+/// inside the default frame, whose rule fills the box to its last cell.
+fn row_cells(config: &Path, home: &Path, extra: &[(&str, &str)]) -> usize {
+    let payload = include_str!("fixtures/payloads/subscription-full.json");
+    let out = tick(config, home, payload, extra);
+    let mut rows = out.lines();
+    let (Some(row), None) = (rows.next(), rows.next()) else { panic!("one row: {out:?}") };
+    let cells = garnish::ansi::display_width(row);
+    // Whole on a row with room for both; a tiny row may cut them.
+    if cells >= 30 {
+        assert!(row.contains("left") && row.contains("END"), "{out:?}");
+    }
+    cells
+}
+
+/// SPEC § 2.1: what stands beside the prompt narrows the footer, and the
+/// rows end where it begins. The measured width wins over the reserved
+/// cells, the two are never both taken off, and a number that means nothing
+/// changes nothing. `tick` runs at `COLUMNS=84`, a row of 80.
+#[test]
+fn the_rows_end_where_what_stands_beside_the_prompt_begins() {
+    const ROW: &str = "color = \"never\"\n[[line]]\nmodules = [\"text.l\"]\nright = [\"text.r\"]\n[modules.text.l]\ntext = \"left\"\n[modules.text.r]\ntext = \"END\"\n";
+    const FOOTER: &str = "GARNISH_FOOTER_COLUMNS";
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = |head: &str| {
+        let path = home.join(format!("g{}.toml", head.len()));
+        std::fs::write(&path, format!("{head}{ROW}")).unwrap();
+        path
+    };
+    let plain = config("");
+    let reserved = config("reserve_right = 14\n");
+    let padded = config("reserve_right = 14\npadding = 2\n");
+
+    // Nothing said: the whole row.
+    assert_eq!(row_cells(&plain, home, &[]), 80);
+    // The key alone, and with `padding` on top.
+    assert_eq!(row_cells(&reserved, home, &[]), 66);
+    assert_eq!(row_cells(&padded, home, &[]), 64);
+    // The variable alone.
+    assert_eq!(row_cells(&plain, home, &[(FOOTER, "67")]), 67);
+    // Both: the measurement, and the reserve is not taken off it.
+    assert_eq!(row_cells(&reserved, home, &[(FOOTER, "67")]), 67);
+    assert_eq!(row_cells(&padded, home, &[(FOOTER, "67")]), 65);
+    // A measurement wider than the row is the row; one that would take
+    // more than half of it is held at half.
+    assert_eq!(row_cells(&reserved, home, &[(FOOTER, "500")]), 80);
+    assert_eq!(row_cells(&plain, home, &[(FOOTER, "12")]), 40);
+    // Nonsense is no measurement: the key decides, as if it were unset.
+    for junk in ["", "0", "9", "-5", "wide", "1e3", "67.5", "99999999999999999999999"] {
+        assert_eq!(row_cells(&plain, home, &[(FOOTER, junk)]), 80, "{junk:?}");
+        assert_eq!(row_cells(&reserved, home, &[(FOOTER, junk)]), 66, "{junk:?}");
+    }
+    // A reserve past half the row is held at half; a tiny terminal keeps
+    // the floor of 10 cells whatever is said.
+    let greedy = config("reserve_right = 1000\n");
+    assert_eq!(row_cells(&greedy, home, &[]), 40);
+    for columns in ["0", "14", "20"] {
+        for footer in ["", "10", "500"] {
+            let cells = row_cells(&reserved, home, &[("COLUMNS", columns), (FOOTER, footer)]);
+            assert!((10..=16).contains(&cells), "COLUMNS={columns} footer={footer:?}: {cells}");
+        }
+    }
+    // `preview --width` draws for a terminal that is not this one, so the
+    // measurement of this one does not count; the reserve does.
+    let fixture =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/payloads/subscription-full.json");
+    let preview = |config: &Path| {
+        let args = ["--config", config.to_str().unwrap(), "preview", fixture, "--width", "84"];
+        let (out, err, ok) = run(&args, home, &[(FOOTER, "50")]);
+        assert!(ok, "{err}");
+        garnish::ansi::display_width(out.lines().nth(1).unwrap())
+    };
+    assert_eq!((preview(&plain), preview(&reserved)), (80, 66));
+}
+
+/// SPEC § 7: `garnish reserve` writes the one key and nothing else, to the
+/// file every writing command writes, and refuses what it cannot do safely.
+#[test]
+fn reserve_writes_the_one_key_and_keeps_the_rest_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let cfg = home.join(".config/garnish/garnish.toml");
+    let read = || std::fs::read_to_string(&cfg).unwrap();
+    let backups = || {
+        std::fs::read_dir(cfg.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("garnish.toml.bak-"))
+            .count()
+    };
+
+    // No file yet: the annotated default with the key set.
+    let (out, err, ok) = run(&["reserve", "buddy"], home, &[]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("reserve_right = 14 (buddy)\nwrote "), "{out}");
+    assert!(read().contains("\nreserve_right = 14\n") && read().contains("\n# Icon set: "));
+    assert_eq!(backups(), 0);
+    let (out, _, ok) = run(&["config", "check"], home, &[]);
+    assert!(ok && out.contains(": ok"), "{out}");
+
+    // Replaced where it stands, every other byte kept, with a backup.
+    let before = read();
+    let (out, err, ok) = run(&["reserve", "pot"], home, &[]);
+    assert!(
+        ok && out.contains("reserve_right = 12 (pot)") && out.contains("(backup: "),
+        "{out}{err}"
+    );
+    assert_eq!(read(), before.replace("\nreserve_right = 14\n", "\nreserve_right = 12\n"));
+    assert_eq!(backups(), 1);
+    // Asked again: nothing to write.
+    let (out, _, ok) = run(&["reserve", "12"], home, &[]);
+    assert!(ok && out.starts_with("reserve_right is already 12 (pot) in "), "{out}");
+    assert_eq!(backups(), 1);
+    for (word, line) in [("both", "= 26 (both)"), ("off", "= 0 (off)"), ("7", "= 7\n")] {
+        let (out, err, ok) = run(&["reserve", word], home, &[]);
+        assert!(ok && out.contains(line), "{word}: {out}{err}");
+    }
+    assert!(read().contains("\nreserve_right = 7\n"));
+
+    // With no argument it says what is reserved and the width in force.
+    let (out, _, ok) = run(&["reserve"], home, &[("COLUMNS", "120")]);
+    assert!(ok && out.starts_with("reserve_right = 7\nwidth 109 cells: COLUMNS 120"), "{out}");
+    let (out, _, ok) =
+        run(&["reserve"], home, &[("COLUMNS", "120"), ("GARNISH_FOOTER_COLUMNS", "103")]);
+    assert!(out.contains("width 103 cells") && out.contains("GARNISH_FOOTER_COLUMNS=103"), "{out}");
+    assert!(ok && out.contains("reserve_right 7 is not subtracted"), "{out}");
+    // `doctor` says the same.
+    let (out, _, ok) = run(&["doctor"], home, &[("COLUMNS", "120")]);
+    assert!(
+        ok && out.contains("109 cells: COLUMNS 120") && out.contains("reserve_right 7"),
+        "{out}"
+    );
+
+    // A word that is no reserve, and a number past the cap: one line, no write.
+    let before = read();
+    for bad in ["nope", "1025", "-1", "1.5", ""] {
+        let (out, err, ok) = run(&["reserve", "--", bad], home, &[]);
+        assert!(!ok && out.is_empty(), "{bad}: {out}");
+        assert!(err.starts_with("unknown reserve ") && err.lines().count() == 1, "{bad}: {err}");
+        assert!(err.contains("buddy (14)") && !err.contains("Location:"), "{err}");
+    }
+    assert_eq!(read(), before);
+
+    // A hand-written file without the key: the line goes under the last
+    // top-level key, above the first table, and the comments stay.
+    let hand = "# mine\ntheme = \"default\" # keep\n\n[[line]]\nmodules = [\"clock\"]\n";
+    std::fs::write(&cfg, hand).unwrap();
+    let (_, err, ok) = run(&["reserve", "buddy"], home, &[]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        read(),
+        "# mine\ntheme = \"default\" # keep\nreserve_right = 14\n\n[[line]]\nmodules = [\"clock\"]\n"
+    );
+
+    // A file that does not parse, or where the line cannot be placed, is
+    // refused and left as it is.
+    for (text, why) in [
+        ("theme = \n[[line]\n", "never rewritten"),
+        ("\"reserve_right\" = 3\n", "by hand"),
+        ("reserve_right = \"\"\"\n1\"\"\"\n", "by hand"),
+    ] {
+        std::fs::write(&cfg, text).unwrap();
+        let (out, err, ok) = run(&["reserve", "pot"], home, &[]);
+        assert!(!ok && out.is_empty(), "{text:?}: {out}");
+        assert!(err.contains(why) && !err.contains("Location:"), "{text:?}: {err}");
+        assert_eq!(read(), text, "left as it was");
+    }
 }

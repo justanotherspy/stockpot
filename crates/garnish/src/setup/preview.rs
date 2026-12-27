@@ -138,7 +138,7 @@ impl Preview {
     pub fn render(&self, config: &Config, terminal_columns: usize) -> Rendered {
         let columns = self.columns.unwrap_or(terminal_columns);
         let payload = self.payloads.get(self.fixture).cloned().unwrap_or_default();
-        let width = config.width(Some(columns));
+        let width = config.width(Some(columns), self.clock.footer);
         let lines = render_tree_at(&payload, config, Some(columns), &self.clock)
             .into_iter()
             .flat_map(|(row, lines)| {

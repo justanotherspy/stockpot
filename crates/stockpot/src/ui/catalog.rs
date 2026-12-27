@@ -447,6 +447,21 @@ pub const ENTRIES: &[Entry] = &[
             field("width", Kind::Text("--width"), "terminal width to lay out for"),
         ],
     ),
+    asking(
+        show(
+            CLAUDE,
+            "Make room",
+            &["garnish", "reserve"],
+            "Keep the right end of the status line clear for /buddy or the pot.",
+            &[needed(
+                "for",
+                Kind::Message,
+                "buddy (14 cells), pot (12), both (26), off, or a number of cells",
+            )],
+        ),
+        "Write reserve_right in the status line's config? A backup is kept.",
+        &[],
+    ),
     show(
         CLAUDE,
         "Check config",

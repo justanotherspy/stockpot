@@ -22,6 +22,7 @@ pub mod modules;
 pub mod num;
 pub mod payload;
 pub mod render;
+pub(crate) mod reserve;
 pub mod setup;
 pub(crate) mod skills;
 pub(crate) mod spawn;

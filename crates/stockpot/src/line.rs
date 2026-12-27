@@ -32,23 +32,25 @@ pub fn run(config: Option<&Path>) {
     let columns = garnish::cli::env_columns();
     let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
 
-    let mut text = garnish::render::render(&Request {
+    // One tick: garnish finds and reads its config once, under its own rules
+    // (a relative `--config` is not followed), and says how wide it drew.
+    let tick = garnish::render::tick(&Request {
         payload_json: &payload,
         config_path: config,
         overlay: Overlay::default(),
         columns,
+        footer: garnish::cli::env_footer(),
         no_color,
         dim: false,
         workers: true,
     });
+    let mut text = tick.text;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
     let dir = directory(&payload);
     let ci = dir.as_deref().map(snapshot::ci_last_known).unwrap_or_default();
-    // The width garnish's own rows get, its config's padding included.
-    let width = garnish::config::load(config, &garnish::modules::SCHEMAS).config.width(columns);
-    text.push_str(&row(&time(), &ci, width, Paint(!no_color)));
+    text.push_str(&row(&time(), &ci, tick.width, Paint(tick.color)));
     text.push('\n');
     // A closed stdout is Claude Code moving on, not an error.
     let _ = std::io::stdout().lock().write_all(text.as_bytes());

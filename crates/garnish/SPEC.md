@@ -71,6 +71,44 @@ footer `paddingX: 2`, status box `paddingX: padding`). garnish renders to
 exactly that width: 4 is always subtracted, and the top-level `padding` key
 supplies `2 × statusLine.padding`.
 
+**Beside the prompt.** Since `/buddy` (2.1.347) and the plugin
+`BesidePrompt` cells, something can stand to the right of the prompt, and a
+cell `W` wide narrows the prompt box and every footer row by `W + 1`
+(measured on 2.1.358: 116 cells of footer became 103 when a 12-wide cell
+came up). The command is not told: `COLUMNS` stays the whole terminal, so a
+row rendered to `COLUMNS − 4` lost its right end to `…`. Claude Code gives
+the cells at most a third of the terminal and none at 61 columns or fewer
+(measured, the same version). garnish learns the real width in two ways,
+and `Config::room` is the one place that combines them:
+
+1. **Measured**: `GARNISH_FOOTER_COLUMNS`, the footer row's width in cells
+   as Claude Code lays it out (`COLUMNS − 4` less whatever is beside the
+   prompt, before `statusLine.padding`). A plugin sets it from its
+   `StatusLine` render hook (`$.env.set`, the hook's `props.columns`); it
+   reaches the next run of the command, so it lags one run. It counts when
+   it is a whole number of at least 10; anything else is ignored and the
+   guess below stands.
+2. **Guessed**: the top-level `reserve_right` key (default 0), cells kept
+   free on the right for a config that knows what will stand there: 14 for
+   `/buddy` (its 12-cell sprite, the blank before it, one to spare), 12 for
+   stockpot's pot (an 11-cell drawing and its blank), 26 for both. `garnish
+   reserve` writes it (§ 7).
+
+```
+footer = min(COLUMNS − 4, GARNISH_FOOTER_COLUMNS)    when the variable counts
+footer = COLUMNS − 4 − reserve_right                  otherwise
+box    = footer − padding
+```
+
+A measured footer already has the cells taken off, so `reserve_right` is
+never subtracted from it: the two are one fact told two ways, and the
+measurement wins. The `min` keeps a value left over from a wider terminal
+harmless. Neither can take more than half of `COLUMNS − 4` (rounded down):
+no cell is that wide, so a larger number is a mistake, and a mistake must
+not squeeze the line to nothing. The box is still never below 10 nor above
+4096 (§ 5). A pinned render (docs, goldens, `preview --width`, the setup
+screen) has no measurement; `reserve_right` applies to all of them.
+
 **Trim.** The harness trims stdout, then trims every row and drops rows left
 empty (2.1.261: `stdout.trim().split("\n").flatMap(l => l.trim() || [])`),
 drawing each row's *trimmed* text. The trim sees raw bytes, escapes
@@ -606,6 +644,7 @@ truncate = true           # cut the left group when a line overflows; the right 
 stale_style = "dim"       # dim | hide | plain: how overdue cached values are shown
 stale_after = 5           # TTL periods a value may be overdue before it is styled stale (≥ 1)
 padding = 0               # extra cells subtracted from the width, on top of the harness's 4; set 2 × statusLine.padding
+reserve_right = 0         # cells kept free on the right for what stands beside the prompt: 14 for /buddy, 12 for stockpot's pot, 26 for both (§ 2.1; at most 1024)
 align = false             # pad each module column to the widest module in it across lines, so separators line up
 right_justify = "end"     # end | start: where a padded right-group module's text sits (§ 4.1)
 hide_empty_lines = true   # drop a line whose modules all rendered nothing; `modules = []` spacers stay (§ 4.1)
@@ -667,14 +706,18 @@ lines: `path branch sync pr` / right `clock`; `model effort context limit5h
 cost` / right `cache`).
 
 **Layout rules.** Each group is joined by `separator`; the frame rule fills
-the gap to `$COLUMNS − 4 − padding` (§ 2.1; never below 10, a floor on the
-box before any § 4.3 gaps); the right cap follows. This two-group line is
+the gap to the box, `$COLUMNS − 4 − padding` less what stands beside the
+prompt (`reserve_right` or the measured `GARNISH_FOOTER_COLUMNS`, § 2.1;
+never below 10, a floor on the box before any § 4.3 gaps); the right cap
+follows. This two-group line is
 the one-column case of § 4.3, whose unit is the **row** (`[[row]]`, alias
 `[[line]]`; `hide_empty_rows`, alias `hide_empty_lines`); the rules here
 apply inside each column. Overflow: drop the fill, then truncate the
 **left** group (ANSI-aware, `…`); the right group is cut only when it alone
 is wider than its column, after the left is gone. `preview --width` and
-`GARNISH_COLUMNS` stand in for `$COLUMNS`, with the same subtraction.
+`GARNISH_COLUMNS` stand in for `$COLUMNS`, with the same subtraction;
+`preview --width N` is a terminal `N` wide with nothing measured, so it
+ignores `GARNISH_FOOTER_COLUMNS` and still honours `reserve_right`.
 
 **Aligned columns** (`align = true`; "column" here is a module's position in
 its group, not a § 4.3 column): module *k* of a group, counted among modules
@@ -1336,9 +1379,10 @@ location (§ 4).
 | `garnish` (or `garnish render`) | render from stdin (the explicit form is for a settings file that wants a subcommand). The bare `garnish` with a terminal on stdin prints a two-line pointer at `garnish setup` and exits 0 (§ 14; `GARNISH_STDIN_TTY`, § 9); `garnish render` always reads stdin |
 | `garnish refresh --module M --session S --cwd D [--all] [--lock-held]` | worker entry point, hidden from `--help`; the tick passes its `--config` ahead of it (§ 6) |
 | `garnish install [--settings P] [--refresh-interval 1] [--padding N] [--absolute] [--no-config] [--no-skills] [--dry-run]` | merge `statusLine` into settings.json (`--settings`, else the § 2.3 user file) through symlinks, keeping permissions and key order, with a never-clobbered backup; write the skills (§ 13) unless `--no-skills`; write the default config if absent (§ 4's target), seeded with `padding = 2N` from `--padding N` or the file's `statusLine.padding` (N ≤ 32767; an existing config with another `padding` gets a stderr note naming the value); warn if not on PATH. The command is `garnish`, or with `--absolute` the first `garnish` on PATH, else the path it was run by, else `current_exe()` (a package manager's launcher, not its versioned target), shell-quoted where needed. With an explicit config (`--config`, else `GARNISH_CONFIG`) it is `<program> --config <absolute path>`; otherwise a command already running garnish keeps its arguments and only its program word changes, found as `sh` splits it past `NAME=value` words and a leading `env` with its assignments, that prefix kept. `--refresh-interval` ≥ 1; `--dry-run` says an up-to-date file is left alone |
-| `garnish doctor` | diagnostics. Glyph grid: one row per icon set and module (plus `config` rows for the loaded config's resolved icons), each single-character icon padded to two cells then `\|` and garnish's cell count, so a mis-sized glyph pushes its `\|` out of line; multi-character icons omitted. The settings chain for the current directory (managed, with the platform file's `managed-settings.d` drop-ins above it, local, project, user): each file's presence and parse, read whole; one past the tick's 1 MiB says so and the tick's keys (`prefersReducedMotion`, `sandbox.enabled`, `voice.enabled`, the auto-compaction keys) skip it. Then, resolved as Claude Code does with the file named: `statusLine.command`; `statusLine.refreshInterval` (suggesting `1` for a clock, an elapsed time, a countdown (a limit reset in any form but `absolute`, or `eta`) or an animation); `statusLine.hideVimModeIndicator` (suggesting `true` with `vim` on); `statusLine.padding` (suggesting the config's `padding = 2N` when it differs); `disableAllHooks` (which stops the command); `prefersReducedMotion` (and its interplay with `animate`); `sandbox.enabled`, `voice.enabled` (§ 3.8); `tui` (§ 2.1; a value that is neither name is named as one Claude Code drops from the managed file or rejects any other file for, the next file setting the key is shown, the rejected file's row says so instead of `ok`, and neither `doctor` nor the tick takes any key from it). Project files are named relative to it, other paths with `~`; an unreadable config is named as such |
+| `garnish doctor` | diagnostics. Glyph grid: one row per icon set and module (plus `config` rows for the loaded config's resolved icons), each single-character icon padded to two cells then `\|` and garnish's cell count, so a mis-sized glyph pushes its `\|` out of line; multi-character icons omitted. The settings chain for the current directory (managed, with the platform file's `managed-settings.d` drop-ins above it, local, project, user): each file's presence and parse, read whole; one past the tick's 1 MiB says so and the tick's keys (`prefersReducedMotion`, `sandbox.enabled`, `voice.enabled`, the auto-compaction keys) skip it. Then, resolved as Claude Code does with the file named: `statusLine.command`; `statusLine.refreshInterval` (suggesting `1` for a clock, an elapsed time, a countdown (a limit reset in any form but `absolute`, or `eta`) or an animation); `statusLine.hideVimModeIndicator` (suggesting `true` with `vim` on); `statusLine.padding` (suggesting the config's `padding = 2N` when it differs); the `width` row, the box this run would render to and why (the terminal's columns and where they came from, then `GARNISH_FOOTER_COLUMNS` when it counts, or the cells `reserve_right` keeps free, or the reason a set variable is ignored; § 2.1); `disableAllHooks` (which stops the command); `prefersReducedMotion` (and its interplay with `animate`); `sandbox.enabled`, `voice.enabled` (§ 3.8); `tui` (§ 2.1; a value that is neither name is named as one Claude Code drops from the managed file or rejects any other file for, the next file setting the key is shown, the rejected file's row says so instead of `ok`, and neither `doctor` nor the tick takes any key from it). Project files are named relative to it, other paths with `~`; an unreadable config is named as such |
 | `garnish setup [--preset P] [--install]` | the interactive setup (§ 14); `--preset` never opens the screen, writing that preset with the § 5 backup (as `config init --preset P --force`) plus `install` with `--install`; without `--preset` or a terminal on stdout it exits 1 with one line |
 | `garnish config init [--preset P] [--force] \| check \| path \| show` | `init` refuses to overwrite without `--force`, accepts gallery names (§ 12) and the four built-ins, and under `--force` keeps a § 5 backup and refuses an unparsable file; `check` lists problems and exits 1 quietly; `show` prints the fully resolved config, the animation switch as the file or the current directory's settings decide (§ 4.2) |
+| `garnish reserve [buddy\|pot\|both\|off\|N]` | cells kept free on the right of every row for what stands beside the prompt (§ 2.1): writes the top-level `reserve_right` of the config a writing command writes (§ 4's target), `buddy` 14, `pot` 12, `both` 26, `off` 0, or a number up to 1024; without an argument it prints the value in force and the `width` row of `doctor`. The one line is replaced where it stands (or added under the last top-level key, above the first table), every other byte of the file kept, with the § 5 backup. The edit is checked before anything is written: the new text must parse to the old table with that one key changed. A file that does not parse, or a `reserve_right` that is not one plain line (a quoted key, a value over several lines), is refused with the line to type by hand; with no config file the annotated default is written with the key set |
 | `garnish skills install [--dir D] \| list` | copy the skills (§ 13) into `~/.claude/skills/` (`$CLAUDE_CONFIG_DIR/skills/` when set; or `D`); `install` does this unless `--no-skills` |
 | `garnish preview <file\|dir> [--preset P] [--icons S] [--theme T] [--color M] [--width N]` | render a fixture or every `*.json` in a directory under dim `── <name>` headings, rows faint as on screen (§ 2.1; `--color never` plain); never reads the cache or spawns; `--preset` replaces the file's rows, so their problems and whether a `[box.<name>]` is joined go unreported |
 | `garnish docs --out DIR` | regenerate docs from schemas; a maintainer's tool, hidden from `--help`, no default directory (it replaces same-named files); `make docs` runs via the docs-sync test |
@@ -1450,6 +1494,7 @@ per-module render cost.
 | `GARNISH_CONFIG` | config path override, absolute only (§ 4) |
 | `GARNISH_NO_SPAWN` | record intended worker spawns instead of spawning |
 | `GARNISH_COLUMNS` | width override when `COLUMNS` is absent |
+| `GARNISH_FOOTER_COLUMNS` | not a test hook but a real input, listed here with the rest: the footer row's measured width in cells (§ 2.1), set by a Claude Code plugin; a whole number of at least 10 counts, anything else is ignored |
 | `GARNISH_DEBUG` | write `<cache>/debug.log` |
 | `GARNISH_ANIMATE` | `0` freezes every animation at frame 0 for the session and cuts a ticker line with `…` (§ 4.2) |
 | `GARNISH_MANAGED_SETTINGS` | the managed settings file read first in the settings chain (§ 2.3, § 4.2, `doctor`) instead of the platform's (`/etc/claude-code/managed-settings.json`; on macOS `/Library/Application Support/ClaudeCode/managed-settings.json`), without the platform's `managed-settings.d` drop-ins and without any beside it (§ 4); empty means no managed file, which every test that runs the binary sets, and a relative path is ignored (§ 4) |
@@ -1647,7 +1692,8 @@ ordinary `garnish.toml` of § 4.
   glyph picker. A text module's form uses the text schema. Other forms:
   top-level keys (`preset`, `icons`, `theme`, `color`, `frame`
   style/fill/separator/`separator_color`, `align`, `durations`, `[format]`,
-  `right_justify`, `overflow`, `animate`, `padding`), `[colors]`, and the
+  `right_justify`, `overflow`, `animate`, `padding`, `reserve_right`),
+  `[colors]`, and the
   frame, row, column and box tables. Module forms come from `ModuleSchema`,
   the rest are hand-listed; unit tests check every `OptSpec` kind and
   top-level key has an editor, the hand lists match the parser's key list
@@ -1721,8 +1767,9 @@ ordinary `garnish.toml` of § 4.
   and no settings read (the fixtures name no real directory); repo modules
   render from fixture fields. `f` cycles the bundled fixtures
   (`fixtures::FIXTURES`, the files of `tests/fixtures/payloads/`); `w` sets
-  another terminal width (box `w − 4 − padding`; a `padding` edit
-  re-shrinks it at once). ratatui ignores escape bytes, so `setup::paint`,
+  another terminal width (box `w − 4 − reserve_right − padding`, § 2.1; a
+  `padding` or `reserve_right` edit re-shrinks it at once, and no measured
+  footer counts, since the width is not this terminal's). ratatui ignores escape bytes, so `setup::paint`,
   a second painter target over `Painter::painted_style`, turns the same
   segments into spans; a unit test paints both ways and compares cell text
   and styles. Every row is dimmed as the harness does (§ 2.1). The preview

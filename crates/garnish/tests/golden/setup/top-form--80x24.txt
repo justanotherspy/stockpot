@@ -7,6 +7,7 @@ r│  truncate        true                        (true)                        
  │  stale_style     dim                         (dim)                         │
  │  stale_after     5                           (5)                           │
  │  padding         0                           (0)                           │
+ │  reserve_right   0                           (0)                           │
  │  align           false                       (false)                       │
  │  right_justify   end                         (end)                         │
  │  hide_empty_rows true                        (true)                        │
@@ -16,7 +17,6 @@ r│  truncate        true                        (true)                        
  │  animate         (unset)                     (unset)                       │
  │  durations       compact                     (compact)                     │
  │  format.tokens   compact                     (compact)                     │
- │  format.percent  whole                       (whole)                       │
  │Which rows exist and how much each module says: default | minimal | full |  │
  │compact.                                                                    │
  │                                                                            │
