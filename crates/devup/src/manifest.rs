@@ -318,6 +318,27 @@ mod tests {
         }
     }
 
+    /// A script that is fetched and handed to sh with nothing to check it
+    /// against is trusted with whatever it runs as. Where that is root, the
+    /// module's line in the plan says so before anyone says yes.
+    #[test]
+    fn a_module_that_runs_an_unchecked_script_as_root_says_so() {
+        let manifest = embedded();
+        let mut found = Vec::new();
+        for module in &manifest.modules {
+            let text = module
+                .script
+                .as_deref()
+                .and_then(|script| SCRIPTS.iter().find(|(path, _)| *path == script))
+                .map_or("", |(_, text)| *text);
+            if module.sudo == Some(true) && text.contains("run_installer ") {
+                assert!(module.description.contains("not checked"), "{}", module.description);
+                found.push(module.name.as_str());
+            }
+        }
+        assert_eq!(found, ["ollama"]);
+    }
+
     #[test]
     fn every_script_in_the_manifest_is_embedded() {
         let manifest = embedded();

@@ -84,7 +84,7 @@
     "script": "modules/nvim.sh"
   },
   "ollama": {
-    "description": "Ollama via its official installer, which runs sudo itself",
+    "description": "Ollama via the install script from ollama.com, which is not checked and runs sudo itself",
     "sudo": true,
     "script": "modules/ollama.sh"
   },
