@@ -109,19 +109,45 @@ fn cleanable() -> Vec<String> {
     devup::CLEANABLE.iter().map(ToString::to_string).collect()
 }
 
+/// What the form of "Free disk space" offers: only what comes back by itself.
+/// A form's question takes a plain yes, and what is gone for good takes a
+/// typed word, which the Disk space page asks for.
+fn renewable() -> Vec<String> {
+    cleanable().into_iter().filter(|name| devup::comes_back(name)).collect()
+}
+
 fn groups() -> Vec<String> {
     freezer::group_names()
 }
 
 pub const ENTRIES: &[Entry] = &[
+    show(
+        SOFTWARE,
+        "Update plan",
+        &["restock", "--plan"],
+        "What an update would do, module by module. It changes nothing.",
+        &[
+            field(
+                "modules",
+                Kind::Many(None, modules),
+                "only these, due or not; none picked means all that are due",
+            ),
+            JSON,
+        ],
+    ),
     asking(
         show(
             SOFTWARE,
-            "Update everything",
-            &["restock"],
-            "Update the toolchain, module by module. Some modules ask for your password.",
+            "Update",
+            &["restock", "--apply"],
+            "Run the plan: update the toolchain, module by module. Some modules ask for your \
+             password.",
             &[
-                field("modules", Kind::Many(None, modules), "only these; none picked means all"),
+                field(
+                    "modules",
+                    Kind::Many(None, modules),
+                    "only these, due or not; none picked means all that are due",
+                ),
                 field(
                     "no self-update",
                     Kind::Switch("--no-self-update"),
@@ -134,27 +160,24 @@ pub const ENTRIES: &[Entry] = &[
     ),
     show(
         SOFTWARE,
-        "Update plan",
-        &["restock", "--plan"],
-        "What an update would do, without doing it.",
-        &[field("modules", Kind::Many(None, modules), "only these; none picked means all"), JSON],
-    ),
-    show(
-        SOFTWARE,
         "Disk space",
         &["restock", "--clean", "--plan"],
-        "What takes up space and can be downloaded or built again. Removes nothing.",
-        &[field("items", Kind::Many(None, cleanable), "only these; none picked means all")],
+        "What takes up space and can be downloaded or built again. It removes nothing.",
+        &[field("items", Kind::Many(None, cleanable), "only these; none picked means all"), JSON],
     ),
     asking(
         show(
             SOFTWARE,
-            "Clean up",
-            &["restock", "--clean"],
-            "Free that space. Asks about each item, and removes only what you say yes to.",
-            &[field("items", Kind::Many(None, cleanable), "only these; none picked means all")],
+            "Free disk space",
+            &["restock", "--clean", "--apply"],
+            "Remove what takes up space and comes back by itself. The items picked go without \
+             another question; with none picked it asks about each one. Old logs do not come \
+             back, so they cannot be picked here: the Disk space page removes them, after a \
+             typed word.",
+            &[field("items", Kind::Many(None, renewable), "exactly these; none picked: it asks")],
         ),
-        "Free disk space? Each item is asked about again before it goes.",
+        "Free disk space? What you picked is removed. With nothing picked, each item is asked \
+         about before it goes.",
         &[],
     ),
     show(

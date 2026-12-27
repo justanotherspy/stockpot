@@ -7,6 +7,7 @@ set -u
 section_kustomize() {
     # kustomize tags releases as kustomize/vX.Y.Z.
     command -v kustomize >/dev/null || return 90
+    intel_only kustomize || return 1
     local current tag version tmp rc=0
     current="$(kustomize version 2>/dev/null)"      # v5.8.1
     tag="$(github_latest_tag kubernetes-sigs/kustomize)" || return 1

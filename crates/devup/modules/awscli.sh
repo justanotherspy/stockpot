@@ -12,6 +12,7 @@ section_awscli() {
     # Skip when current, otherwise run the official installer over the
     # existing /usr/local/aws-cli install.
     command -v aws >/dev/null || return 90
+    intel_only awscli || return 1
     command -v unzip >/dev/null || { echo "unzip is required (sudo apt install unzip)" >&2; return 1; }
     local current latest tmp rc=0
     current="$(aws_version)"

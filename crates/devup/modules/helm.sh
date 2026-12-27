@@ -6,6 +6,7 @@ set -u
 
 section_helm() {
     command -v helm >/dev/null || return 90
+    intel_only helm || return 1
     local current latest tmp rc=0
     current="$(helm version --short 2>/dev/null)"   # v4.2.3+g43e8b7f
     latest="$(github_latest_tag helm/helm)" || return 1

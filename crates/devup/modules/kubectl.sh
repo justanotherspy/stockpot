@@ -10,6 +10,7 @@ section_kubectl() {
     # Official binary install method: fetch the stable version marker,
     # download the binary plus its sha256, verify, then install.
     command -v kubectl >/dev/null || return 90
+    intel_only kubectl || return 1
     local current latest tmp rc=0
     current="$(kubectl_version)"
     latest="$(curl -fsSL https://dl.k8s.io/release/stable.txt)" || {

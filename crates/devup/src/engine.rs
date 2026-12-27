@@ -346,8 +346,14 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
         let (glyph, note) = match item.state {
             PlanState::Due => {
                 due += 1;
-                let last = ago.map_or_else(String::new, |ago| format!(" {DIM}({ago}){RESET}"));
-                (format!("{GREEN}>{RESET}"), format!("{BOLD}run{RESET}{last}"))
+                // The password is the one thing a run stops and waits for.
+                let notes: Vec<String> =
+                    item.sudo.then(|| "sudo".to_owned()).into_iter().chain(ago).collect();
+                let notes = match notes.as_slice() {
+                    [] => String::new(),
+                    notes => format!(" {DIM}({}){RESET}", notes.join(", ")),
+                };
+                (format!("{GREEN}>{RESET}"), format!("{BOLD}run{RESET}{notes}"))
             }
             PlanState::Fresh => {
                 fresh += 1;
@@ -357,10 +363,15 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
             }
             PlanState::Missing => {
                 missing += 1;
-                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skip (not installed){RESET}"))
+                let needs = crate::plain(&item.needs.join(", "));
+                let space = if needs.is_empty() { "" } else { " " };
+                (
+                    format!("{YELLOW}-{RESET}"),
+                    format!("{YELLOW}skip ({needs}{space}not installed){RESET}"),
+                )
             }
         };
-        text += &format!("  {glyph} {:<width$} {note}\n", item.name);
+        text += &format!("  {glyph} {:<width$} {note}\n", crate::plain(&item.name));
     }
     text += &format!("\n  {} modules · {GREEN}{due} to run{RESET}", items.len());
     if fresh > 0 {
