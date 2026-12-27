@@ -1,7 +1,10 @@
 //! The part of an address that may be shown: who it leads to, and nothing a
 //! secret could ride in on. And a file's path, short enough to show.
 
-use std::path::Path;
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+};
 
 use crate::ui::kit::text::{cells, plain};
 
@@ -12,6 +15,42 @@ pub fn host(url: &str) -> String {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     plain(host)
+}
+
+/// Whether `url` carries something that must stay off a screen and off a
+/// command line: a `user:password@` in front of the host, or a query.
+pub fn carries_secret(url: &str) -> bool {
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.contains('@') || rest.contains('?')
+}
+
+/// Whether `url` is sent in the clear: anything but `https`.
+pub fn in_the_clear(url: &str) -> bool {
+    !url.trim().get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// The addresses on this machine that `url` leads to: none when it leads to
+/// another one. A name is never looked up, so nothing leaves the machine to
+/// find this out. The port is the one in `url`, else the scheme's.
+pub fn loopback_addrs(url: &str) -> Vec<SocketAddr> {
+    let host = host(url);
+    let (name, port) = host.strip_prefix('[').and_then(|rest| rest.split_once(']')).map_or_else(
+        || host.rsplit_once(':').map_or((host.as_str(), ""), |(name, port)| (name, port)),
+        |(v6, rest)| (v6, rest.strip_prefix(':').unwrap_or_default()),
+    );
+    let port = match port {
+        "" if in_the_clear(url) => Some(80),
+        "" => Some(443),
+        port => port.parse().ok(),
+    };
+    let ips: Vec<IpAddr> = if name.eq_ignore_ascii_case("localhost") {
+        vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()]
+    } else {
+        name.parse().ok().filter(IpAddr::is_loopback).into_iter().collect()
+    };
+    port.map(|port| ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+        .unwrap_or_default()
 }
 
 /// A file's path in at most `width` cells: `~` for the home folder, and when
@@ -83,6 +122,51 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(host(url), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn this_machine_is_told_from_the_rest_without_asking_anyone() {
+        let at = |url: &str| -> Vec<String> {
+            loopback_addrs(url).iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(at("http://127.0.0.1:8787/drop"), ["127.0.0.1:8787"]);
+        assert_eq!(at("http://localhost:8787/drop"), ["127.0.0.1:8787", "[::1]:8787"]);
+        assert_eq!(at("http://LOCALHOST/drop"), ["127.0.0.1:80", "[::1]:80"]);
+        assert_eq!(at("https://localhost/drop"), ["127.0.0.1:443", "[::1]:443"]);
+        assert_eq!(at("http://[::1]:8787/drop"), ["[::1]:8787"]);
+        assert_eq!(at("http://[::1]/drop"), ["[::1]:80"]);
+        assert_eq!(at("http://127.9.9.9/"), ["127.9.9.9:80"]);
+        for url in [
+            "https://drops.example.com/drop",
+            "http://192.168.1.4:8787/drop",
+            "http://localhost.example.com/",
+            "http://user@example.com@127.0.0.1.example.com/",
+            "http://127.0.0.1:99999/",
+            "http://127.0.0.1:x/",
+            "",
+        ] {
+            assert!(loopback_addrs(url).is_empty(), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_secret_in_an_address_is_noticed_and_so_is_plain_http() {
+        for url in [
+            "https://ada:hunter2@drops.example.com/drop",
+            "https://token@drops.example.com/drop",
+            "https://drops.example.com/drop?key=abc",
+            "drops.example.com/drop?key=abc",
+        ] {
+            assert!(carries_secret(url), "{url}");
+        }
+        for url in ["https://drops.example.com/drop", "http://127.0.0.1:8787/drop#a@b", ""] {
+            assert!(!carries_secret(url), "{url}");
+        }
+        assert!(!in_the_clear("https://drops.example.com/drop"));
+        assert!(!in_the_clear("  HTTPS://drops.example.com/drop"));
+        for url in ["http://drops.example.com/drop", "drops.example.com", "https:/x", "é"] {
+            assert!(in_the_clear(url), "{url}");
         }
     }
 

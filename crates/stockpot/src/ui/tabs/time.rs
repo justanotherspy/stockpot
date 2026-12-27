@@ -35,9 +35,9 @@ pub fn page() -> Box<dyn View> {
     ))
 }
 
-/// A garlic command that runs out of sight: `stockpot` and then `words`.
-/// The shell says how it went, and shows it when it failed.
-fn quiet(title: &str, words: &[&str], tag: &'static str) -> Run {
+/// A command that runs out of sight: `stockpot` and then `words`. The shell
+/// says how it went, and shows what it printed when it failed.
+pub(super) fn quiet(title: &str, words: &[&str], tag: &'static str) -> Run {
     Run {
         title: title.to_owned(),
         args: words.iter().map(ToString::to_string).collect(),
