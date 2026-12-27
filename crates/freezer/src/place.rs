@@ -91,7 +91,11 @@ impl Mounts {
     fn missing_drive(&self, path: &Path) -> Option<&Path> {
         let root = self.roots.iter().find(|root| path.starts_with(root) && path != *root)?;
         let mounted = path.ancestors().take_while(|up| up != root).any(|up| self.mounted(up));
-        (!mounted).then_some(root.as_path())
+        // A disk mounted on the place itself (`mount /dev/sdb1 /mnt`) is a
+        // drive as well. Only the list can say so: without one, the place is
+        // on another disk than `/` on a Mac with nothing plugged in.
+        let whole = self.points.as_ref().is_some_and(|points| points.contains(root));
+        (!mounted && !whole).then_some(root.as_path())
     }
 }
 
@@ -225,6 +229,9 @@ mod tests {
         let drive = media.join("dan/Backup");
         let mounted = Mounts::of(&[&media], &[&drive]);
         assert_eq!(look(&home, &gone, false, &mounted), Place::New);
+        // So is a disk mounted on the place for drives itself, as on /mnt.
+        let whole = Mounts::of(&[&media], &[&media]);
+        assert_eq!(look(&home, &media.join("first/stockpot"), false, &whole), Place::New);
         repo(&gone);
         // A backup that is there is used wherever it is.
         assert_eq!(look(&home, &gone, true, &none), Place::Ready);
