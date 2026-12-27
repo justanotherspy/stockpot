@@ -151,6 +151,11 @@ fn elsewhere(seen: &Seen, endpoint: &Endpoint) -> String {
     }
 }
 
+/// Puts what `drop` says on the clipboard, and says so.
+fn copied(drop: &Queued) -> Act {
+    Act::Many(vec![Act::Copy(drop.text()), Act::Say("Copied the message".to_owned(), Tone::Good)])
+}
+
 /// What waits on this machine.
 pub struct QueuePage {
     source: Source,
@@ -335,7 +340,7 @@ impl View for QueuePage {
         match key.code {
             KeyCode::Enter => self.open(),
             KeyCode::Char('a') => self.retry(),
-            KeyCode::Char('y') => self.picked().map_or(Act::Pass, |drop| Act::Copy(drop.text())),
+            KeyCode::Char('y') => self.picked().map_or(Act::Pass, copied),
             _ => Act::Pass,
         }
     }
@@ -509,7 +514,7 @@ impl View for Letter {
             return Act::Redraw;
         }
         match key.code {
-            KeyCode::Char('y') => Act::Copy(self.drop.text()),
+            KeyCode::Char('y') => copied(&self.drop),
             _ => Act::Pass,
         }
     }
@@ -564,6 +569,16 @@ mod tests {
     }
 
     /// A queue with two that wait and one given up on.
+    /// The text a key put on the clipboard, once the page also said so.
+    fn copy_of(act: Act) -> String {
+        let Act::Many(acts) = act else { panic!("it copies and says so") };
+        let [Act::Copy(text), Act::Say(said, Tone::Good)] = &acts[..] else {
+            panic!("it copies and says so")
+        };
+        assert_eq!(said, "Copied the message");
+        text.clone()
+    }
+
     fn stocked() -> (tempfile::TempDir, Source) {
         let (dir, mut source) = source();
         source.answers = |_| true;
@@ -616,7 +631,7 @@ mod tests {
         let cx = tabs::test_cx(&snapshot);
         let (_dir, source) = stocked();
         let mut page = QueuePage::looked(source);
-        let Act::Copy(text) = press(&mut page, KeyCode::Char('y')) else { panic!("it copies") };
+        let text = copy_of(press(&mut page, KeyCode::Char('y')));
         assert_eq!(text, "Meet me by the walk-in\nBring the good knife");
         let Act::Push(mut letter) = press(&mut page, KeyCode::Enter) else { panic!("it opens") };
         assert_eq!(letter.title(), "From anonymous");
@@ -627,7 +642,7 @@ mod tests {
         assert!(text.contains("Id     aaaa"), "{text}");
         assert!(text.contains("Meet me by the walk-in\n  Bring the good knife"), "{text}");
         assert!(text.contains("A drop carries no return address"), "{text}");
-        let Act::Copy(text) = press(letter.as_mut(), KeyCode::Char('y')) else { panic!("copies") };
+        let text = copy_of(press(letter.as_mut(), KeyCode::Char('y')));
         assert!(text.ends_with("Bring the good knife"));
         // The pager's keys are its own; the rest goes back to the screen.
         assert!(matches!(press(letter.as_mut(), KeyCode::Down), Act::Redraw));
@@ -832,7 +847,7 @@ mod tests {
             assert!(text.contains("Mal[31mlory"), "{text}");
             assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
         }
-        let Act::Copy(text) = press(&mut page, KeyCode::Char('y')) else { panic!("it copies") };
+        let text = copy_of(press(&mut page, KeyCode::Char('y')));
         assert_eq!(text, "one[2J\ntwo31m");
     }
 
