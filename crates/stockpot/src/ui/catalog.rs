@@ -59,6 +59,7 @@ pub struct Entry {
     pub confirm: Option<Confirm>,
 }
 
+const HOME: &str = "home";
 const SOFTWARE: &str = "software";
 const HARDWARE: &str = "hardware";
 const BACKUPS: &str = "backups";
@@ -586,7 +587,77 @@ pub const ENTRIES: &[Entry] = &[
         "Everything Claude Code is set up with, scope by scope.",
         &[JSON],
     ),
-    show(CLAUDE, "Your sous", &["sous", "show"], "Meet the companion this machine got.", &[JSON]),
+    show(
+        HOME,
+        "Your sous",
+        &["sous", "show"],
+        "Meet the sous this machine got, and hear its line.",
+        &[JSON],
+    ),
+    show(
+        HOME,
+        "The sous's card",
+        &["sous", "card"],
+        "How rare it is, when it was born, what it wears.",
+        &[],
+    ),
+    show(
+        HOME,
+        "Taste the pot",
+        &["sous", "taste"],
+        "Hand it a spoon of today's pot and hear the verdict.",
+        &[],
+    ),
+    show(
+        HOME,
+        "Name your sous",
+        &["sous", "name"],
+        "Call it something else, or give back its first name.",
+        &[
+            field(
+                "name",
+                Kind::Message,
+                "one line, sixteen columns at most; empty prints the name it has",
+            ),
+            field("reset", Kind::Switch("--reset"), "give back the name it was born with"),
+        ],
+    ),
+    show(
+        HOME,
+        "Give it a hat",
+        &["sous", "wear"],
+        "Put a hat on your sous, or take it off.",
+        &[field(
+            "hat",
+            Kind::Words,
+            "none, toque, bandana, lid, colander, paper, sprig or cherry; empty lists them",
+        )],
+    ),
+    show(
+        HOME,
+        "Give it a colour",
+        &["sous", "colour"],
+        "The colour your sous is drawn in.",
+        &[field(
+            "colour",
+            Kind::Words,
+            "paprika, saffron, basil, mint, blueberry, plum, rhubarb or cream; empty lists them",
+        )],
+    ),
+    show(
+        HOME,
+        "Give it other eyes",
+        &["sous", "eyes"],
+        "What your sous's eyes look like.",
+        &[field("eyes", Kind::Words, "round, wide, dot, bead, spark or button; empty lists them")],
+    ),
+    show(
+        HOME,
+        "Change its manner",
+        &["sous", "manner"],
+        "How your sous talks to you, or whether it talks at all.",
+        &[field("manner", Kind::Words, "warm, dry, brisk or quiet; empty lists them")],
+    ),
     show(
         REPOS,
         "Repositories",
