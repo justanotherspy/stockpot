@@ -1,12 +1,11 @@
 //! Works out which pull request or Actions run to inspect, from the command
 //! line and, when needed, the local git checkout.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
-use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
+use color_eyre::eyre::{Result, bail, eyre};
+
+use crate::checkout;
 
 /// What to inspect. For a pull request, `number` is set (or 0 when it must be
 /// found from `branch`); for a run or job URL, `run_id` is set.
@@ -250,84 +249,22 @@ pub fn parse_remote(raw: &str) -> Result<(String, String)> {
     }
 }
 
-/// The git directory and the shared directory (they differ in a linked
-/// worktree) of the checkout holding `dir`.
-fn git_dirs(dir: &Path) -> Option<(PathBuf, PathBuf)> {
-    let start = fs::canonicalize(dir).ok()?;
-    let dot = start.ancestors().map(|a| a.join(".git")).find(|p| p.exists())?;
-    let git = if dot.is_dir() {
-        dot
-    } else {
-        let text = fs::read_to_string(&dot).ok()?;
-        let to = text.trim().strip_prefix("gitdir:")?.trim();
-        dot.parent()?.join(to)
-    };
-    let common = fs::read_to_string(git.join("commondir"))
-        .map_or_else(|_| git.clone(), |c| git.join(c.trim()));
-    Some((git, common))
-}
-
-/// Whether `name` (a full ref) exists loose or packed.
-fn ref_exists(git: &Path, common: &Path, name: &str) -> bool {
-    if name.split('/').any(|seg| seg == ".." || seg.is_empty()) {
-        return false;
-    }
-    git.join(name).is_file()
-        || common.join(name).is_file()
-        || fs::read_to_string(common.join("packed-refs"))
-            .is_ok_and(|t| t.lines().any(|l| l.split_once(' ').is_some_and(|(_, n)| n == name)))
-        || common.join("reftable").is_dir()
-}
-
-/// Owner, repository and current branch of the checkout holding `dir`. A
-/// detached HEAD answers `HEAD`, as go-git does.
+/// Owner, repository and current branch of the checkout holding `dir`, read
+/// by [`crate::checkout`]. A detached HEAD answers `HEAD`, as go-git does, and
+/// a branch with no commit yet is still the branch.
 ///
 /// # Errors
-/// When `dir` is not in a git checkout, HEAD is unborn, or there is no
-/// `origin` remote on a recognisable URL.
+/// When `dir` is not in a git checkout, the checkout belongs to another user,
+/// its git files are not what git writes, or there is no `origin` remote on a
+/// recognisable URL.
 pub fn local_repo(dir: &Path) -> Result<(String, String, String)> {
-    let (git, common) = git_dirs(dir)
-        .ok_or_else(|| eyre!("not inside a git repository: repository does not exist"))?;
-    let head = fs::read_to_string(git.join("HEAD")).wrap_err("read HEAD")?;
-    let branch = match head.trim().strip_prefix("ref:") {
-        Some(name) => {
-            let name = name.trim();
-            if !ref_exists(&git, &common, name) {
-                bail!("read HEAD: reference not found");
-            }
-            name.strip_prefix("refs/heads/").unwrap_or(name).to_owned()
-        }
-        None => "HEAD".to_owned(),
-    };
-    let config = fs::read_to_string(common.join("config")).unwrap_or_default();
-    let url = origin_url(&config).ok_or_else(|| eyre!("read 'origin' remote: remote not found"))?;
-    if url.is_empty() {
-        bail!("'origin' remote has no URL");
-    }
-    let (owner, repo) = parse_remote(&url)?;
+    // git starts from the physical directory, not from the name it was given.
+    let start = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let dirs = checkout::find(&start)?;
+    let head = dirs.head()?;
+    let (owner, repo) = dirs.origin()?;
+    let branch = if head.branch.is_empty() { "HEAD".to_owned() } else { head.branch };
     Ok((owner, repo, branch))
-}
-
-/// The first `url` of `[remote "origin"]`; empty when the section has none.
-fn origin_url(config: &str) -> Option<String> {
-    let mut inside = false;
-    let mut seen = false;
-    for line in config.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            let name: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-            inside = name.starts_with("[remote\"origin\"]");
-            seen |= inside;
-            continue;
-        }
-        if inside
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim().eq_ignore_ascii_case("url")
-        {
-            return Some(value.trim().trim_matches('"').to_owned());
-        }
-    }
-    seen.then(String::new)
 }
 
 #[cfg(test)]
@@ -452,17 +389,18 @@ mod tests {
 
         fs::write(root.join(".git/HEAD"), "b".repeat(40)).unwrap();
         assert_eq!(local_repo(root).unwrap().2, "HEAD");
+        // A branch nobody has committed to yet is still the branch: the
+        // monitor reads it that way, and the two have to agree.
         fs::write(root.join(".git/HEAD"), "ref: refs/heads/unborn\n").unwrap();
-        assert_eq!(
-            format!("{:#}", local_repo(root).unwrap_err()),
-            "read HEAD: reference not found"
-        );
+        assert_eq!(local_repo(root).unwrap().2, "unborn");
         fs::write(
-            root.join(".git/packed-refs"),
-            format!("# pack\n{} refs/heads/unborn\n", "c".repeat(40)),
+            root.join(".git/config"),
+            "[remote \"origin\"]\n\turl = \"git@github.com:o/r.git\"\n",
         )
         .unwrap();
-        assert_eq!(local_repo(root).unwrap().2, "unborn");
+        assert_eq!(local_repo(root).unwrap(), ("o".into(), "r".into(), "unborn".into()));
+        fs::write(root.join(".git/config"), "[remote \"origin\"]\n\tfetch = x\n").unwrap();
+        assert_eq!(format!("{:#}", local_repo(root).unwrap_err()), "'origin' remote has no URL");
         fs::write(root.join(".git/config"), "[core]\n").unwrap();
         assert!(format!("{:#}", local_repo(root).unwrap_err()).contains("remote not found"));
     }

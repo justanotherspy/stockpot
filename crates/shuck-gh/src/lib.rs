@@ -3,6 +3,7 @@
 //! ([`cache`]).
 
 pub mod cache;
+pub mod checkout;
 pub mod gh;
 pub mod reviews;
 pub mod security;

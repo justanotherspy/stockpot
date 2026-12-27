@@ -540,6 +540,38 @@ fn a_deleted_worktree_does_not_become_the_checkout_around_it() {
 }
 
 #[test]
+fn a_watch_on_a_tree_that_is_someone_elses_stops_naming_a_pull_request() {
+    // A watch from before the owner of a checkout was looked at: it resolved
+    // to the pull request a planted `.git` named, and was written down.
+    let rig = rig();
+    let watch = rig.follow(&rig.tree("a", "topic"));
+    rig.fake.set(|c| c.open_pr = Some(7));
+    rig.daemon.retarget(now());
+    assert_eq!(rig.daemon.lock().watches.get(&watch.id).unwrap().target(), "o/r#7");
+
+    // The same state under a daemon that looks: the tree is refused.
+    let refuse: fn(&Path) -> Result<Checkout, git::Error> =
+        |dir| Err(git::Error::Foreign { root: dir.into(), path: dir.join(".git") });
+    let opts = Options { read_checkout: refuse, ..options() };
+    let again = Daemon::new(rig.state.path(), opts, Box::new(rig.fake.clone())).unwrap();
+    let polls = rig.fake.calls("get_pr");
+    for round in 0..2 {
+        again.round(now() + SignedDuration::from_secs(600 * round));
+    }
+    let state = again.lock();
+    let kept = state.watches.get(&watch.id).unwrap();
+    assert_eq!((kept.target().as_str(), kept.branch.as_str(), kept.number), ("", "", 0));
+    assert!(kept.note.contains("belongs to another user"), "{}", kept.note);
+    drop(state);
+    // Nothing is polled for it, and the reason is said once.
+    assert_eq!(rig.fake.calls("get_pr"), polls);
+    let said = again.handle(&Request { op: Op::Events, all: true, ..Request::default() });
+    let notes: Vec<_> =
+        said.events.iter().filter(|e| e.title.contains("belongs to another user")).collect();
+    assert_eq!(notes.len(), 1, "{:?}", said.events);
+}
+
+#[test]
 fn a_rate_limit_note_is_one_event_whatever_its_request_id() {
     let rig = rig();
     let _ = rig.follow(&rig.tree("a", "topic"));

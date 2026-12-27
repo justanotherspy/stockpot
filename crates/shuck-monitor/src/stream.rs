@@ -156,7 +156,7 @@ fn same_tree(streamed: &str, dir: &Path) -> bool {
         return false;
     }
     match (resolve_git_dir(&a), resolve_git_dir(&b)) {
-        (Ok((one, _)), Ok((other, _))) => one == other,
+        (Ok(one), Ok(other)) => one == other,
         (Err(_), Err(_)) => true,
         _ => false,
     }

@@ -10,7 +10,7 @@ use shuck_core::pins::{Finding, Status, audit, scan, workflow_files};
 use crate::{
     daemon::Daemon,
     event::{Event, Kind},
-    git::read_checkout,
+    git::work_tree_root,
     sets::MAX_REMEMBERED,
     store::after,
     watch::{Watch, WatchKind},
@@ -87,11 +87,15 @@ impl Daemon {
         if !(self.opts.pin_subscribed)(path) {
             return;
         }
+        // The workflows of a tree that is someone else's are not ours to read.
+        if work_tree_root(path).is_err() {
+            return;
+        }
         let Ok(files) = workflow_files(path) else { return };
         // The findings are addressed to the repository, so the watch has to claim
         // it before one exists, or a sibling worktree's claim would hide them.
         if (watch.owner.is_empty() || watch.repo.is_empty())
-            && let Ok(checkout) = read_checkout(path)
+            && let Ok(checkout) = (self.opts.read_checkout)(path)
         {
             (watch.owner, watch.repo) = (checkout.owner, checkout.repo);
             self.update_watch(&watch.id, |cur| {

@@ -11,7 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    git::{resolve_tree, work_tree_root},
+    git::{Trust, resolve_tree, work_tree_root_as},
     store::{read_json, since, write_json},
 };
 
@@ -185,15 +185,28 @@ impl Watch {
 /// working directory is the tree.
 ///
 /// PR spellings are tried first, so a directory named "42" cannot shadow PR 42.
+///
+/// # Errors
+/// When the argument names neither a pull request nor a directory, or the
+/// tree to follow is a checkout that belongs to another user: that one is
+/// never registered.
 pub fn parse_watch_spec(args: &[String], cwd: &Path) -> Result<Watch> {
+    parse_watch_spec_as(args, cwd, Trust::process())
+}
+
+/// [`parse_watch_spec`], with whose checkouts to trust said by the caller.
+///
+/// # Errors
+/// As [`parse_watch_spec`].
+pub fn parse_watch_spec_as(args: &[String], cwd: &Path, trust: &Trust) -> Result<Watch> {
     let now = Timestamp::now();
     let here = std::path::absolute(cwd)?.to_string_lossy().into_owned();
     if args.is_empty() {
-        return Ok(tree_watch(&here, now, &here));
+        return tree_watch(&here, now, &here, trust);
     }
     let (owner, repo, number) = match parse_pr_spec(args, cwd) {
         Ok(found) => found,
-        Err(err) => return tree_watch_arg(args, now, &here).ok_or(err),
+        Err(err) => return tree_watch_arg(args, now, &here, trust).unwrap_or(Err(err)),
     };
     let mut watch = Watch {
         id: pr_watch_id(&owner, &repo, number),
@@ -208,7 +221,7 @@ pub fn parse_watch_spec(args: &[String], cwd: &Path) -> Result<Watch> {
     watch.add_scope(&here);
     // And the checkout that directory sits in: scopes match exactly, and the
     // only directory a session ever asks with is the one it opened in.
-    if let Some(root) = work_tree_root(cwd) {
+    if let Ok(Some(root)) = work_tree_root_as(cwd, trust) {
         watch.add_scope(&root.to_string_lossy());
     }
     Ok(watch)
@@ -216,19 +229,26 @@ pub fn parse_watch_spec(args: &[String], cwd: &Path) -> Result<Watch> {
 
 /// Reads a single argument as a working tree to follow. Only a directory that
 /// exists qualifies: a mistyped PR must come back as the parse error.
-fn tree_watch_arg(args: &[String], now: Timestamp, scope: &str) -> Option<Watch> {
+fn tree_watch_arg(
+    args: &[String],
+    now: Timestamp,
+    scope: &str,
+    trust: &Trust,
+) -> Option<Result<Watch>> {
     let [arg] = args else { return None };
     if !Path::new(arg).is_dir() {
         return None;
     }
     let abs: PathBuf = std::path::absolute(arg).ok()?.components().collect();
-    Some(tree_watch(&abs.to_string_lossy(), now, scope))
+    Some(tree_watch(&abs.to_string_lossy(), now, scope, trust))
 }
 
 /// A watch on the tree that holds an absolute path, scoped to it and to the
-/// asker. Every folder of a checkout gives the same watch.
-fn tree_watch(asked: &str, now: Timestamp, scope: &str) -> Watch {
-    let root = work_tree_root(Path::new(asked));
+/// asker. Every folder of a checkout gives the same watch. A checkout that
+/// belongs to another user gives none: its `.git` would name the repository
+/// the monitor polls with this user's token.
+fn tree_watch(asked: &str, now: Timestamp, scope: &str, trust: &Trust) -> Result<Watch> {
+    let root = work_tree_root_as(Path::new(asked), trust)?;
     let path = &*root.map_or_else(|| asked.into(), |root| root.to_string_lossy().into_owned());
     let mut watch = Watch {
         id: tree_watch_id(path),
@@ -241,7 +261,7 @@ fn tree_watch(asked: &str, now: Timestamp, scope: &str) -> Watch {
     watch.add_scope(path);
     watch.add_scope(asked);
     watch.add_scope(scope);
-    watch
+    Ok(watch)
 }
 
 fn parse_pr_spec(args: &[String], cwd: &Path) -> Result<(String, String, u64)> {
@@ -416,6 +436,33 @@ mod tests {
         std::fs::create_dir_all(&sub).unwrap();
         let w = parse_watch_spec(&args(&["o/r#42"]), &sub).unwrap();
         assert!(w.in_any_scope(&[resolve_scope(&tmp.path().to_string_lossy())]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checkout_that_is_someone_elses_is_never_made_a_watch() {
+        use std::os::unix::fs::MetadataExt as _;
+        // The shape of the attack: a `.git` in a shared directory, and the
+        // person's own folder, with no repository of its own, inside it.
+        let tmp = tempfile::tempdir().unwrap();
+        crate::testing::checkout(tmp.path(), "attacker", "bait", "main");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let owner = std::fs::metadata(tmp.path()).unwrap().uid();
+        let me = Trust::of(owner.wrapping_add(1), Vec::new());
+
+        for asked in [&[][..], &[work.to_str().unwrap()]] {
+            let err = parse_watch_spec_as(&args(asked), &work, &me).unwrap_err();
+            let said = format!("{err:#}");
+            assert!(said.contains("belongs to another user"), "{asked:?}: {said}");
+        }
+        // A pull request named outright needs no checkout, and takes no scope
+        // from one that is not the user's.
+        let w = parse_watch_spec_as(&args(&["o/r#42"]), &work, &me).unwrap();
+        assert_eq!(w.scopes, [work.to_string_lossy()]);
+        // The owner of the same files follows them as before.
+        let w = parse_watch_spec_as(&[], &work, &Trust::of(owner, Vec::new())).unwrap();
+        assert_eq!(w.path, tmp.path().to_string_lossy());
     }
 
     #[test]

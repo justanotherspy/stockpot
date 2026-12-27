@@ -16,7 +16,7 @@ use shuck_core::pins::Resolver;
 
 use crate::{
     event::{Event, Kind},
-    git::read_checkout,
+    git::{self, Checkout, read_checkout},
     github::GitHub,
     journal::Journal,
     pins::{PinState, RepoPinState},
@@ -84,6 +84,9 @@ pub struct Options {
     /// because a resolver remembers what it was told. Without one an unpinned
     /// reference is still reported, just with no suggested fix.
     pub pin_resolver: Option<PinResolver>,
+    /// Reads what a watched tree points at. It refuses a checkout that
+    /// belongs to another user.
+    pub read_checkout: fn(&Path) -> Result<Checkout, git::Error>,
     /// Where a drilled job log is kept.
     pub save_log: SaveLog,
     /// Reclaim old entries of the inspection cache.
@@ -103,6 +106,7 @@ impl Default for Options {
             no_pins: false,
             pin_subscribed: crate::pins::branch_touches_workflows,
             pin_resolver: None,
+            read_checkout,
             save_log: cache_log,
             sweep_cache: true,
             log: Log::default(),
@@ -296,11 +300,20 @@ impl Daemon {
     }
 
     fn retarget_one(&self, w: &Watch, now: Timestamp) {
-        let checkout = match read_checkout(Path::new(&w.path)) {
+        let checkout = match (self.opts.read_checkout)(Path::new(&w.path)) {
             Ok(checkout) => checkout,
             Err(err) => {
                 let note = format!("{err:#}");
-                self.update_watch(&w.id, |cur| set_note(cur, Kind::Error, &note, now));
+                self.update_watch(&w.id, |cur| {
+                    // A tree that is someone else's names nothing to poll. What an
+                    // earlier read took from it, or a daemon from before the
+                    // owner was looked at, is dropped with it.
+                    if err.is_foreign() {
+                        (cur.owner, cur.repo, cur.branch) = Default::default();
+                        cur.number = 0;
+                    }
+                    set_note(cur, Kind::Error, &note, now)
+                });
                 return;
             }
         };
