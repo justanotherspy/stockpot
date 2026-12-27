@@ -256,6 +256,14 @@ fn pin_about(finding: &Finding) -> Vec<String> {
     said
 }
 
+/// Words between the rows, folded to `width`.
+fn told(text: &str, width: usize) -> Vec<Lined> {
+    fold(text, width.saturating_sub(6))
+        .into_iter()
+        .map(|row| (None, Line::from(vec![Span::raw("   "), muted(row)])))
+        .collect()
+}
+
 /// What shuck says of the branch's checks, as lines under its row.
 fn shuck_lines(cx: &Cx<'_>) -> Vec<Line<'static>> {
     let ci = &cx.snapshot.ci;
@@ -362,16 +370,16 @@ impl View for Here {
             });
         }
         let rest = head(f, area, &slug, &note.join(" · "));
-        let (list, under) = with_foot(rest, 4, 3);
-        let width = usize::from(list.width);
         let items = items(repo, &local.branch, report);
+        // With no row to say more about, the list has the whole page.
+        let (list, under) = with_foot(rest, if items.is_empty() { 0 } else { 4 }, 3);
+        let width = usize::from(list.width);
         let at = self.listing.at();
         let mine = repo.and_then(|repo| of_branch(repo, &local.branch));
         let pulls = items.iter().filter(|item| matches!(item, Item::Pull(_))).count();
         let others = pulls.saturating_sub(usize::from(mine.is_some()));
 
         let mut lines: Vec<Lined> = Vec::new();
-        let said = |text: String| (None, Line::from(vec![Span::raw("   "), muted(text)]));
         lines.push((None, heading(" this branch")));
         let mut rows = items.iter().enumerate();
         if mine.is_some()
@@ -382,17 +390,18 @@ impl View for Here {
         match (mine, repo, &trouble) {
             (Some(_), ..) => {}
             (None, Some(_), _) => {
-                lines.push(said(format!("No pull request is open for {}.", plain(&local.branch))));
+                let none = format!("No pull request is open for {}.", plain(&local.branch));
+                lines.extend(told(&none, width));
             }
             (None, None, Some(trouble)) => {
                 let (title, why) = trouble.words();
                 lines.push((None, Line::from(vec![Span::raw("   "), strong(title)])));
-                lines.extend(fold(&why, width.saturating_sub(6)).into_iter().map(&said));
+                lines.extend(told(&why, width));
             }
             (None, None, None) if self.task.running() => {
-                lines.push(said("Reading its pull requests.".to_owned()));
+                lines.extend(told("Reading its pull requests.", width));
             }
-            (None, None, None) => lines.push(said("Not read yet: r reads it.".to_owned())),
+            (None, None, None) => lines.extend(told("Not read yet: r reads it.", width)),
         }
         lines.extend(shuck_lines(cx).into_iter().map(|line| (None, line)));
         if mine.is_some()
@@ -423,7 +432,7 @@ impl View for Here {
             lines.push((None, Line::default()));
             lines.push((None, heading(" action pins")));
         }
-        lines.push(said(match self.pins.get() {
+        let audit = match self.pins.get() {
             None => "Reading the workflow files.".to_owned(),
             Some((Err(why), _)) => format!("The workflow files could not be read: {why}"),
             Some((Ok(report), lookups)) => {
@@ -445,7 +454,8 @@ impl View for Here {
                 }
                 text
             }
-        }));
+        };
+        lines.extend(told(&audit, width));
 
         let under_text = match items.get(at) {
             Some(Item::Pull(pull)) => pull_about(pull),

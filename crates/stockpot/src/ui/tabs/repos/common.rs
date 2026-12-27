@@ -126,7 +126,13 @@ pub fn ci_cell(repo: &Repo) -> (String, Tone) {
     match repo.ci.state {
         CiState::Passing => ("passing".to_owned(), Tone::Good),
         CiState::Failing => {
-            let names: Vec<String> = repo.ci.failing.iter().take(2).map(|n| plain(n)).collect();
+            // Two checks can go by one name: say it once.
+            let mut names: Vec<String> = Vec::new();
+            for name in repo.ci.failing.iter().map(|n| plain(n)) {
+                if names.len() < 2 && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
             let what =
                 if names.is_empty() { String::new() } else { format!(": {}", names.join(", ")) };
             (format!("failing{what}"), Tone::Bad)

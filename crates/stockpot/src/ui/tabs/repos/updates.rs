@@ -77,7 +77,8 @@ fn steps(store: &Store) -> (Vec<Step>, Vec<What>) {
         ));
         what.push(What::Repo(slug.clone()));
         for pull in &repo.updates {
-            let name = format!("#{} {}", pull.number, plain(&pull.title));
+            // Set in under its repository's row.
+            let name = format!("  #{} {}", pull.number, plain(&pull.title));
             let kind = update_cell(pull);
             let why = plain(&pull.readiness.why);
             let (word, tone) = ready_cell(pull);
@@ -518,15 +519,15 @@ mod tests {
             "2 of 3 chosen",
             "o/busy",
             "3 of 4 ready",
-            "◉ #4 Update serde",
-            "✗ #5 Update tokio",
+            "◉   #4 Update serde",
+            "✗   #5 Update tokio",
             "checks failed",
-            "○ #6 Update clap to v5",
+            "○   #6 Update clap to v5",
             "major: space chooses it",
-            "! #7 Update something",
+            "!   #7 Update something",
             "held",
             "o/calm",
-            "◉ #2 Update jiff",
+            "◉   #2 Update jiff",
         ] {
             assert!(text.contains(part), "{part}:\n{text}");
         }

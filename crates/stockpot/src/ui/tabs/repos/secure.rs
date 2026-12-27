@@ -98,7 +98,8 @@ fn steps(store: &Store) -> (Vec<Step>, Vec<What>) {
         steps.push(Step::shown(slug.clone(), said, tone));
         what.push(What::Repo(slug.clone()));
         for check in by_need(&repo.posture).into_iter().filter(|check| listed(check)) {
-            let name = plain(&check.title);
+            // Set in under its repository's row.
+            let name = format!("  {}", plain(&check.title));
             let detail = format!("{}: {}", check.verdict.as_str(), plain(&check.read));
             let step = match (&check.fix, check.verdict) {
                 (Some(_), _) => Step::open(id(&slug, &check.id), name, detail)
@@ -471,11 +472,11 @@ mod tests {
             "0 of 2 fixes chosen",
             "o/busy",
             "2 to fix, 1 to look at, 1 pass",
-            "○ Dependabot alerts",
+            "○   Dependabot alerts",
             "space chooses the fix",
-            "✗ The default branch is protected",
+            "✗   The default branch is protected",
             "by hand",
-            "○ Branches go when merged",
+            "○   Branches go when merged",
             "o/calm",
             "1 pass",
         ] {
