@@ -563,14 +563,19 @@ fn plug(canvas: &mut Canvas, t: f32, body: Color) {
     }
 }
 
-/// Draws a tab's scene at this moment.
-pub fn draw(buffer: &mut Buffer, area: Rect, tab: usize, since: Duration) {
+/// How many scenes there are.
+pub const SCENES: usize = 7;
+
+/// Draws a scene at this moment, in the colour of the tab in sight: the
+/// pot, a laptop, an oyster, a garlic bulb, a sprig, a letter, a plug.
+pub fn draw(buffer: &mut Buffer, area: Rect, scene: usize, since: Duration) {
     let mut canvas = Canvas::new();
     // Somewhat in, so that a still picture has something going on.
     let t = since.as_secs_f32() + 1.1;
-    let scenes = [pot, laptop, oyster, garlic, sprig, letter, plug];
-    if let Some(scene) = scenes.get(tab % scenes.len()) {
-        scene(&mut canvas, t, theme::hue(tab));
+    let scenes: [fn(&mut Canvas, f32, Color); SCENES] =
+        [pot, laptop, oyster, garlic, sprig, letter, plug];
+    if let Some(draw) = scenes.get(scene % SCENES) {
+        draw(&mut canvas, t, theme::accent());
     }
     if theme::is_light() {
         canvas.outline();
@@ -661,8 +666,6 @@ pub fn confetti(buffer: &mut Buffer, area: Rect, since: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SCENES: usize = 7;
 
     #[test]
     fn every_scene_moves_and_stays_on_its_canvas() {

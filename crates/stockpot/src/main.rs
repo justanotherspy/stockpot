@@ -77,9 +77,10 @@ enum Shared {
         #[arg(long, value_name = "SIZE")]
         frame: Option<String>,
     },
-    /// Every command on one screen (the default in a terminal)
+    /// The whole of stockpot on one screen, a tab each (the default in a terminal)
     Ui {
-        /// The tab to open: laptop, github, time, status-line, drops or setup
+        /// The tab to open: home, software, hardware, backups, station, claude, repos, time
+        /// or drops, or a command that lives on one (restock, stove, freeze, shuck, garlic)
         tool: Option<String>,
         /// Only what is already known on this machine: no network
         #[arg(long)]
@@ -136,6 +137,12 @@ enum Shared {
     Stove(freezer::Stove),
     /// Check the wiring, tokens and tools, and say what to fix
     Doctor,
+    /// What Claude Code is set up with in every scope, and a plan to change it
+    Pantry(pantry::Cli),
+    /// Your repositories: updates, pull requests, security, a review in the terminal
+    Skim(skim::Cli),
+    /// A small companion of your own, one to a machine
+    Sous(sous::Cli),
 }
 
 fn main() -> ExitCode {
@@ -278,6 +285,9 @@ fn shared(cli: Cli) -> ExitCode {
         Shared::Thaw(args) => freezer::thaw(&args),
         Shared::Stove(args) => freezer::stove(&args),
         Shared::Doctor => return doctor::run(),
+        Shared::Pantry(cli) => pantry::run(&cli, &mut std::io::stdout().lock()),
+        Shared::Skim(cli) => skim::run(&cli, &mut std::io::stdout().lock()),
+        Shared::Sous(cli) => sous::run(&cli, &mut std::io::stdout().lock()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

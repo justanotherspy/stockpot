@@ -1,18 +1,7 @@
-//! Every command `stockpot ui` offers, with its options. The commands
-//! themselves stay where they are: this only knows how to spell them, and
-//! `tests/ui.rs` holds it against each command's own `--help`.
-
-use super::tools::{DROPS, GITHUB, LAPTOP, LINE, SETUP, TIME};
-
-/// How a command is run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum How {
-    /// In the background, its output on the screen.
-    Show,
-    /// With the whole terminal: it asks something, needs sudo, or draws a
-    /// screen of its own.
-    Terminal,
-}
+//! Every command `stockpot` has, with its options, for the command list
+//! (`:`) and the page that fills one in. The commands themselves stay where
+//! they are: this only knows how to spell them, and `tests/ui.rs` holds it
+//! against each command's own `--help`.
 
 /// What an option takes.
 #[derive(Debug, Clone, Copy)]
@@ -31,33 +20,53 @@ pub enum Kind {
     Many(Option<&'static str>, fn() -> Vec<String>),
 }
 
+/// One option of a command.
 #[derive(Debug)]
 pub struct Field {
+    /// What it is called on the page.
     pub label: &'static str,
+    /// A line about it.
     pub help: &'static str,
+    /// What it takes.
     pub kind: Kind,
+    /// Whether the command cannot run without it.
     pub required: bool,
 }
 
-/// A question before a command that changes something and asks nothing itself.
+/// A question before a command that changes something.
 #[derive(Debug)]
 pub struct Confirm {
+    /// The question.
     pub question: &'static str,
-    /// The switch that makes the command harmless, and the question needless.
-    pub unless: Option<&'static str>,
+    /// The switches that make the command harmless, and the question needless.
+    pub unless: &'static [&'static str],
 }
 
+/// One command.
 #[derive(Debug)]
 pub struct Entry {
-    /// The tab it is on.
-    pub section: usize,
+    /// The id of the tab it belongs to.
+    pub tab: &'static str,
+    /// What a person calls it.
     pub name: &'static str,
+    /// A line about it.
     pub about: &'static str,
+    /// Its words on the command line, after `stockpot`.
     pub words: &'static [&'static str],
+    /// Its options.
     pub fields: &'static [Field],
-    pub how: How,
+    /// The question asked before it runs, when it changes something.
     pub confirm: Option<Confirm>,
 }
+
+const SOFTWARE: &str = "software";
+const HARDWARE: &str = "hardware";
+const BACKUPS: &str = "backups";
+const STATION: &str = "station";
+const CLAUDE: &str = "claude";
+const REPOS: &str = "repos";
+const TIME: &str = "time";
+const DROPS: &str = "drops";
 
 const fn field(label: &'static str, kind: Kind, help: &'static str) -> Field {
     Field { label, help, kind, required: false }
@@ -67,27 +76,19 @@ const fn needed(label: &'static str, kind: Kind, help: &'static str) -> Field {
     Field { label, help, kind, required: true }
 }
 
+/// A command that only looks, or asks for itself before it changes anything.
 const fn show(
-    section: usize,
+    tab: &'static str,
     name: &'static str,
     words: &'static [&'static str],
     about: &'static str,
     fields: &'static [Field],
 ) -> Entry {
-    Entry { section, name, about, words, fields, how: How::Show, confirm: None }
+    Entry { tab, name, about, words, fields, confirm: None }
 }
 
-const fn terminal(
-    section: usize,
-    name: &'static str,
-    words: &'static [&'static str],
-    about: &'static str,
-    fields: &'static [Field],
-) -> Entry {
-    Entry { section, name, about, words, fields, how: How::Terminal, confirm: None }
-}
-
-const fn asking(entry: Entry, question: &'static str, unless: Option<&'static str>) -> Entry {
+/// A command that is asked about before it runs.
+const fn asking(entry: Entry, question: &'static str, unless: &'static [&'static str]) -> Entry {
     Entry { confirm: Some(Confirm { question, unless }), ..entry }
 }
 
@@ -113,43 +114,51 @@ fn groups() -> Vec<String> {
 }
 
 pub const ENTRIES: &[Entry] = &[
-    terminal(
-        LAPTOP,
-        "Update everything",
-        &["restock"],
-        "Update the toolchain, module by module. Uses the terminal: some modules need sudo.",
-        &[
-            field("modules", Kind::Many(None, modules), "only these; none picked means all"),
-            field(
-                "no self-update",
-                Kind::Switch("--no-self-update"),
-                "leave the manifest's checkout as it is",
-            ),
-        ],
+    asking(
+        show(
+            SOFTWARE,
+            "Update everything",
+            &["restock"],
+            "Update the toolchain, module by module. Some modules ask for your password.",
+            &[
+                field("modules", Kind::Many(None, modules), "only these; none picked means all"),
+                field(
+                    "no self-update",
+                    Kind::Switch("--no-self-update"),
+                    "leave the manifest's checkout as it is",
+                ),
+            ],
+        ),
+        "Update the toolchain on this laptop?",
+        &[],
     ),
     show(
-        LAPTOP,
+        SOFTWARE,
         "Update plan",
         &["restock", "--plan"],
         "What an update would do, without doing it.",
         &[field("modules", Kind::Many(None, modules), "only these; none picked means all"), JSON],
     ),
     show(
-        LAPTOP,
+        SOFTWARE,
         "Disk space",
         &["restock", "--clean", "--plan"],
         "What takes up space and can be downloaded or built again. Removes nothing.",
         &[field("items", Kind::Many(None, cleanable), "only these; none picked means all")],
     ),
-    terminal(
-        LAPTOP,
-        "Clean up",
-        &["restock", "--clean"],
-        "Free that space. Asks about each item, and removes only what you say yes to.",
-        &[field("items", Kind::Many(None, cleanable), "only these; none picked means all")],
+    asking(
+        show(
+            SOFTWARE,
+            "Clean up",
+            &["restock", "--clean"],
+            "Free that space. Asks about each item, and removes only what you say yes to.",
+            &[field("items", Kind::Many(None, cleanable), "only these; none picked means all")],
+        ),
+        "Free disk space? Each item is asked about again before it goes.",
+        &[],
     ),
     show(
-        LAPTOP,
+        BACKUPS,
         "Backup plan",
         &["freeze", "--plan"],
         "What a backup would hold and what it would skip.",
@@ -162,52 +171,76 @@ pub const ENTRIES: &[Entry] = &[
             field("include", Kind::Text("--include"), "one more file or folder in your home"),
         ],
     ),
-    terminal(
-        LAPTOP,
-        "Back up",
-        &["freeze"],
-        "Back up into an encrypted folder and check it. Asks for the passphrase.",
-        &[
-            field("groups", Kind::Many(Some("--groups"), groups), "none picked: it asks"),
-            field("include", Kind::Text("--include"), "one more file or folder in your home"),
-            field("to", Kind::Text("--to"), "the backup folder; empty for the last one used"),
-        ],
+    asking(
+        show(
+            BACKUPS,
+            "Back up",
+            &["freeze"],
+            "Back up into an encrypted folder and check it. It asks for the passphrase.",
+            &[
+                field("groups", Kind::Many(Some("--groups"), groups), "none picked: it asks"),
+                field("include", Kind::Text("--include"), "one more file or folder in your home"),
+                field("to", Kind::Text("--to"), "the backup folder; empty for the last one used"),
+            ],
+        ),
+        "Make a backup now?",
+        &[],
     ),
-    terminal(
-        LAPTOP,
-        "Restore",
-        &["thaw"],
-        "Restore a backup, all of it or a part. Asks for the passphrase.",
-        &[
-            field("items", Kind::Words, "groups or paths, such as keys or .config/nvim"),
-            field("list", Kind::Switch("--list"), "only list the backups and what is in one"),
-            field("plan", Kind::Switch("--plan"), "only show what would be restored"),
-            field("overwrite", Kind::Switch("--overwrite"), "replace files that are there already"),
-            field("from", Kind::Text("--from"), "the backup folder; empty for the last one used"),
-            field("to", Kind::Text("--to"), "where files go; empty for a new folder in your home"),
-            field(
-                "snapshot",
-                Kind::Text("--snapshot"),
-                "an id from the list; empty for the newest",
-            ),
-        ],
+    asking(
+        show(
+            BACKUPS,
+            "Restore",
+            &["thaw"],
+            "Restore a backup, all of it or a part. It asks for the passphrase.",
+            &[
+                field("items", Kind::Words, "groups or paths, such as keys or .config/nvim"),
+                field("list", Kind::Switch("--list"), "only list the backups and what is in one"),
+                field("plan", Kind::Switch("--plan"), "only show what would be restored"),
+                field(
+                    "overwrite",
+                    Kind::Switch("--overwrite"),
+                    "replace files that are there already",
+                ),
+                field(
+                    "from",
+                    Kind::Text("--from"),
+                    "the backup folder; empty for the last one used",
+                ),
+                field(
+                    "to",
+                    Kind::Text("--to"),
+                    "where files go; empty for a new folder in your home",
+                ),
+                field(
+                    "snapshot",
+                    Kind::Text("--snapshot"),
+                    "an id from the list; empty for the newest",
+                ),
+            ],
+        ),
+        "Restore files from a backup?",
+        &["--plan", "--list"],
     ),
     show(
-        LAPTOP,
+        HARDWARE,
         "Firmware",
         &["stove"],
         "Firmware updates that are waiting. Installs nothing.",
         &[],
     ),
-    terminal(
-        LAPTOP,
-        "Update firmware",
-        &["stove", "--apply"],
-        "Install firmware updates, after checking power and the last backup, and asking.",
-        &[field("devices", Kind::Words, "only these, by name or id")],
+    asking(
+        show(
+            HARDWARE,
+            "Update firmware",
+            &["stove", "--apply"],
+            "Install firmware updates, after checking power and the last backup, and asking.",
+            &[field("devices", Kind::Words, "only these, by name or id")],
+        ),
+        "Install firmware updates? The laptop may restart.",
+        &[],
     ),
     show(
-        GITHUB,
+        REPOS,
         "PR report",
         &["shuck", "all"],
         "A pull request's failing CI, its reviews, and the repository's security alerts.",
@@ -220,7 +253,7 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        GITHUB,
+        REPOS,
         "CI logs",
         &["shuck", "logs"],
         "The failing steps' logs, and only those.",
@@ -233,14 +266,14 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Reviews",
         &["shuck", "reviews"],
         "What reviewers said, and the threads still open.",
         &[TARGET, REFRESH, JSON],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Security alerts",
         &["shuck", "security"],
         "Code scanning, secret scanning and Dependabot alerts.",
@@ -252,7 +285,7 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Action pins",
         &["shuck", "pins"],
         "Workflow actions that are not pinned, or whose pin is stale, with the line to paste.",
@@ -264,21 +297,21 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Pin an action",
         &["shuck", "action"],
         "An action's latest tag and commit, ready to paste after uses:.",
         &[needed("action", Kind::Words, "owner/action, or owner/action@v4"), REFRESH, JSON],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Monitor",
         &["shuck", "monitor", "status"],
         "What the background monitor follows, and where it stands.",
         &[field("no start", Kind::Switch("--no-start"), "do not start the monitor for this"), JSON],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Monitor events",
         &["shuck", "monitor", "events"],
         "CI failures, comments and stale pins since you last looked.",
@@ -289,31 +322,31 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Follow",
         &["shuck", "monitor", "watch"],
         "Have the monitor follow a checkout or a pull request.",
         &[field("target", Kind::Words, "a directory or a PR; empty for this checkout")],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Stop following",
         &["shuck", "monitor", "unwatch"],
         "Have the monitor drop a checkout or a pull request.",
         &[field("target", Kind::Words, "a directory or a PR; empty for this checkout")],
     ),
     show(
-        GITHUB,
+        REPOS,
         "Check now",
         &["shuck", "monitor", "poke"],
         "Have the monitor look again at once.",
         &[field("target", Kind::Words, "a directory or a PR; empty for this checkout")],
     ),
-    show(GITHUB, "Monitor log", &["shuck", "monitor", "log"], "The monitor's own log.", &[]),
+    show(REPOS, "Monitor log", &["shuck", "monitor", "log"], "The monitor's own log.", &[]),
     asking(
-        show(GITHUB, "Stop monitor", &["shuck", "monitor", "stop"], "Shut the monitor down.", &[]),
+        show(REPOS, "Stop monitor", &["shuck", "monitor", "stop"], "Shut the monitor down.", &[]),
         "Stop the background monitor?",
-        None,
+        &[],
     ),
     show(
         TIME,
@@ -333,13 +366,17 @@ pub const ENTRIES: &[Entry] = &[
         "Turn break nudges off for today, or on again.",
         &[],
     ),
-    show(
-        TIME,
-        "Change a setting",
-        &["garlic", "set"],
-        "max_prompt_gap_minutes, max_generation_minutes, reset_hour, nudge_thresholds_minutes \
-         or nudge_style.",
-        &[needed("setting", Kind::Message, "KEY=VALUE, such as nudge_style=spicy")],
+    asking(
+        show(
+            TIME,
+            "Change a setting",
+            &["garlic", "set"],
+            "max_prompt_gap_minutes, max_generation_minutes, reset_hour, nudge_thresholds_minutes \
+             or nudge_style.",
+            &[needed("setting", Kind::Message, "KEY=VALUE, such as nudge_style=spicy")],
+        ),
+        "Change this setting?",
+        &[],
     ),
     show(
         TIME,
@@ -357,30 +394,34 @@ pub const ENTRIES: &[Entry] = &[
             &[],
         ),
         "Set today's time back to zero? This cannot be undone.",
-        None,
+        &[],
     ),
-    terminal(
-        TIME,
-        "Set garlic up",
-        &["garlic", "setup"],
-        "Set time tracking up, or take its hooks out again. Asks as it goes.",
-        &[
-            field("plugin", Kind::Switch("--plugin"), "for the Claude Code plugin"),
-            field("hooks", Kind::Switch("--hooks"), "install the hooks by hand"),
-            field("remove hooks", Kind::Switch("--remove-hooks"), "only take the hooks out"),
-        ],
+    asking(
+        show(
+            TIME,
+            "Set garlic up",
+            &["garlic", "setup"],
+            "Set time tracking up, or take its hooks out again. Asks as it goes.",
+            &[
+                field("plugin", Kind::Switch("--plugin"), "for the Claude Code plugin"),
+                field("hooks", Kind::Switch("--hooks"), "install the hooks by hand"),
+                field("remove hooks", Kind::Switch("--remove-hooks"), "only take the hooks out"),
+            ],
+        ),
+        "Change how garlic is set up in Claude Code?",
+        &[],
     ),
-    terminal(
-        LINE,
+    show(
+        CLAUDE,
         "Design it",
         &["garnish", "setup"],
         "The status line's own screen: pick a preset, build a layout, install it.",
         &[],
     ),
-    show(LINE, "Presets", &["garnish", "presets"], "The gallery of complete examples.", &[]),
-    show(LINE, "Modules", &["garnish", "modules"], "What a status line can show.", &[]),
+    show(CLAUDE, "Presets", &["garnish", "presets"], "The gallery of complete examples.", &[]),
+    show(CLAUDE, "Modules", &["garnish", "modules"], "What a status line can show.", &[]),
     show(
-        LINE,
+        CLAUDE,
         "Preview",
         &["garnish", "preview"],
         "Draw the status line for a saved payload.",
@@ -406,23 +447,23 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        LINE,
+        CLAUDE,
         "Check config",
         &["garnish", "config", "check"],
         "Every problem in the config file.",
         &[],
     ),
     show(
-        LINE,
+        CLAUDE,
         "Show config",
         &["garnish", "config", "show"],
         "The configuration in effect, in full.",
         &[],
     ),
-    show(LINE, "Config path", &["garnish", "config", "path"], "Where the config file is.", &[]),
+    show(CLAUDE, "Config path", &["garnish", "config", "path"], "Where the config file is.", &[]),
     asking(
         show(
-            LINE,
+            CLAUDE,
             "New config",
             &["garnish", "config", "init"],
             "Write a config file with every setting explained.",
@@ -432,11 +473,11 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Write the status line's config file?",
-        None,
+        &[],
     ),
     asking(
         show(
-            LINE,
+            CLAUDE,
             "Install",
             &["garnish", "install"],
             "Wire garnish alone into Claude Code. Wire up does this for the whole pot.",
@@ -447,22 +488,22 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Change Claude Code's settings.json? A backup is kept.",
-        Some("--dry-run"),
+        &["--dry-run"],
     ),
-    show(LINE, "Skills", &["garnish", "skills", "list"], "The skills garnish brings.", &[]),
+    show(CLAUDE, "Skills", &["garnish", "skills", "list"], "The skills garnish brings.", &[]),
     asking(
         show(
-            LINE,
+            CLAUDE,
             "Install skills",
             &["garnish", "skills", "install"],
             "Write those skills for Claude Code.",
             &[field("dir", Kind::Text("--dir"), "where to; empty for Claude Code's own folder")],
         ),
         "Write garnish's skills?",
-        None,
+        &[],
     ),
-    show(LINE, "Diagnose", &["garnish", "doctor"], "Versions, settings, config and cache.", &[]),
-    show(LINE, "Tidy cache", &["garnish", "gc"], "Remove caches idle for more than a day.", &[]),
+    show(CLAUDE, "Diagnose", &["garnish", "doctor"], "Versions, settings, config and cache.", &[]),
+    show(CLAUDE, "Tidy cache", &["garnish", "gc"], "Remove caches idle for more than a day.", &[]),
     asking(
         show(
             DROPS,
@@ -476,13 +517,13 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Send this drop?",
-        None,
+        &[],
     ),
     show(DROPS, "Queue", &["drop", "queue"], "What waits, and what was given up on.", &[]),
     asking(
         show(DROPS, "Retry", &["drop", "retry"], "Queue the drops given up on again.", &[]),
         "Queue every undelivered drop again?",
-        None,
+        &[],
     ),
     show(
         DROPS,
@@ -496,14 +537,14 @@ pub const ENTRIES: &[Entry] = &[
         ],
     ),
     show(
-        SETUP,
+        STATION,
         "Status",
         &["status"],
         "The overview as text.",
         &[field("offline", Kind::Switch("--offline"), "only what this machine knows"), JSON],
     ),
     show(
-        SETUP,
+        STATION,
         "Doctor",
         &["doctor"],
         "Check the wiring, tokens and tools, and say what to fix.",
@@ -511,8 +552,8 @@ pub const ENTRIES: &[Entry] = &[
     ),
     asking(
         show(
-            SETUP,
-            "Wire up",
+            CLAUDE,
+            "Connect Claude Code",
             &["setup"],
             "Put the status line and hooks into Claude Code's settings.json.",
             &[
@@ -521,11 +562,11 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Change Claude Code's settings.json?",
-        Some("--dry-run"),
+        &["--dry-run"],
     ),
     asking(
         show(
-            SETUP,
+            STATION,
             "Link the tools",
             &["link"],
             "Make garlic, garnish, shuck, restock and devup links to this binary.",
@@ -536,9 +577,29 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Change the links?",
-        None,
+        &[],
+    ),
+    show(
+        CLAUDE,
+        "What is set up",
+        &["pantry", "list"],
+        "Everything Claude Code is set up with, scope by scope.",
+        &[JSON],
+    ),
+    show(CLAUDE, "Your sous", &["sous", "show"], "Meet the companion this machine got.", &[JSON]),
+    show(
+        REPOS,
+        "Repositories",
+        &["skim", "repos"],
+        "Your repositories, the ones that need you first.",
+        &[JSON],
     ),
 ];
+
+/// The command spelled with exactly these words.
+pub fn find(words: &[&str]) -> Option<&'static Entry> {
+    ENTRIES.iter().find(|entry| entry.words == words)
+}
 
 /// One line for each command: its words, a tab, its flags.
 pub fn listing() -> String {

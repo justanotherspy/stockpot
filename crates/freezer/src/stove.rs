@@ -27,7 +27,7 @@ const ENOUGH: u8 = 30;
 const NOTHING: i32 = 2;
 
 /// One device with a firmware update waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Update {
     /// fwupd's id of the device.
     #[serde(skip)]
