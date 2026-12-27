@@ -225,6 +225,10 @@ pub enum Health {
 pub struct Last {
     /// How it reads at a glance.
     pub health: Health,
+    /// Whether there is a recent backup with the usual groups in it: the
+    /// question `stockpot doctor` and the Home tab ask. One on this laptop's
+    /// own disk is still one, with a note.
+    pub recent: bool,
     /// One line: "checked 2 days ago", "none yet".
     pub headline: String,
     /// What there is to know beyond that, a sentence each.
@@ -309,6 +313,7 @@ fn describe(
             let good = matches!(standing, Standing::Good(_, false));
             Last {
                 health: if good { Health::Good } else { Health::Warn },
+                recent: standing.is_good(),
                 headline: standing.brief(),
                 notes,
                 to: Some(home.show(&record.to)),
@@ -399,6 +404,8 @@ mod tests {
         let recent = record(&home, now - 3 * 86_400, &["config"]);
         let last = describe(&home, Ok(Some(recent.clone())), None, now);
         assert_eq!(last.health, Health::Warn);
+        // It is a recent backup all the same, as it is for `stockpot doctor`.
+        assert!(last.recent && !none.recent);
         assert_eq!(last.headline, "checked 3 days ago");
         assert_eq!(last.numbers(), "12 file(s), 3.4 MB, in ~/safe");
         assert!(last.notes[0].contains("own disk"), "{:?}", last.notes);
@@ -407,11 +414,13 @@ mod tests {
         let old =
             describe(&home, Ok(Some(record(&home, now - 9 * 86_400, &["config"]))), None, now);
         assert!(old.notes[0].contains("more than a week"), "{:?}", old.notes);
+        assert!(!old.recent);
 
         // Something usual that is here and not in it.
         fs::create_dir_all(home.dir.join("Documents")).unwrap();
         let partial = describe(&home, Ok(Some(recent.clone())), None, now);
         assert!(partial.notes[0].contains("does not have your documents"), "{:?}", partial.notes);
+        assert!(!partial.recent);
 
         let failure = Failure { at: now - 7200, to: home.dir.join("safe"), why: "no space".into() };
         let failed = describe(&home, Ok(Some(recent)), Some(&failure), now);

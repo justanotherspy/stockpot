@@ -537,8 +537,10 @@ impl View for Backup {
     }
 
     fn badge(&self, cx: &Cx<'_>) -> Option<(String, Tone)> {
+        // The same question the snapshot answers, so that the mark does not
+        // change its meaning once the page has read the record itself.
         let recent = match self.last.get() {
-            Some(last) => last.health == Health::Good,
+            Some(last) => last.recent,
             None if cx.looked => cx.snapshot.laptop.backup.recent,
             None => return None,
         };
@@ -577,6 +579,7 @@ mod tests {
     fn last() -> Last {
         Last {
             health: Health::Good,
+            recent: true,
             headline: "checked 2 days ago".into(),
             to: Some("~/safe".into()),
             groups: vec!["documents".into(), "keys".into()],
@@ -660,6 +663,31 @@ mod tests {
         assert!(text.contains("Skipped      2 folder(s) as a cache"), "{text}");
         assert!(text.contains("Left out     ~/odds: in no group"), "{text}");
         assert_eq!(page.badge(&cx), None);
+    }
+
+    /// The mark on the tab is for no recent backup, the same before the page
+    /// has read the record and after: something worth knowing about a recent
+    /// one is on the page, not on the tab.
+    #[test]
+    fn the_mark_on_the_tab_is_for_no_recent_backup_and_nothing_else() {
+        let mut snapshot = Snapshot::default();
+        snapshot.laptop.backup.recent = true;
+        let cx = tabs::test_cx(&snapshot);
+        // Recent and whole, but on this laptop's own disk: the default folder.
+        let own_disk = Last { health: Health::Warn, recent: true, ..last() };
+        let (unread, _) = page(Fake { last: own_disk.clone(), ..Fake::default() });
+        assert_eq!(unread.badge(&cx), None);
+        let (read, _) = ready(Fake { last: own_disk, ..Fake::default() }, &cx);
+        assert_eq!(read.badge(&cx), None);
+
+        for last in [
+            Last { health: Health::Warn, recent: false, ..last() },
+            Last { health: Health::Good, recent: false, ..last() },
+            Last::default(),
+        ] {
+            let (page, _) = ready(Fake { last, ..Fake::default() }, &cx);
+            assert_eq!(page.badge(&cx), Some(("!".to_owned(), Tone::Warn)));
+        }
     }
 
     #[test]
