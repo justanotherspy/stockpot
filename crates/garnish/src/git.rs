@@ -3165,6 +3165,25 @@ mod tests {
         ] {
             git(&work, &["remote", "add", name, &url]);
         }
+        // Something for the fetch to bring in: a hook runs when a ref is
+        // updated, and the refs of an alternate are listed when there is
+        // something to negotiate. With nothing new, neither was ever asked
+        // for and the fetch passed without the settings that turn them off.
+        let origin = d.path().join("origin.git");
+        let origin = origin.to_str().unwrap();
+        let aside = d.path().join("aside.git");
+        git(d.path(), &["clone", "-q", "--bare", origin, aside.to_str().unwrap()]);
+        std::fs::write(
+            work.join(".git/objects/info/alternates"),
+            format!("{}\n", aside.join("objects").display()),
+        )
+        .unwrap();
+        let other = d.path().join("other");
+        git(d.path(), &["clone", "-q", origin, other.to_str().unwrap()]);
+        std::fs::write(other.join("o.txt"), "o\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "theirs"]);
+        git(&other, &["push", "-q", "origin", "main"]);
         // The user's own list of transports only narrows the fetch's: one
         // widened for another tool reaches neither `core.gitProxy` nor an
         // `ext::` address.
@@ -3175,6 +3194,7 @@ mod tests {
             }
             assert_eq!(fetch_as(&work, "origin", t, &here), Ok(()), "{protocols:?}");
         }
+        assert_eq!(ahead_behind(&work, "refs/remotes/origin/main", t), Ok((0, 1)), "not fetched");
         assert!(!ran.exists(), "{}", left_by(&ran));
     }
 
