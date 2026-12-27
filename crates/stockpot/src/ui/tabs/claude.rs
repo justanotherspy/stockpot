@@ -69,6 +69,49 @@ mod tests {
         },
     };
 
+    /// `stockpot setup` and `stockpot link` only look, so their pages run
+    /// them without a question; the entries that do it ask first, and not
+    /// when they are told to only plan.
+    #[test]
+    fn looking_at_the_setup_asks_nothing_and_doing_it_asks_unless_it_only_plans() {
+        use crate::ui::{catalog::ENTRIES, command::CommandPage, view::Risk};
+        let snapshot = Snapshot::default();
+        let cx = tabs::test_cx(&snapshot);
+        let press =
+            |page: &mut CommandPage, code| page.key(KeyEvent::new(code, KeyModifiers::NONE), &cx);
+        let entry = |words: &[&str]| ENTRIES.iter().find(|entry| entry.words == words).unwrap();
+        for name in ["setup", "link"] {
+            let mut page = CommandPage::new(entry(&[name]));
+            let Act::Run(run) = press(&mut page, KeyCode::Char('a')) else {
+                panic!("looking at {name} asks nothing")
+            };
+            assert_eq!(run.args, [name]);
+
+            let doing = entry(&[name, "--apply"]);
+            let mut page = CommandPage::new(doing);
+            let Act::Ask(ask) = press(&mut page, KeyCode::Char('a')) else {
+                panic!("{name} --apply asks first")
+            };
+            assert_eq!(ask.lines, [format!("stockpot {name} --apply")]);
+            assert_eq!(ask.risk, Risk::Changes);
+            assert!(matches!(page.reply(&Reply::No("command.go"), &cx), Act::None));
+            let Act::Run(run) = page.reply(&Reply::Yes("command.go"), &cx) else {
+                panic!("a yes runs it")
+            };
+            assert_eq!(run.args, [name, "--apply"]);
+
+            let plan = doing.fields.iter().position(|field| field.label == "plan").unwrap();
+            for _ in 0..plan {
+                press(&mut page, KeyCode::Down);
+            }
+            press(&mut page, KeyCode::Enter);
+            let Act::Run(run) = press(&mut page, KeyCode::Char('a')) else {
+                panic!("only planning asks nothing")
+            };
+            assert_eq!(run.args, [name, "--apply", "--plan"]);
+        }
+    }
+
     fn defaults() -> (garnish::config::Config, Option<PathBuf>) {
         (garnish::config::parse("", &garnish::modules::SCHEMAS).0, None)
     }
