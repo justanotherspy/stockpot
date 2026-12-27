@@ -404,8 +404,10 @@ pub fn output_within(command: &mut Command, limit: Duration) -> std::io::Result<
     }
 }
 
+/// The first line of an error, safe to print: it can quote a branch name
+/// or a server's answer, which are not ours.
 fn first_line(s: &str) -> String {
-    s.lines().next().unwrap_or_default().to_owned()
+    one_line(s.lines().next().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -468,6 +470,13 @@ mod tests {
     fn a_job_name_cannot_steer_the_terminal() {
         assert_eq!(one_line("a\u{1b}[2J\nb"), "a[2J b");
         assert_eq!(telling_line("error: \u{1b}]0;x\u{7}").as_deref(), Some("error: ]0;x"));
+    }
+
+    #[test]
+    fn an_error_note_cannot_steer_the_terminal_either() {
+        // The error quotes the branch from `.git/HEAD` and the server's body.
+        let e = "list PRs for o/r head o:a\u{1b}]0;x\u{7}\u{1b}[31m: 404\nmore";
+        assert_eq!(first_line(e), "list PRs for o/r head o:a]0;x[31m: 404");
     }
 
     #[test]
