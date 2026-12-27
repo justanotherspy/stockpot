@@ -205,6 +205,18 @@ pub fn parse_actions_url(s: &str) -> Option<ActionsRef> {
     Some(out)
 }
 
+/// Whether a check run is one of GitHub Actions' own jobs, which the jobs
+/// listing already covers. The app's name is not enough: a workflow can post
+/// check runs of its own (a test reporter does), and those are no job and are
+/// listed nowhere else. A job's check run carries the job's id and points at
+/// the job's page.
+#[must_use]
+pub fn is_actions_job(app: &str, details_url: &str, check_run_id: u64) -> bool {
+    app == "github-actions"
+        && check_run_id != 0
+        && parse_actions_url(details_url).is_some_and(|at| at.job_id == check_run_id)
+}
+
 /// Reads a "Checks" tab URL: a pull request path plus a `check_run_id`.
 fn parse_checks_url(s: &str) -> Option<(String, String, u64, u64)> {
     let s = s.trim();
@@ -347,6 +359,20 @@ mod tests {
             let got = parse_actions_url(url).map(|a| (a.run_id, a.job_id, a.attempt));
             assert_eq!(got, want, "{url}");
         }
+    }
+
+    #[test]
+    fn only_a_jobs_own_check_run_is_an_actions_job() {
+        let job = "https://github.com/o/r/actions/runs/9/job/5";
+        assert!(is_actions_job("github-actions", job, 5));
+        // Posted by a workflow through the API: no job, whatever it points at.
+        assert!(!is_actions_job("github-actions", "https://github.com/o/r/runs/6", 6));
+        assert!(!is_actions_job("github-actions", job, 6));
+        assert!(!is_actions_job("github-actions", "https://github.com/o/r/actions/runs/9", 9));
+        assert!(!is_actions_job("github-actions", "", 5));
+        assert!(!is_actions_job("github-actions", job, 0));
+        // Another app's check is never a job.
+        assert!(!is_actions_job("codecov", job, 5));
     }
 
     #[test]

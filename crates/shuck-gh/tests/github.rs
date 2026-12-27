@@ -296,7 +296,10 @@ fn other_checks_leave_actions_out_and_include_old_statuses() {
         if line.contains("/check-runs") {
             json(
                 r#"{"check_runs":[
-                {"name":"ci","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}},
+                {"id":5,"name":"ci","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/actions/runs/9/job/5","app":{"slug":"github-actions"}},
+                {"id":6,"name":"Test report","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/runs/6","app":{"slug":"github-actions"}},
+                {"id":7,"name":"Summary","status":"completed","conclusion":"failure","details_url":"https://github.com/o/r/actions/runs/9/job/5","app":{"slug":"github-actions"}},
+                {"id":8,"name":"Lint report","status":"in_progress","conclusion":null,"app":{"slug":"github-actions"}},
                 {"name":"cov","status":"completed","conclusion":"failure","details_url":"u","app":{"slug":"codecov"}},
                 {"name":"slow","status":"queued","conclusion":null,"app":{"slug":"x"}},
                 {"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#,
@@ -310,8 +313,14 @@ fn other_checks_leave_actions_out_and_include_old_statuses() {
     let got = Client::with_base("t", &m.base).other_checks("o", "r", "abc").unwrap();
     let names: Vec<_> =
         got.failed.iter().map(|c| (c.name.as_str(), c.conclusion.as_str())).collect();
-    assert_eq!(names, [("cov", "failure"), ("old", "error")]);
-    assert_eq!((got.pending, got.passed), (vec!["slow".to_owned(), "late".to_owned()], 2));
+    // A job is left to the jobs listing. A check run a workflow posted by
+    // itself is no job, whatever page it points at.
+    assert_eq!(
+        names,
+        [("Test report", "failure"), ("Summary", "failure"), ("cov", "failure"), ("old", "error")]
+    );
+    let pending = ["Lint report", "slow", "late"].map(str::to_owned).to_vec();
+    assert_eq!((got.pending, got.passed), (pending, 2));
 }
 
 #[test]

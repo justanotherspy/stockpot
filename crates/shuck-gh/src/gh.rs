@@ -742,8 +742,9 @@ impl Client {
             .collect())
     }
 
-    /// The checks that are not Actions jobs: other apps' check runs and
-    /// old-style commit statuses. They have no logs.
+    /// The checks that are not Actions jobs: other apps' check runs, the check
+    /// runs a workflow posts by itself, and old-style commit statuses. They
+    /// have no logs.
     ///
     /// # Errors
     /// When a call fails.
@@ -756,7 +757,10 @@ impl Client {
             .pages(&format!("{commit}/status?per_page=100"), "/statuses")
             .wrap_err_with(|| format!("get combined status for {sha}"))?;
         let mut out = Others::default();
-        for r in runs.iter().filter(|r| text(r, "/app/slug") != "github-actions") {
+        let job = |r: &&Value| {
+            target::is_actions_job(&text(r, "/app/slug"), &text(r, "/details_url"), num(r, "/id"))
+        };
+        for r in runs.iter().filter(|r| !job(r)) {
             let (name, conclusion) = (text(r, "/name"), text(r, "/conclusion"));
             if text(r, "/status") != "completed" {
                 out.pending.push(name);
