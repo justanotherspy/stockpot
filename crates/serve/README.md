@@ -34,7 +34,7 @@ GARLIC_AUTH_TOKENS="a-long-random-token" stockpot serve --data-dir /var/lib/stoc
 | --- | --- |
 | `GARLIC_AUTH_TOKENS` | The tokens garlic's state accepts, comma separated. Each token is one shared day of its own. With none, every request is answered 401. |
 | `GARLIC_TZ` | A time zone by name, such as `Europe/London`. Every machine's day is then kept in that zone (see [Whose day it is](#whose-day-it-is)). A name the server's machine does not know stops it from starting. |
-| `TZ` | The server's own time zone. It decides the day only for a garlic too old to say what its clock reads, and only when `GARLIC_TZ` is not set. |
+| `TZ` | The server's own time zone. It decides the day only for a garlic too old to say what its clock reads, and only when `GARLIC_TZ` is not set. A name the server's machine does not know is read as UTC, and the server says so at start. |
 | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` | Where drops are delivered. Without both, drops are queued and not delivered. |
 | `ALLOWED_ORIGIN` | The one origin a browser may post a drop from (default `https://justanotherspy.com`). |
 | `GLOBAL_HOURLY_CEILING` | How many drops an hour are taken from everyone together (default 20, 0 for no ceiling). |

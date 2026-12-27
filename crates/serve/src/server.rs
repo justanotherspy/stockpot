@@ -116,7 +116,7 @@ pub async fn serve(config: Config) -> Result<()> {
         if tokens.is_empty() {
             log("GARLIC_AUTH_TOKENS is not set: garlic's shared state answers 401 to everyone");
         }
-        log(&garlic_day(zone.as_ref()));
+        log(&garlic_day(zone.as_ref(), &TimeZone::system()));
         let store = FileStore::open(&data_dir.join("garlic"))
             .wrap_err("cannot open garlic's state directory")?;
         let one_zone = zone.is_some();
@@ -158,18 +158,28 @@ pub async fn serve(config: Config) -> Result<()> {
 /// One line on whose clock garlic's day goes by, for the log: the wrong zone
 /// moves the daily reset and the bedtime nudge by hours, and nothing else
 /// would show it.
-fn garlic_day(zone: Option<&TimeZone>) -> String {
-    let name = |zone: &TimeZone| zone.iana_name().unwrap_or("its own").to_owned();
+fn garlic_day(zone: Option<&TimeZone>, own: &TimeZone) -> String {
     match zone {
         Some(zone) => {
-            format!("garlic's day is kept in one time zone for every machine: {}", name(zone))
+            format!("garlic's day is kept in one time zone for every machine: {}", named(zone))
         }
         None => format!(
             "garlic's day follows the clock of the machine that sends the time; a garlic too \
              old to say what its clock reads goes by this server's time zone ({}). Set \
              GARLIC_TZ to hold every machine to one zone",
-            name(&TimeZone::system())
+            named(own)
         ),
+    }
+}
+
+/// A zone as the log names it. A `TZ` that names no zone the machine knows
+/// gives a zone that keeps UTC's time, and a mistyped name must not pass for
+/// a zone of the server's own.
+fn named(zone: &TimeZone) -> &str {
+    match zone.iana_name() {
+        Some(name) => name,
+        None if zone.is_unknown() => "not found, so UTC: is TZ a zone this machine knows?",
+        None => "its own",
     }
 }
 

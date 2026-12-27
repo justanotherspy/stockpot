@@ -448,6 +448,20 @@ fn a_garlic_tz_that_names_no_zone_stops_the_server_from_starting() {
 }
 
 #[test]
+fn a_tz_that_names_no_zone_is_said_at_start() {
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("TZ", "Mars/Olympus_Mons")];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    let line = "this server's time zone (not found, so UTC: is TZ a zone this machine knows?)";
+    assert!(server.log().contains(line), "{}", server.log());
+    // A rule is a zone, though it has no name.
+    let data = tempfile::tempdir().unwrap();
+    let env = [("GARLIC_AUTH_TOKENS", "one"), ("TZ", "NGT-3")];
+    let server = Server::start(data.path(), &env, &["--no-drop"]);
+    assert!(server.log().contains("this server's time zone (its own)"), "{}", server.log());
+}
+
+#[test]
 fn the_client_reports_what_the_server_said() {
     let data = tempfile::tempdir().unwrap();
     let server = Server::start(data.path(), &[], &[]);
