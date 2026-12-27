@@ -879,6 +879,7 @@ pub fn act(scene: &Scene, options: &Options, out: &mut impl Write) -> Result<()>
     writeln!(out)?;
     let (commands, edits): (Vec<Step>, Vec<Step>) = found
         .steps
+        .clone()
         .into_iter()
         .filter(Step::acts)
         .partition(|step| matches!(step.how, How::Command { .. }));
@@ -889,7 +890,17 @@ pub fn act(scene: &Scene, options: &Options, out: &mut impl Write) -> Result<()>
         edits
     } else {
         pantry::apply(&Plan { changes: Vec::new(), steps: commands }, &scene.roots, out)?;
-        let again = look(scene, options).plan();
+        let inventory = pantry::inventory(&scene.roots);
+        // The classic hooks go only once the plugin is there to keep the
+        // time in their place: a `claude` that said yes and installed
+        // nothing must not leave the machine with neither.
+        let landed = inventory.plugin(PLUGIN).is_some_and(pantry::Plugin::installed);
+        if found.way == Way::Plugin && !options.remove && !landed {
+            bail!(
+                "claude said it was done, but the plugin {PLUGIN} is still not installed, so the settings file was left as it is. Look with `stockpot pantry plugins`, then run `stockpot setup` again"
+            );
+        }
+        let again = survey(scene, &inventory, options).plan();
         if let Some(why) = again.refused() {
             bail!("the rest was not done, because one step is refused: {why}");
         }
@@ -1420,9 +1431,34 @@ mod tests {
         kitchen
     }
 
+    /// A `claude` that writes down what it was asked, and for an install
+    /// leaves the records Claude Code leaves.
+    fn with_installing_claude(kitchen: Kitchen, version: &str) -> Kitchen {
+        let kitchen = with_claude(kitchen, version);
+        let root = kitchen.root();
+        record_plugin(&root.join("staged"));
+        program(
+            &root.join("bin/claude"),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> '{log}'\n[ \"$2\" = install ] && cp -R '{staged}/plugins' '{cfg}/'\nexit 0\n",
+                log = root.join("calls.log").display(),
+                staged = root.join("staged").display(),
+                cfg = kitchen.scene.roots.config.display(),
+            ),
+        );
+        kitchen
+    }
+
     /// The plugin as Claude Code records an install of it, switched `on`.
     fn with_plugin(kitchen: &Kitchen, on: bool) {
-        let cfg = &kitchen.scene.roots.config;
+        record_plugin(&kitchen.scene.roots.config);
+        let mut settings = kitchen.settings();
+        settings["enabledPlugins"] = json!({PLUGIN: on});
+        kitchen.put(&settings);
+    }
+
+    /// The records of an install of the plugin, under the config root `cfg`.
+    fn record_plugin(cfg: &Path) {
         let home = cfg.join("plugins/cache/justanotherspy/stockpot/0.1.0");
         let write = |path: &Path, doc: &Value| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1446,9 +1482,6 @@ mod tests {
             &home.join(".mcp.json"),
             &json!({"mcpServers": {"stockpot": {"command": "stockpot", "args": ["mcp"]}}}),
         );
-        let mut settings = kitchen.settings();
-        settings["enabledPlugins"] = json!({PLUGIN: on});
-        kitchen.put(&settings);
     }
 
     const HOOKS_WAY: Options = Options {
@@ -1787,7 +1820,7 @@ mod tests {
 
     #[test]
     fn where_claude_code_takes_it_the_plugin_is_the_way_and_claude_installs_it() {
-        let kitchen = with_claude(kitchen(), "2.1.358 (Claude Code)");
+        let kitchen = with_installing_claude(kitchen(), "2.1.358 (Claude Code)");
         // A machine that had garlic's own hooks.
         kitchen.put(&json!({"hooks": {"Stop": [
             {"hooks": [{"type": "command", "command": "garlic hook stop"}, {"command": "say done"}]}
@@ -1828,6 +1861,21 @@ mod tests {
                 "Next: restart Claude Code, or run /reload-plugins in a session that is open.",
             ]
         );
+    }
+
+    #[test]
+    fn the_hooks_stay_when_claude_says_yes_and_installs_nothing() {
+        let kitchen = with_claude(kitchen(), "2.1.358 (Claude Code)");
+        let before = json!({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "garlic hook stop"}]}
+        ]}});
+        kitchen.put(&before);
+        let mut out = Vec::new();
+        let failed = act(&kitchen.scene, &applying(&Options::default()), &mut out).unwrap_err();
+        assert!(failed.to_string().contains("still not installed"), "{failed}");
+        assert_eq!(kitchen.calls().len(), 2, "claude was asked");
+        assert_eq!(kitchen.settings(), before, "what counts the time now must stay");
+        assert_eq!(kitchen.beside(), ["settings.json"]);
     }
 
     #[test]
