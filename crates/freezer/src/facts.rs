@@ -196,10 +196,13 @@ fn disks(df: &str) -> Vec<Fact> {
         let (Ok(total), Ok(used)) = (total.parse::<u64>(), used.parse::<u64>()) else { continue };
         let real = device.starts_with("/dev/") && !device.starts_with("/dev/loop");
         // One row for a disk mounted in several places, and none for the
-        // system's own little ones.
+        // system's own little ones. Whole names of folders: /development is
+        // not under /dev, and a drive under /run/media is someone's own.
+        let at = Path::new(&mount);
         let system = ["/boot", "/snap", "/var/lib", "/System", "/private", "/run", "/dev", "/sys"]
             .iter()
-            .any(|prefix| mount.starts_with(prefix));
+            .any(|under| at.starts_with(under))
+            && !at.starts_with("/run/media");
         if total == 0 || !(real || mount == "/") || (system && mount != "/") {
             continue;
         }
@@ -325,5 +328,19 @@ mod tests {
         let rows = disks(df);
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].name.as_str(), rows[0].mark), ("/", Mark::Bad));
+    }
+
+    /// The system's own places are told by whole folder names.
+    #[test]
+    fn a_drive_is_not_hidden_for_how_its_folder_begins() {
+        let df = "Filesystem     1024-blocks    Used Available Capacity Mounted on\n\
+                  /dev/sda2        100000000 5000000  95000000       5% /\n\
+                  /dev/sdb1         50000000 1000000  49000000       2% /run/media/dan/USB stick\n\
+                  /dev/sdc1         50000000 1000000  49000000       2% /development\n\
+                  /dev/sdd1         50000000 1000000  49000000       2% /bootleg\n\
+                  /dev/sde1           500000  100000    400000      20% /run/user/1000/doc\n\
+                  /dev/sda1           500000  100000    400000      20% /boot\n";
+        let names: Vec<String> = disks(df).into_iter().map(|row| row.name).collect();
+        assert_eq!(names, ["/", "/run/media/dan/USB stick", "/development", "/bootleg"]);
     }
 }
