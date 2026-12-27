@@ -411,7 +411,9 @@ const CONFIG_CHUNK: usize = 64 * 1024;
 /// `("origin", "refs/remotes/origin/main")`.
 ///
 /// The tracking ref assumes the remote's default fetch refspec
-/// (`refs/heads/*:refs/remotes/<remote>/*`), as `git clone` writes it.
+/// (`refs/heads/*:refs/remotes/<remote>/*`), as `git clone` writes it. A
+/// branch whose remote is an address and not a name has no upstream here,
+/// as it has no remote-tracking ref in git.
 #[must_use]
 pub fn upstream(dirs: &Dirs, branch: &str) -> Option<(String, String)> {
     // Through the same containment as every ref: `config` sits under the
@@ -421,11 +423,25 @@ pub fn upstream(dirs: &Dirs, branch: &str) -> Option<(String, String)> {
     upstream_read(std::io::Read::take(file, MAX_CONFIG_BYTES), branch, CONFIG_CHUNK)
 }
 
+/// Whether `remote` is an address standing where the name of a remote goes
+/// (`git push -u https://host/repo.git` writes one into
+/// `branch.<name>.remote`): it holds a `:`, which no name can, because a
+/// remote's name becomes part of a ref.
+///
+/// git keeps no remote-tracking ref for such a branch, so there is nothing
+/// to count against, and the address may carry a login
+/// (`https://user:token@host/…`), which must reach neither the status
+/// line, the cache, nor a command line.
+fn is_address(remote: &str) -> bool {
+    remote.contains(':')
+}
+
 /// [`upstream`] over a config file's text read `chunk` bytes at a time:
 /// `branch.<name>.remote` (the last one, as git keeps it) and
 /// `branch.<name>.merge` (the first, which is what `@{upstream}` follows);
 /// `None` when either is a value git cannot have written for a ref
-/// ([`writable_name`]), or the text cannot be read.
+/// ([`writable_name`]), when the remote is an address and not a name
+/// ([`is_address`]), or when the text cannot be read.
 fn upstream_read(
     reader: impl std::io::Read,
     branch: &str,
@@ -441,7 +457,7 @@ fn upstream_read(
             merge = Some(value);
         }
     })?;
-    let remote = remote.filter(|r| writable_name(r))?;
+    let remote = remote.filter(|r| writable_name(r) && !is_address(r))?;
     let merge = merge.filter(|m| writable_name(m))?;
     let short = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
     if remote == "." {
@@ -1046,7 +1062,7 @@ const NO_COMMAND_HOOKS: [&str; 2] = ["-c", "core.fsmonitor="];
 /// in a hostile partial clone would otherwise start the repository's own
 /// `uploadpack` on a git too old for `GIT_NO_LAZY_FETCH`; the variable,
 /// unlike `protocol.<name>.allow`, is out of that repository's reach.
-/// `fetch` keeps whatever the user set.
+/// `fetch` sets its own list ([`allowed_protocols`]).
 const NO_TRANSPORT: (&str, &str) = ("GIT_ALLOW_PROTOCOL", "");
 
 /// Variables that point git at a repository, index or object store other
@@ -1081,6 +1097,21 @@ fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     std::env::split_paths(path?).filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).find(
         |p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0),
     )
+}
+
+/// A `PATH` for a child that runs in a repository: the absolute entries of
+/// `path`, in their order.
+///
+/// git starts programs of its own by name (ssh, a credential helper, the
+/// shell of an alias) and finds them as [`find_program`] must not: an empty
+/// or relative entry is the directory git runs in, so `<repository>/ssh`
+/// would run. With no absolute entry left it is the usual two directories,
+/// since an empty `PATH` is the current directory to some systems.
+fn absolute_path(path: &std::ffi::OsStr) -> std::ffi::OsString {
+    std::env::join_paths(std::env::split_paths(path).filter(|dir| dir.is_absolute()))
+        .ok()
+        .filter(|kept| !kept.is_empty())
+        .unwrap_or_else(|| "/usr/bin:/bin".into())
 }
 
 /// `git`, looked up once per process by [`find_program`].
@@ -1202,8 +1233,10 @@ fn drain<R: std::io::Read + Send + 'static>(
 /// fake gits). Its stdin is null and both pipes are drained with a cap,
 /// git's environment is cut down to the repository `cwd` names (no
 /// `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or kin from the harness),
-/// and git is told never to prompt, lock optionally, fetch lazily or
-/// translate.
+/// its `PATH` to the absolute entries (`absolute_path`), and git is told
+/// never to prompt, lock optionally, fetch lazily or translate. A trace the
+/// user exports is kept out of its stderr (`traces_into_stderr`), which is
+/// the message a failure records.
 ///
 /// # Errors
 /// When the program cannot be started or waited on, times out, or (with
@@ -1216,6 +1249,49 @@ pub fn run_program(
     env: &[(&str, &std::ffi::OsStr)],
     timeout: Duration,
     want: Stdout,
+) -> Result<Finished, Failure> {
+    run_watched(program, cwd, args, env, timeout, want, &mut |_| ())
+}
+
+/// Whether an environment variable makes git write a trace where its
+/// errors go: one of the `GIT_TRACE…` family set to anything but off (empty,
+/// `0`, `false`), a file (an absolute path) or a socket (`af_unix:`), or
+/// `GIT_CURL_VERBOSE`. A path under `/dev` or `/proc` is no file of the
+/// user's: `/dev/stderr` and `/proc/self/fd/2` are stderr by another name.
+///
+/// What a failed git call wrote to stderr is the message the cache keeps
+/// and `doctor` prints. With `GIT_TRACE=1` exported in the shell that
+/// started Claude Code, that was git's trace and not its error, and the
+/// trace of a fetch quotes the remote's address with the login in it
+/// (`run_command: git remote-https origin https://user:token@host/…`). A
+/// trace into a file or a socket is the user's own record and stays.
+///
+/// By prefix, so a trace a later git adds is covered; that also drops the
+/// family's settings with other values (`GIT_TRACE2_BRIEF=1`), which only
+/// shape a trace.
+fn traces_into_stderr(name: &std::ffi::OsStr, value: &std::ffi::OsStr) -> bool {
+    let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+    let a_file =
+        value.starts_with('/') && !value.starts_with("/dev/") && !value.starts_with("/proc/");
+    let elsewhere = value.is_empty()
+        || value == "0"
+        || value.eq_ignore_ascii_case("false")
+        || a_file
+        || value.starts_with("af_unix:");
+    name == "GIT_CURL_VERBOSE" || (name.starts_with("GIT_TRACE") && !elsewhere)
+}
+
+/// [`run_program`], calling `doomed` with the child's process id once the
+/// timeout has passed and before the child is killed: the last moment its
+/// process tree can be asked what it holds.
+fn run_watched(
+    program: &Path,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &std::ffi::OsStr)],
+    timeout: Duration,
+    want: Stdout,
+    doomed: &mut dyn FnMut(u32),
 ) -> Result<Finished, Failure> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(program);
@@ -1231,8 +1307,23 @@ pub fn run_program(
     for key in DISCOVERY_ENV {
         cmd.env_remove(key);
     }
+    for (name, _) in std::env::vars_os().filter(|(name, value)| traces_into_stderr(name, value)) {
+        cmd.env_remove(name);
+    }
     for (key, value) in env {
-        cmd.env(key, value);
+        if traces_into_stderr(std::ffi::OsStr::new(key), value) {
+            cmd.env_remove(key);
+        } else {
+            cmd.env(key, value);
+        }
+    }
+    let path = env
+        .iter()
+        .rev()
+        .find_map(|(key, value)| (*key == "PATH").then(|| value.to_os_string()))
+        .or_else(|| std::env::var_os("PATH"));
+    if let Some(path) = path {
+        cmd.env("PATH", absolute_path(&path));
     }
     let mut child = cmd.spawn().map_err(Failure::Start)?;
     // Drain both pipes on their own threads: a child that writes more than
@@ -1244,6 +1335,7 @@ pub fn run_program(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() >= timeout => {
+                doomed(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(Failure::TimedOut(timeout));
@@ -1282,22 +1374,26 @@ fn git_call(
     want: Stdout,
 ) -> Result<Finished, String> {
     let (key, value) = NO_TRANSPORT;
-    git_with(program, cwd, args, &[(key, std::ffi::OsStr::new(value))], timeout, want)
+    git_with(program, cwd, args, args, &[(key, std::ffi::OsStr::new(value))], timeout, want)
 }
 
-/// [`git_call`] with `env` in place of [`NO_TRANSPORT`]: for [`fetch`],
-/// the one call that reaches another repository.
+/// [`git_call`] with `env` in place of [`NO_TRANSPORT`], for a caller that
+/// sets more than that: the questions a [`fetch`] asks before it starts,
+/// which a test answers with a configuration of its own. A failure is
+/// described by `named`, the arguments as a message may show them (a
+/// remote from the repository goes through `shown` first).
 fn git_with(
     program: &Path,
     cwd: &Path,
     args: &[&str],
+    named: &[&str],
     env: &[(&str, &std::ffi::OsStr)],
     timeout: Duration,
     want: Stdout,
 ) -> Result<Finished, String> {
     let full: Vec<&str> = NO_COMMAND_HOOKS.iter().chain(args).copied().collect();
     run_program(program, cwd, &full, env, timeout, want)
-        .map_err(|f| f.describe(&format!("git {}", args.join(" "))))
+        .map_err(|f| f.describe(&format!("git {}", named.join(" "))))
 }
 
 /// A finished git call that exited non-zero, as the message to record:
@@ -1317,7 +1413,12 @@ fn git_failed(args: &[&str], finished: Finished) -> String {
 /// git's stderr (or a message naming the command) when it cannot be run,
 /// times out, exits non-zero, or writes more than [`MAX_STDOUT`].
 pub fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let finished = git_call(git_program()?, cwd, args, timeout, Stdout::Read)?;
+    answer_of(args, git_call(git_program()?, cwd, args, timeout, Stdout::Read)?)
+}
+
+/// What a finished `git <args>` printed, or the message to record when it
+/// failed or printed more than [`MAX_STDOUT`].
+fn answer_of(args: &[&str], finished: Finished) -> Result<String, String> {
     if !finished.status.success() {
         return Err(git_failed(args, finished));
     }
@@ -1465,6 +1566,9 @@ const fn fetch_args(remote: &str) -> [&str; 8] {
 /// - a name starting with `-` would be read by git as an option rather than
 ///   a remote, and `--upload-pack=<cmd>` runs `<cmd>`, so the name is
 ///   refused and passed after `--`;
+/// - an address where the name goes (`is_address`) is refused too: it would
+///   stand on the command line of every git this starts, with the login it
+///   may carry;
 /// - the same file can set `remote.<name>.uploadpack`, which needs no
 ///   suspicious name at all. `--upload-pack` on the command line beats it.
 ///   Overriding it loses nothing but a per-remote server path, which is rare
@@ -1476,126 +1580,476 @@ const fn fetch_args(remote: &str) -> [&str; 8] {
 ///   that fails makes ssh ask a program instead, and fail (OpenSSH 8.4 and
 ///   later; an older ssh ignores both).
 ///
-/// - what else that file can name a program with is taken from the user's
-///   own settings instead ([`Own`]): the ssh command and the credential
-///   helpers. Hooks, `core.askPass` and `core.alternateRefsCommand` are off,
-///   and only the usual transports are allowed, which leaves out `ext::`
-///   and `core.gitProxy`.
+/// - the ssh command is the user's own (`own_ssh`), given in a variable
+///   that beats the file. Hooks, `core.askPass` and
+///   `core.alternateRefsCommand` are off, and only `FETCH_PROTOCOLS` are
+///   allowed, which leaves out `ext::` and `core.gitProxy` whatever the
+///   user's own list allows;
+/// - some settings cannot be overridden from outside, only seen: a remote
+///   helper (`remote.<name>.vcs`, a `<helper>::` address) or a credential
+///   helper that is not installed is looked up as an *alias*, a shell
+///   command in the same file, a remote group's remotes are fetched without
+///   the `--upload-pack` given here, and `http.*` and `credential.*` have
+///   more keys than anyone can list, and a git with hooks in its config
+///   (`hook.<name>.command`, 2.54 and later) runs those whatever
+///   `core.hooksPath` says. So git is first asked for every setting
+///   with its scope and for the remote's address, and the fetch is refused
+///   when the repository's own settings hold one of these (`steered`,
+///   `helper_of`). `FETCH_PINS` stands behind that. The user's own
+///   settings are used as git reads them, wherever they are kept: nothing of
+///   theirs is copied to a command line, where another user of the machine
+///   could read it and a failure would quote it;
+/// - a fetch killed at the timeout has the temporary packs it was receiving
+///   removed, those its own processes had open and no others
+///   (`open_partial_packs`).
 ///
 /// # Errors
-/// Propagates git failures; refuses a remote that is not a plain name.
+/// Propagates git failures; refuses a remote that is not a plain name, and
+/// a repository whose own settings would steer the fetch, saying which.
 pub fn fetch(cwd: &Path, remote: &str, timeout: Duration) -> Result<(), String> {
-    fetch_as(cwd, remote, timeout, &Own::read(cwd))
+    fetch_as(cwd, remote, timeout, &Ambient::here()?)
 }
 
-/// The programs the user's own settings give a fetch, whatever the
-/// repository's say.
-#[derive(Debug, Default)]
-struct Own {
-    /// `GIT_SSH_COMMAND`, when it is not set already.
-    ssh: Option<String>,
-    /// `credential.*` as `-c` takes it, in order.
-    credentials: Vec<String>,
-}
+/// The transports a timed fetch may use: the ones that start nothing a
+/// repository names once the ssh command is the user's own. `git` is left
+/// out because `core.gitProxy` is a program, `ext` because its address is
+/// one.
+const FETCH_PROTOCOLS: [&str; 4] = ["file", "https", "http", "ssh"];
 
-impl Own {
-    /// Reads the user's and the system's git configuration.
-    fn read(cwd: &Path) -> Self {
-        let ask = |scope: &str, what: &[&str]| {
-            let args: Vec<&str> =
-                ["config", scope, "--includes", "-z"].iter().chain(what).copied().collect();
-            run_git(cwd, &args, Duration::from_secs(2)).unwrap_or_default()
-        };
-        let ssh = std::env::var_os("GIT_SSH_COMMAND").is_none().then(|| {
-            ["--global", "--system"]
-                .iter()
-                .map(|scope| ask(scope, &["--get", "core.sshCommand"]).replace('\0', ""))
-                .find(|command| !command.is_empty())
-                .or_else(|| {
-                    let program = std::env::var("GIT_SSH").ok().filter(|p| !p.is_empty())?;
-                    Some(crate::install::shell_quote(&program))
-                })
-                .unwrap_or_else(|| "ssh".to_owned())
-        });
-        let credentials = ["--system", "--global"]
-            .iter()
-            .map(|scope| ask(scope, &["--get-regexp", r"^credential\."]))
-            .flat_map(|all| all.split('\0').map(str::to_owned).collect::<Vec<_>>())
-            // `-c` ends the name at the first `=`.
-            .filter_map(|entry| {
-                let (key, value) = entry.split_once('\n')?;
-                (!key.contains('=')).then(|| format!("{key}={value}"))
-            })
-            .collect();
-        Self { ssh, credentials }
-    }
-}
-
-/// Removes the `tmp_pack_*` files left by a fetch that began at `since` and
-/// was cut off.
+/// `GIT_ALLOW_PROTOCOL` for a timed fetch: [`FETCH_PROTOCOLS`], less what
+/// the user's own list (the variable as they export it) leaves out.
 ///
-/// git itself keeps them for two weeks. One that another process of the user
-/// has open is somebody else's fetch and stays, so this needs `/proc`.
-pub fn drop_partial_packs(dirs: &Dirs, since: std::time::SystemTime) {
-    use std::os::unix::fs::MetadataExt as _;
-    let Ok(me) = std::fs::metadata("/proc/self") else { return };
-    let entries = |dir: &Path| {
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>()
-    };
-    let left = || {
-        let mut packs = entries(&dirs.common_dir.join("objects/pack"));
-        packs.retain(|path| {
-            path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_pack_"))
-                && std::fs::symlink_metadata(path).is_ok_and(|m| {
-                    m.is_file() && m.uid() == me.uid() && m.modified().is_ok_and(|t| t >= since)
-                })
-        });
-        packs
-    };
-    if left().is_empty() {
-        return;
+/// The user's list only narrows it. Kept as exported, a list widened for
+/// some other tool let a `git://` remote start the repository's
+/// `core.gitProxy`.
+fn allowed_protocols(user: Option<&str>) -> String {
+    let kept = |name: &str| user.is_none_or(|list| list.split(':').any(|own| own == name));
+    FETCH_PROTOCOLS.into_iter().filter(|name| kept(name)).collect::<Vec<_>>().join(":")
+}
+
+/// Settings a timed fetch puts on its command line, where they beat every
+/// file: no hooks, no program to list alternate refs (`true` takes any
+/// argument and lists none), and no way from a command git cannot find to
+/// one the repository wrote. A remote helper for an allowed transport that
+/// is not installed (`git remote-file` and `git remote-ssh` never are) is
+/// otherwise looked up as an alias, and with `help.autocorrect` as any
+/// alias with a name near it.
+const FETCH_PINS: [&str; 14] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.alternateRefsCommand=true",
+    "-c",
+    "help.autocorrect=0",
+    "-c",
+    "alias.remote-file=",
+    "-c",
+    "alias.remote-ssh=",
+    "-c",
+    "alias.remote-http=",
+    "-c",
+    "alias.remote-https=",
+];
+
+/// How long git gets for a question a fetch asks before it starts.
+const ASK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Lists every setting git reads in a directory with the file it came from.
+const LIST_SETTINGS: [&str; 5] = ["config", "--show-scope", "--includes", "-z", "--list"];
+
+/// Asks git for the address it would fetch `remote` from, without going
+/// there.
+const fn address_of(remote: &str) -> [&str; 4] {
+    ["ls-remote", "--get-url", "--", remote]
+}
+
+/// One setting of [`LIST_SETTINGS`]' answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Setting {
+    /// The file it was read from, as git names it: `system`, `global`,
+    /// `local`, `worktree`, or `command` (the command line and
+    /// `GIT_CONFIG_COUNT`).
+    scope: String,
+    /// The key: section and name in lower case, a subsection as written.
+    key: String,
+    /// The value, none for a key written without `=`.
+    value: Option<String>,
+}
+
+impl Setting {
+    /// Whether the user wrote it. Every other scope is the repository's,
+    /// one a later git adds included.
+    fn is_users(&self) -> bool {
+        matches!(self.scope.as_str(), "system" | "global" | "command")
     }
-    // The fetch's own helpers end once they notice that it is gone.
-    std::thread::sleep(Duration::from_millis(500));
-    let open: Vec<PathBuf> = entries(Path::new("/proc"))
+}
+
+/// Reads [`LIST_SETTINGS`]' answer: `scope NUL key LF value NUL` a setting,
+/// without `LF value` for a key that has none. `None` for any other text.
+fn parse_settings(listed: &str) -> Option<Vec<Setting>> {
+    if listed.is_empty() {
+        return Some(Vec::new());
+    }
+    let fields: Vec<&str> = listed.strip_suffix('\0')?.split('\0').collect();
+    let (pairs, torn) = fields.as_chunks::<2>();
+    if !torn.is_empty() {
+        return None;
+    }
+    pairs
         .iter()
-        .flat_map(|process| entries(&process.join("fd")))
-        .filter_map(|fd| std::fs::read_link(fd).ok())
+        .map(|[scope, entry]| {
+            // A key holds no line feed, a value may.
+            let (key, value) = entry.split_once('\n').map_or((*entry, None), |(k, v)| (k, Some(v)));
+            (!scope.is_empty() && !key.is_empty()).then(|| Setting {
+                scope: (*scope).to_owned(),
+                key: key.to_owned(),
+                value: value.map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// Whether a key in the repository's own settings names a program a fetch
+/// could start, or says how the remote is reached, in a way nothing set
+/// from outside takes back.
+///
+/// - `remote.<name>.vcs` makes git run `git remote-<vcs>`;
+/// - an alias called `remote-…`, `credential-…` or `http-…` is what git
+///   runs when the helper of that name is not installed. The user's own
+///   `credential.helper = manager` on a machine without that program was
+///   enough;
+/// - every `http.*` key and `remote.<name>.proxy` (with its
+///   `proxyAuthMethod`): the proxy, whether and against what the server's
+///   certificate is checked, the address a host name stands for, cookies
+///   and headers. The user's own credential helpers answer over that
+///   connection, so it is theirs to describe. The whole section rather than
+///   a list of its keys, which grows with every git and every curl;
+/// - every `credential.*` key: a helper is a program, and the keys beside
+///   it (a user name, `useHttpPath`, and whatever a helper reads from the
+///   section itself: where to store what it is given, which account to
+///   offer) say what the user's own helpers do. This used to be met by
+///   emptying the helper list and naming the user's helpers again on the
+///   command line, which left the other keys the repository's, lost every
+///   helper kept where that read did not look, and put the user's settings
+///   where `ps` shows them;
+/// - every `hook.*` key: git 2.54 and later run the `hook.<name>.command`
+///   of any hook whose `hook.<name>.event` is one a fetch reaches
+///   (`reference-transaction`), from whichever file sets them, and
+///   `core.hooksPath` only moves the hooks kept as files. The whole section
+///   for the same reason as the two above.
+fn steers(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    let name = key.rsplit('.').next().unwrap_or_default();
+    key.starts_with("http.")
+        || key.starts_with("credential.")
+        || key.starts_with("hook.")
+        || (key.starts_with("remote.") && matches!(name, "vcs" | "proxy" | "proxyauthmethod"))
+        || ["alias.remote-", "alias.credential-", "alias.http-"]
+            .iter()
+            .any(|helper| key.starts_with(helper))
+}
+
+/// A key or a remote from a repository as a message shows it: no control
+/// characters, not much of it, and not what an address in it carries before
+/// its `@` (a user name and, where someone wrote one, a password). The
+/// message is kept in the cache and printed by `doctor`.
+fn shown(text: &str) -> String {
+    let masked = text.split_once("://").and_then(|(scheme, rest)| {
+        let (user, host) = rest.split_once('@')?;
+        (!user.contains('/')).then(|| format!("{scheme}://••••@{host}"))
+    });
+    masked.as_deref().unwrap_or(text).chars().filter(|c| !c.is_control()).take(120).collect()
+}
+
+/// Why a timed fetch from `remote` is refused with these settings, when it
+/// is: the repository's own hold a key that [`steers`], or `remote` is a
+/// remote group. A group's remotes are fetched by `git fetch` processes of
+/// git's own making, without the `--upload-pack` given to the first, so
+/// each one's `uploadpack` would run; whose file names the group makes no
+/// difference to that.
+fn steered(settings: &[Setting], remote: &str) -> Option<String> {
+    let group = format!("remotes.{remote}");
+    settings.iter().find_map(|setting| {
+        if setting.key.eq_ignore_ascii_case(&group) {
+            Some(format!(
+                "refusing to fetch: {:?} is a remote group, and git fetches a group's \
+                 remotes with the repository's own settings ({})",
+                shown(remote),
+                shown(&setting.key)
+            ))
+        } else if !setting.is_users() && steers(&setting.key) {
+            Some(format!(
+                "refusing to fetch: the repository's own git config sets a key that a fetch \
+                 on a timer takes from your own git config only: {}",
+                shown(&setting.key)
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+/// The remote helper an address names in git's `<helper>::<address>` form,
+/// by git's own rule (`transport_get`): a run of scheme characters, then
+/// `::`. git starts `git remote-<helper>` for it.
+fn helper_of(url: &str) -> Option<&str> {
+    let scheme = url
+        .bytes()
+        .enumerate()
+        .take_while(|&(at, b)| {
+            b.is_ascii_alphanumeric() || (at > 0 && matches!(b, b'+' | b'-' | b'.'))
+        })
+        .count();
+    let (helper, rest) = url.split_at_checked(scheme)?;
+    rest.starts_with("::").then_some(helper)
+}
+
+/// What a timed fetch takes from the process it runs in. [`fetch`] reads it
+/// from the environment; a test hands in its own.
+#[derive(Debug)]
+struct Ambient {
+    /// The git to run.
+    git: PathBuf,
+    /// Set on every git call besides what the call sets itself (a test's
+    /// own configuration files).
+    extra: Vec<(&'static str, std::ffi::OsString)>,
+    /// `GIT_ALLOW_PROTOCOL` as the user exports it.
+    protocols: Option<String>,
+    /// Whether the user exports `GIT_ASKPASS`.
+    asks: bool,
+    /// Whether the user exports `GIT_SSH_COMMAND`, which then stands.
+    ssh_command: bool,
+    /// `GIT_SSH` as the user exports it.
+    ssh: Option<String>,
+}
+
+impl Ambient {
+    /// This process's.
+    fn here() -> Result<Self, String> {
+        Ok(Self {
+            git: git_program()?.to_owned(),
+            extra: Vec::new(),
+            protocols: std::env::var_os("GIT_ALLOW_PROTOCOL")
+                .map(|list| list.to_string_lossy().into_owned()),
+            asks: std::env::var_os("GIT_ASKPASS").is_some(),
+            ssh_command: std::env::var_os("GIT_SSH_COMMAND").is_some(),
+            ssh: std::env::var("GIT_SSH").ok(),
+        })
+    }
+
+    /// The environment of one git call: `set` over [`Ambient::extra`].
+    fn env<'a>(
+        &'a self,
+        set: &[(&'a str, &'a std::ffi::OsStr)],
+    ) -> Vec<(&'a str, &'a std::ffi::OsStr)> {
+        self.extra
+            .iter()
+            .map(|(key, value)| (*key, value.as_os_str()))
+            .chain(set.iter().copied())
+            .collect()
+    }
+
+    /// git's answer to a question that needs no transport, as [`run_git`]
+    /// gives it. A failure names the command as `named`: `args` with
+    /// whatever of the repository's is in them as a message [`shown`]s it.
+    fn ask(&self, cwd: &Path, args: &[&str], named: &[&str]) -> Result<String, String> {
+        let (key, value) = NO_TRANSPORT;
+        let env = self.env(&[(key, std::ffi::OsStr::new(value))]);
+        let finished = git_with(&self.git, cwd, args, named, &env, ASK_TIMEOUT, Stdout::Read)?;
+        answer_of(named, finished)
+    }
+}
+
+/// The ssh command of the user's own choosing, for `GIT_SSH_COMMAND` (which
+/// beats the repository's `core.sshCommand`): the last `core.sshCommand`
+/// git read outside the repository's own files, wherever the user keeps it
+/// (`~/.gitconfig`, the XDG file beside it, the system's, `GIT_CONFIG_COUNT`),
+/// else `GIT_SSH` (`program`), else `ssh`.
+fn own_ssh(settings: &[Setting], program: Option<&str>) -> String {
+    settings
+        .iter()
+        .rev()
+        .filter(|setting| setting.is_users() && setting.key == "core.sshcommand")
+        .find_map(|setting| setting.value.clone().filter(|command| !command.is_empty()))
+        .or_else(|| program.filter(|p| !p.is_empty()).map(crate::install::shell_quote))
+        .unwrap_or_else(|| "ssh".to_owned())
+}
+
+/// The parent a `/proc/<pid>/stat` line names: the second field after the
+/// command name, which is in brackets and may itself hold brackets and
+/// spaces.
+fn parent_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `pid` and every process below it, by the parent each process's
+/// `/proc/<pid>/stat` names. Only `pid` where there is no such `/proc`.
+fn process_family(pid: u32) -> Vec<u32> {
+    let parents: Vec<(u32, u32)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let child = entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read(entry.path().join("stat")).ok()?;
+            Some((child, parent_of(&String::from_utf8_lossy(&stat))?))
+        })
         .collect();
-    for pack in left() {
-        let real = std::fs::canonicalize(&pack).unwrap_or_else(|_| pack.clone());
-        if !open.contains(&real) {
+    let mut family = vec![pid];
+    let mut at = 0_usize;
+    while let Some(&parent) = family.get(at) {
+        let below: Vec<u32> = parents
+            .iter()
+            .filter(|(child, of)| *of == parent && !family.contains(child))
+            .map(|&(child, _)| child)
+            .collect();
+        family.extend(below);
+        at = at.saturating_add(1);
+    }
+    family
+}
+
+/// The `tmp_pack_*` files of the repository at `cwd` that the process `pid`
+/// or one below it has open: the packs a fetch is still receiving.
+///
+/// Asked of a fetch at its timeout, before it is killed ([`fetch_pinned`]).
+/// Nothing else says whose a temporary pack is. One that no process has
+/// open may be a `repack`'s between closing it and renaming it, one written
+/// a moment ago another fetch's, and a git in another PID namespace on the
+/// same checkout shows in no `/proc` read here; removing by any of those
+/// signs took packs from commands that were still running.
+///
+/// Linux only: it reads `/proc`. Elsewhere it finds nothing, and git's own
+/// sweep of temporary files two weeks old stays the only one.
+fn open_partial_packs(cwd: &Path, pid: u32) -> Vec<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let Some(packs) = discover(cwd)
+        .and_then(|dirs| std::fs::canonicalize(dirs.common_dir.join("objects/pack")).ok())
+    else {
+        return Vec::new();
+    };
+    let mut open: Vec<PathBuf> = process_family(pid)
+        .iter()
+        .flat_map(|process| {
+            std::fs::read_dir(format!("/proc/{process}/fd")).into_iter().flatten().flatten()
+        })
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|path| {
+            path.parent() == Some(packs.as_path())
+                && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("tmp_pack_"))
+        })
+        .collect();
+    open.sort();
+    open.dedup();
+    open
+}
+
+/// [`fetch`] in surroundings as given.
+///
+/// The remote is refused before git hears of it when it is no name: empty,
+/// an option, or an address ([`is_address`]), which would be fetched into
+/// no remote-tracking ref and stand on every command line with whatever
+/// login it carries.
+fn fetch_as(cwd: &Path, remote: &str, timeout: Duration, here: &Ambient) -> Result<(), String> {
+    if remote.is_empty() || remote.starts_with('-') || is_address(remote) {
+        return Err(format!("refusing to fetch from remote {:?}", shown(remote)));
+    }
+    let settings = unsteered(cwd, remote, here)?;
+    let ssh = (!here.ssh_command).then(|| own_ssh(&settings, here.ssh.as_deref()));
+    fetch_pinned(cwd, remote, timeout, here, ssh.as_deref())
+}
+
+/// Refuses a fetch from `remote` that the repository's own settings would
+/// steer ([`steered`], [`helper_of`]), and gives the settings git reads
+/// here otherwise. Anything short of a clear answer from git refuses too:
+/// the fetch only runs on settings that were read.
+fn unsteered(cwd: &Path, remote: &str, here: &Ambient) -> Result<Vec<Setting>, String> {
+    let listed = here.ask(cwd, &LIST_SETTINGS, &LIST_SETTINGS).map_err(|e| {
+        format!(
+            "refusing to fetch: git did not list its settings with the file each is from, \
+             which takes git 2.26 or later ({e})"
+        )
+    })?;
+    let settings = parse_settings(&listed)
+        .ok_or("refusing to fetch: git listed its settings in a form garnish cannot read")?;
+    if let Some(why) = steered(&settings, remote) {
+        return Err(why);
+    }
+    // The address git would use, with every `url.<base>.insteadOf` applied:
+    // those can turn a plain one into a helper's.
+    let plain = shown(remote);
+    let url = here
+        .ask(cwd, &address_of(remote), &address_of(&plain))
+        .map_err(|e| format!("refusing to fetch: git did not say where {plain:?} is ({e})"))?;
+    helper_of(url.strip_suffix('\n').unwrap_or(&url)).map_or(Ok(settings), |helper| {
+        Err(format!(
+            "refusing to fetch: the address of {:?} asks for the remote helper {:?}, which a \
+             fetch on a timer never starts",
+            shown(remote),
+            shown(helper)
+        ))
+    })
+}
+
+/// The fetch itself, behind [`unsteered`]: [`FETCH_PINS`], `ssh` as
+/// `GIT_SSH_COMMAND` when the user does not export one, and prompts that go
+/// nowhere.
+///
+/// A failure is described by [`fetch_args`] alone, with the remote as a
+/// message [`shown`]s it. The command line holds nothing of the user's;
+/// their settings stay in their files.
+///
+/// A fetch killed at the timeout leaves the packs it was receiving, and
+/// starts from nothing the next time, so those are removed: the ones its
+/// own processes had open when it was stopped ([`open_partial_packs`]), no
+/// others. A fetch that failed by itself wrote none.
+fn fetch_pinned(
+    cwd: &Path,
+    remote: &str,
+    timeout: Duration,
+    here: &Ambient,
+    ssh: Option<&str>,
+) -> Result<(), String> {
+    let asked = fetch_args(remote);
+    let args: Vec<&str> =
+        NO_COMMAND_HOOKS.iter().chain(&FETCH_PINS).chain(&asked).copied().collect();
+    let plain = shown(remote);
+    let named = fetch_args(&plain);
+    let failing = failing_program().as_os_str();
+    let protocols = allowed_protocols(here.protocols.as_deref());
+    let mut set = vec![
+        ("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force")),
+        ("SSH_ASKPASS", failing),
+        ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new(&protocols)),
+    ];
+    if let Some(ssh) = ssh {
+        set.push(("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
+    }
+    if !here.asks {
+        set.push(("GIT_ASKPASS", failing));
+    }
+    let mut partial = Vec::new();
+    let mut at_timeout = |pid: u32| partial = open_partial_packs(cwd, pid);
+    let ran = run_watched(
+        &here.git,
+        cwd,
+        &args,
+        &here.env(&set),
+        timeout,
+        Stdout::Discard,
+        &mut at_timeout,
+    );
+    // Listed at a timeout only, and the fetch is dead by now: nothing will
+    // finish these, and git would keep them for two weeks.
+    for pack in partial {
+        if std::fs::symlink_metadata(&pack).is_ok_and(|m| m.is_file()) {
             let _ = std::fs::remove_file(pack);
         }
     }
-}
-
-/// [`fetch`] with the user's programs as given.
-fn fetch_as(cwd: &Path, remote: &str, timeout: Duration, own: &Own) -> Result<(), String> {
-    if remote.is_empty() || remote.starts_with('-') {
-        return Err(format!("refusing to fetch from remote {remote:?}"));
-    }
-    // `true` takes any argument and lists no refs.
-    let mut args = vec!["-c", "core.hooksPath=/dev/null", "-c", "core.alternateRefsCommand=true"];
-    // An empty helper forgets those the repository named.
-    args.extend(["-c", "credential.helper="]);
-    args.extend(own.credentials.iter().flat_map(|entry| ["-c", entry.as_str()]));
-    args.extend(fetch_args(remote));
-    let failing = failing_program().as_os_str();
-    let mut env = vec![("SSH_ASKPASS_REQUIRE", std::ffi::OsStr::new("force"))];
-    env.push(("SSH_ASKPASS", failing));
-    if let Some(ssh) = &own.ssh {
-        env.push(("GIT_SSH_COMMAND", std::ffi::OsStr::new(ssh)));
-    }
-    let unset = |key: &str| std::env::var_os(key).is_none();
-    if unset("GIT_ASKPASS") {
-        env.push(("GIT_ASKPASS", failing));
-    }
-    if unset("GIT_ALLOW_PROTOCOL") {
-        env.push(("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file:https:http:ssh")));
-    }
-    let finished = git_with(git_program()?, cwd, &args, &env, timeout, Stdout::Discard)?;
-    if finished.status.success() { Ok(()) } else { Err(git_failed(&args, finished)) }
+    let finished = ran.map_err(|failure| failure.describe(&format!("git {}", named.join(" "))))?;
+    if finished.status.success() { Ok(()) } else { Err(git_failed(&named, finished)) }
 }
 
 /// `git --version`, for `doctor` (killed after two seconds like every other
@@ -2160,6 +2614,35 @@ mod tests {
         upstream_read(text, branch, CONFIG_CHUNK)
     }
 
+    /// A branch may hold an address where the name of a remote goes (`git
+    /// push -u <address>` writes one). git keeps no remote-tracking ref for
+    /// it, so it is no upstream. Taken for one, the address was drawn by
+    /// `show_upstream`, kept in the cache and handed to `git fetch`, with
+    /// the login it may carry.
+    #[test]
+    fn an_address_in_place_of_a_remote_is_no_upstream() {
+        let of = |remote: &str| {
+            let text = format!("[branch \"a\"]\n\tremote = {remote}\n\tmerge = refs/heads/a\n");
+            upstream_in(text.as_bytes(), "a")
+        };
+        for address in [
+            "https://someone:hunter2@example.com/x.git",
+            "https://example.com/x.git",
+            "ssh://git@example.com/x.git",
+            "git@example.com:o/r.git",
+            "file:///srv/x.git",
+        ] {
+            assert_eq!(of(address), None, "{address}");
+        }
+        for (name, tracking) in [
+            ("origin", "refs/remotes/origin/a"),
+            ("team/fork", "refs/remotes/team/fork/a"),
+            (".", "refs/heads/a"),
+        ] {
+            assert_eq!(of(name), Some((name.to_owned(), tracking.to_owned())), "{name}");
+        }
+    }
+
     /// An entry with its section: name, subsection, key, value.
     type Placed = (Vec<u8>, Option<Vec<u8>>, Vec<u8>, Option<String>);
 
@@ -2537,6 +3020,37 @@ mod tests {
         assert_eq!(find_program("tool", None), None);
     }
 
+    /// git starts its own helpers by name (ssh, a credential helper, the
+    /// shell), from the `PATH` it is given, in the repository. An empty or
+    /// relative entry there is that repository: a file the checkout ships.
+    #[test]
+    fn the_programs_git_starts_are_not_looked_up_in_the_repository() {
+        let (d, work) = repo();
+        let ran = d.path().join("ran");
+        let theirs = format!("#!/bin/sh\necho ran > '{}'\nexit 1\n", ran.display());
+        std::fs::create_dir(work.join("tools")).unwrap();
+        script(&work, "ssh", &theirs);
+        script(&work.join("tools"), "ssh", &theirs);
+        git(&work, &["remote", "add", "far", "ssh://example.invalid/x.git"]);
+        let path = std::env::var("PATH").unwrap();
+        for relative in [format!(".:{path}"), format!(":{path}"), format!("tools:{path}")] {
+            let mut here = Ambient { ssh: None, ..sealed(d.path(), "") };
+            here.extra.push(("PATH", relative.clone().into()));
+            assert!(fetch_as(&work, "far", Duration::from_secs(10), &here).is_err());
+            assert!(!ran.exists(), "PATH={relative} ran the repository's ssh");
+        }
+        let says = script(d.path(), "says-path", "#!/bin/sh\nprintf '%s' \"$PATH\"\n");
+        let path_given = |path: &str| {
+            let env = [("PATH", std::ffi::OsStr::new(path))];
+            let t = Duration::from_secs(5);
+            let finished = run_program(&says, &work, &[], &env, t, Stdout::Read).unwrap();
+            String::from_utf8(finished.stdout).unwrap()
+        };
+        assert_eq!(path_given(".:/usr/bin::bin:/bin:"), "/usr/bin:/bin");
+        assert_eq!(path_given("/usr/bin:/bin"), "/usr/bin:/bin");
+        assert_eq!(path_given(".:bin"), "/usr/bin:/bin");
+    }
+
     /// The dirty check never hashes a worktree file, so a filter driver
     /// the repository's own config defines never runs: not on a clean
     /// tree, not on a file whose stat data changed (an unpacked archive's
@@ -2702,20 +3216,62 @@ mod tests {
         assert!(is_dirty(&dir.path().join("nowhere"), t).is_err());
     }
 
-    /// Everything a repository's own configuration can name a program with is
-    /// passed over by a fetch, which still works.
-    #[test]
-    fn a_fetch_runs_nothing_the_repository_names() {
-        let (d, work) = repo();
-        let ran = d.path().join("ran");
-        let shim = d.path().join("shim");
+    /// A fetch's surroundings cut off from this machine's: the real git, a
+    /// user configuration of the test's own (`global`, kept in `dir`),
+    /// nothing exported, an ssh that fails and no proxy.
+    fn sealed(dir: &Path, global: &str) -> Ambient {
+        let config = dir.join("user.gitconfig");
+        std::fs::write(&config, global).unwrap();
+        let fixed = [
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_COUNT", "0"),
+            ("GIT_CONFIG_PARAMETERS", ""),
+            ("http_proxy", ""),
+            ("HTTP_PROXY", ""),
+            ("no_proxy", "127.0.0.1"),
+            ("NO_PROXY", "127.0.0.1"),
+        ];
+        let mut extra = vec![("GIT_CONFIG_GLOBAL", config.into_os_string())];
+        extra.extend(fixed.map(|(key, value)| (key, value.into())));
+        Ambient {
+            git: git_program().unwrap().to_owned(),
+            extra,
+            protocols: None,
+            asks: false,
+            ssh_command: false,
+            ssh: Some("false".into()),
+        }
+    }
+
+    /// A program in `dir` that fails, and the file it leaves when it runs.
+    fn recorder(dir: &Path) -> (String, PathBuf) {
+        let ran = dir.join("ran");
+        let shim = dir.join("shim");
         std::fs::write(
             &shim,
             format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 1\n", ran.display()),
         )
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let shim = shim.to_str().unwrap();
+        (shim.to_str().unwrap().to_owned(), ran)
+    }
+
+    /// Settings a test writes into a repository's own config.
+    type Keys<'a> = &'a [(&'a str, &'a str)];
+
+    /// What `recorder`'s program left, for a failed assertion to show.
+    fn left_by(ran: &Path) -> String {
+        std::fs::read_to_string(ran).unwrap_or_default()
+    }
+
+    /// What a repository's own configuration names a program with and a
+    /// fetch can set aside is passed over by a fetch, which still works.
+    #[test]
+    fn a_fetch_runs_nothing_the_repository_names() {
+        let (d, work) = repo();
+        let (shim, ran) = recorder(d.path());
+        let shim = shim.as_str();
         let hooks = d.path().join("hooks");
         std::fs::create_dir(&hooks).unwrap();
         std::fs::copy(shim, hooks.join("reference-transaction")).unwrap();
@@ -2725,43 +3281,814 @@ mod tests {
             ("core.gitProxy", shim),
             ("core.alternateRefsCommand", shim),
             ("core.hooksPath", hooks.to_str().unwrap()),
-            ("credential.helper", shim),
             ("protocol.ext.allow", "always"),
+            ("protocol.git.allow", "always"),
+            ("remote.origin.uploadpack", shim),
         ] {
             git(&work, &["config", key, value]);
         }
         let t = Duration::from_secs(10);
-        let own = Own { ssh: Some("false".into()), credentials: Vec::new() };
         for (name, url) in [
             ("far", "ssh://example.invalid/x.git".to_owned()),
             ("proxied", "git://127.0.0.1:9/x.git".to_owned()),
             ("ext", format!("ext::{shim} %S")),
         ] {
             git(&work, &["remote", "add", name, &url]);
-            assert!(fetch_as(&work, name, t, &own).is_err(), "{name}");
         }
-        assert_eq!(fetch_as(&work, "origin", t, &own), Ok(()));
-        assert!(!ran.exists(), "{}", std::fs::read_to_string(&ran).unwrap_or_default());
+        // Something for the fetch to bring in: a hook runs when a ref is
+        // updated, and the refs of an alternate are listed when there is
+        // something to negotiate. With nothing new, neither was ever asked
+        // for and the fetch passed without the settings that turn them off.
+        let origin = d.path().join("origin.git");
+        let origin = origin.to_str().unwrap();
+        let aside = d.path().join("aside.git");
+        git(d.path(), &["clone", "-q", "--bare", origin, aside.to_str().unwrap()]);
+        std::fs::write(
+            work.join(".git/objects/info/alternates"),
+            format!("{}\n", aside.join("objects").display()),
+        )
+        .unwrap();
+        let other = d.path().join("other");
+        git(d.path(), &["clone", "-q", origin, other.to_str().unwrap()]);
+        std::fs::write(other.join("o.txt"), "o\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "theirs"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+        // The user's own list of transports only narrows the fetch's: one
+        // widened for another tool reaches neither `core.gitProxy` nor an
+        // `ext::` address.
+        for protocols in [None, Some("file:https:http:ssh:git:ext")] {
+            let here = Ambient { protocols: protocols.map(str::to_owned), ..sealed(d.path(), "") };
+            for name in ["far", "proxied", "ext"] {
+                assert!(fetch_as(&work, name, t, &here).is_err(), "{name} with {protocols:?}");
+            }
+            assert_eq!(fetch_as(&work, "origin", t, &here), Ok(()), "{protocols:?}");
+        }
+        assert_eq!(ahead_behind(&work, "refs/remotes/origin/main", t), Ok((0, 1)), "not fetched");
+        assert!(!ran.exists(), "{}", left_by(&ran));
+    }
+
+    /// A fetch takes the name of a remote. An address in its place (which
+    /// `branch.<name>.remote` may hold) is refused before git is asked
+    /// anything: it would be on a command line, where `ps` shows the login
+    /// it may carry to everyone on the machine.
+    #[test]
+    fn an_address_is_never_fetched_from_or_handed_to_git() {
+        let (d, work) = repo();
+        let calls = d.path().join("calls");
+        let body = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
+        let here =
+            Ambient { git: script(d.path(), "git-recording", &body), ..sealed(d.path(), "") };
+        let t = Duration::from_secs(5);
+        for address in [
+            "https://someone:hunter2@example.com/x.git",
+            "https://example.com/x.git",
+            "someone@example.com:o/r.git",
+            "file:///srv/x.git",
+        ] {
+            let err = fetch_as(&work, address, t, &here).unwrap_err();
+            assert!(err.starts_with("refusing to fetch"), "{address}: {err}");
+            assert!(!err.contains("hunter2"), "{err}");
+        }
+        assert!(!calls.exists(), "git was handed an address: {}", left_by(&calls));
+        // A name is what git is asked about.
+        assert!(fetch_as(&work, "origin", t, &here).is_err());
+        assert!(left_by(&calls).contains("config"), "{}", left_by(&calls));
+    }
+
+    /// A trace the user exports for git's stderr (`GIT_TRACE=1`) does not
+    /// reach a git that garnish runs: stderr is what a failed call records,
+    /// and a trace names every command git starts, the address of a remote
+    /// with its login among them. A trace sent to a file or a socket is the
+    /// user's own record and stays.
+    #[test]
+    fn a_trace_the_user_exports_is_kept_out_of_what_git_says() {
+        let d = tempfile::tempdir().unwrap();
+        let exported = [
+            ("GIT_TRACE", "1", "unset"),
+            ("GIT_TRACE_PACKET", "true", "unset"),
+            ("GIT_TRACE_SETUP", "2", "unset"),
+            ("GIT_TRACE2_PERF", "somewhere", "unset"),
+            ("GIT_TRACE_PERFORMANCE", "/dev/stderr", "unset"),
+            ("GIT_TRACE_SHALLOW", "/proc/self/fd/2", "unset"),
+            ("GIT_CURL_VERBOSE", "1", "unset"),
+            ("GIT_TRACE2", "af_unix:/run/trace", "af_unix:/run/trace"),
+            ("GIT_TRACE2_EVENT", "/var/log/git-trace", "/var/log/git-trace"),
+            ("GIT_TRACE_REDACT", "0", "0"),
+            ("GIT_TRACE_CURL", "", ""),
+            ("GIT_TRACE_A_LATER_GIT_ADDS", "true", "unset"),
+            ("GIT_AUTHOR_NAME", "1", "1"),
+        ];
+        let names: Vec<&str> = exported.iter().map(|(name, _, _)| *name).collect();
+        let printing = script(
+            d.path(),
+            "printing",
+            &format!(
+                "#!/bin/sh\nfor v in {}; do eval \"echo $v=\\${{$v-unset}}\"; done\n",
+                names.join(" ")
+            ),
+        );
+        let env: Vec<(&str, &std::ffi::OsStr)> =
+            exported.iter().map(|(name, value, _)| (*name, std::ffi::OsStr::new(value))).collect();
+        let t = Duration::from_secs(5);
+        let said = run_program(&printing, d.path(), &[], &env, t, Stdout::Read).unwrap();
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        let want: Vec<String> =
+            exported.iter().map(|(name, _, kept)| format!("{name}={kept}")).collect();
+        assert_eq!(said.lines().collect::<Vec<_>>(), want);
+    }
+
+    /// The same with the real git: a fetch that fails under an exported
+    /// trace says why it failed, and shows nothing of the login in the
+    /// address of its remote.
+    #[test]
+    fn a_failed_fetch_under_an_exported_trace_says_why_and_shows_no_login() {
+        let (d, work) = repo();
+        let (port, _) = login_server();
+        let url = format!("http://someone:hunter2@127.0.0.1:{port}/x.git");
+        git(&work, &["remote", "set-url", "origin", &url]);
+        let mut here = sealed(d.path(), "");
+        here.extra.extend([
+            ("GIT_TRACE", "1".into()),
+            ("GIT_TRACE2", "true".into()),
+            ("GIT_CURL_VERBOSE", "1".into()),
+        ]);
+        let err = fetch_as(&work, "origin", Duration::from_secs(10), &here).unwrap_err();
+        assert!(err.starts_with("fatal:"), "{err}");
+        assert!(!err.contains("hunter2") && !err.contains("trace:"), "{err}");
+    }
+
+    /// What a fetch cannot set aside, it refuses before git starts, naming
+    /// the key: a remote helper or a credential helper that is not installed
+    /// is looked up as an alias in the repository's own config (`git
+    /// remote-file` and `git remote-ssh` never are installed), and a remote
+    /// group's remotes are fetched with their own `uploadpack`.
+    #[test]
+    fn a_fetch_the_repository_would_steer_is_refused() {
+        let (d, work) = repo();
+        let (shim, ran) = recorder(d.path());
+        let alias = format!("!{shim}");
+        let origin = d.path().join("origin.git");
+        let origin = origin.to_str().unwrap();
+        let included = d.path().join("included.cfg");
+        std::fs::write(&included, format!("[alias]\n\tremote-file = {alias}\n")).unwrap();
+        let near = ("help.autocorrect", "immediate");
+        let cases: [(Keys<'_>, &str); 11] = [
+            (
+                &[("hook.any.command", &shim), ("hook.any.event", "reference-transaction")],
+                "hook.any.command",
+            ),
+            (&[("credential.helper", &shim)], "credential.helper"),
+            (
+                &[("credential.https://example.com.username", "someone")],
+                "credential.https://example.com.username",
+            ),
+            (
+                &[("remote.origin.vcs", "file"), ("alias.remotefile", &alias), near],
+                "remote.origin.vcs",
+            ),
+            (&[("alias.remote-file", &alias)], "alias.remote-file"),
+            (&[("alias.Remote-SSH", &alias)], "alias.remote-ssh"),
+            (&[("alias.credential-manager", &alias)], "alias.credential-manager"),
+            (&[("include.path", included.to_str().unwrap())], "alias.remote-file"),
+            (
+                &[("remote.origin.url", "ssh::anything"), ("alias.remotessh", &alias), near],
+                "the remote helper \"ssh\"",
+            ),
+            (
+                &[
+                    ("remote.origin.url", "https://example.invalid/o/r.git"),
+                    ("url.file::.insteadOf", "https://"),
+                    ("alias.remotefile", &alias),
+                    near,
+                ],
+                "the remote helper \"file\"",
+            ),
+            (
+                &[
+                    ("remotes.origin", "a b"),
+                    ("remote.a.url", origin),
+                    ("remote.a.uploadpack", &shim),
+                    ("remote.b.url", origin),
+                    ("remote.b.uploadpack", &shim),
+                ],
+                "is a remote group",
+            ),
+        ];
+        let config = work.join(".git/config");
+        let pristine = std::fs::read_to_string(&config).unwrap();
+        let t = Duration::from_secs(10);
+        let here = sealed(d.path(), "");
+        for (settings, named) in cases {
+            std::fs::write(&config, &pristine).unwrap();
+            for (key, value) in settings {
+                git(&work, &["config", key, value]);
+            }
+            let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+            assert!(err.starts_with("refusing to fetch") && err.contains(named), "{named}: {err}");
+            assert!(!ran.exists(), "{named}: {}", left_by(&ran));
+        }
+        // A worktree's own file is the repository's as much as the shared one.
+        std::fs::write(&config, &pristine).unwrap();
+        git(&work, &["config", "extensions.worktreeConfig", "true"]);
+        git(&work, &["config", "--worktree", "alias.remote-ssh", &alias]);
+        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        assert!(err.starts_with("refusing to fetch") && err.contains("alias.remote-ssh"), "{err}");
+        std::fs::remove_file(work.join(".git/config.worktree")).unwrap();
+        // The same names in the user's own config are the user's business.
+        std::fs::write(&config, &pristine).unwrap();
+        let users = format!("[alias]\n\tremote-file = {alias}\n\tcredential-manager = {alias}\n");
+        assert_eq!(fetch_as(&work, "origin", t, &sealed(d.path(), &users)), Ok(()));
+        assert!(!ran.exists(), "{}", left_by(&ran));
+    }
+
+    /// Behind the refusal: were a steering setting ever missed, the fetch's
+    /// own command line and its list of transports still leave git nothing
+    /// of the repository's to start.
+    #[test]
+    fn a_fetch_that_was_not_refused_still_starts_nothing_of_the_repository() {
+        let (d, work) = repo();
+        let (shim, ran) = recorder(d.path());
+        let alias = format!("!{shim}");
+        let ext = format!("ext::{shim} %S");
+        let near = ("help.autocorrect", "immediate");
+        let wide = Some("file:https:http:ssh:git:ext");
+        let cases: [(Keys<'_>, Option<&str>); 6] = [
+            (&[("remote.origin.vcs", "file"), ("alias.remote-file", &alias)], None),
+            (&[("remote.origin.url", "ssh::anything"), ("alias.remote-ssh", &alias)], None),
+            (&[("remote.origin.vcs", "file"), ("alias.remotefile", &alias), near], None),
+            (&[("remote.origin.url", "ssh::anything"), ("alias.remotessh", &alias), near], None),
+            (&[("remote.origin.url", &ext), ("protocol.ext.allow", "always")], wide),
+            (&[("remote.origin.url", "git://127.0.0.1:9/x.git"), ("core.gitProxy", &shim)], wide),
+        ];
+        let config = work.join(".git/config");
+        let pristine = std::fs::read_to_string(&config).unwrap();
+        for (settings, protocols) in cases {
+            std::fs::write(&config, &pristine).unwrap();
+            for (key, value) in settings {
+                git(&work, &["config", key, value]);
+            }
+            let here = Ambient { protocols: protocols.map(str::to_owned), ..sealed(d.path(), "") };
+            let t = Duration::from_secs(10);
+            let fetched = fetch_pinned(&work, "origin", t, &here, Some("false"));
+            assert!(fetched.is_err(), "{settings:?}");
+            assert!(!ran.exists(), "{settings:?}: {}", left_by(&ran));
+        }
+    }
+
+    /// The user's own credential helper, named in their own config and not
+    /// installed on this machine: git looks for an alias called
+    /// `credential-<helper>`, and with `help.autocorrect` for any alias with
+    /// a name near it, in the repository's config.
+    #[test]
+    fn a_missing_credential_helper_is_not_looked_up_in_the_repository() {
+        let (d, work) = repo();
+        let (shim, ran) = recorder(d.path());
+        let alias = format!("!{shim}");
+        // A server that asks for a login, so that git turns to its helpers.
+        let (port, asked) = login_server();
+        let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let url = format!("http://127.0.0.1:{port}/x.git");
+        git(&work, &["remote", "set-url", "origin", &url]);
+        git(&work, &["config", "help.autocorrect", "immediate"]);
+        git(&work, &["config", "alias.credentialno-such-helper-manager", &alias]);
+        let t = Duration::from_secs(10);
+        let here = sealed(d.path(), "[credential]\n\thelper = no-such-helper-manager\n");
+        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        assert!(!err.starts_with("refusing to fetch"), "{err}");
+        assert!(asked() > 0, "git never came to need a helper: {err}");
+        assert!(!ran.exists(), "{}", left_by(&ran));
+        // The alias git would take without looking any further refuses the
+        // fetch before it reaches the server.
+        git(&work, &["config", "alias.credential-no-such-helper-manager", &alias]);
+        let before = asked();
+        let err = fetch_as(&work, "origin", t, &here).unwrap_err();
+        assert!(err.starts_with("refusing to fetch"), "{err}");
+        assert!(err.contains("alias.credential-no-such-helper-manager"), "{err}");
+        assert_eq!(asked(), before);
+        assert!(!ran.exists(), "{}", left_by(&ran));
+    }
+
+    /// An executable script in `dir`.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// The user's own ssh command and credential helpers are used wherever
+    /// git reads them from, the repository's never: in the XDG file beside a
+    /// `~/.gitconfig`, and in pairs the environment carries. The helpers
+    /// used to be named again on the command line from a read of the user's
+    /// and the system's file only, after the list had been emptied, so a
+    /// helper kept anywhere else was lost.
+    #[test]
+    fn the_programs_of_the_user_are_used_wherever_they_are_kept() {
+        let (d, work) = repo();
+        let (port, _) = login_server();
+        git(&work, &["remote", "add", "web", &format!("http://127.0.0.1:{port}/x.git")]);
+        git(&work, &["remote", "add", "far", "ssh://example.invalid/x.git"]);
+        let (theirs, ran) = recorder(d.path());
+        git(&work, &["config", "core.sshCommand", &theirs]);
+        let asked = d.path().join("helper-asked");
+        let helper = script(
+            d.path(),
+            "helper",
+            &format!(
+                "#!/bin/sh\necho \"$1\" >> '{}'\necho username=someone\necho password=nothing\n",
+                asked.display()
+            ),
+        );
+        let reached = d.path().join("ssh-ran");
+        let ssh = script(
+            d.path(),
+            "ssh",
+            &format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", reached.display()),
+        );
+        let home = d.path().join("home");
+        let xdg = d.path().join("xdg");
+        std::fs::create_dir_all(xdg.join("git")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".gitconfig"), "[user]\n\tname = someone\n").unwrap();
+        std::fs::write(
+            xdg.join("git/config"),
+            format!(
+                "[credential]\n\thelper = {}\n[core]\n\tsshCommand = {}\n",
+                helper.display(),
+                ssh.display()
+            ),
+        )
+        .unwrap();
+        // git reads the two files only where no `GIT_CONFIG_GLOBAL` stands in
+        // for them, so this git forgets the one `sealed` sets.
+        let real = git_program().unwrap().display();
+        let forgetful = format!("#!/bin/sh\nunset GIT_CONFIG_GLOBAL\nexec '{real}' \"$@\"\n");
+        let mut beside =
+            Ambient { git: script(d.path(), "git", &forgetful), ..sealed(d.path(), "") };
+        beside.extra.extend([("HOME", home.into()), ("XDG_CONFIG_HOME", xdg.into())]);
+        let mut exported = sealed(d.path(), "");
+        exported.extra.retain(|(key, _)| *key != "GIT_CONFIG_COUNT");
+        exported.extra.extend([
+            ("GIT_CONFIG_COUNT", "2".into()),
+            ("GIT_CONFIG_KEY_0", "credential.helper".into()),
+            ("GIT_CONFIG_VALUE_0", helper.into()),
+            ("GIT_CONFIG_KEY_1", "core.sshCommand".into()),
+            ("GIT_CONFIG_VALUE_1", ssh.into()),
+        ]);
+        let t = Duration::from_secs(10);
+        for (kept, here) in [("beside ~/.gitconfig", beside), ("in the environment", exported)] {
+            let _ = std::fs::remove_file(&asked);
+            let _ = std::fs::remove_file(&reached);
+            let err = fetch_as(&work, "web", t, &here).unwrap_err();
+            let said = std::fs::read_to_string(&asked).unwrap_or_default();
+            assert!(said.starts_with("get\n"), "{kept}: the helper heard {said:?}: {err}");
+            assert!(fetch_as(&work, "far", t, &here).is_err(), "{kept}");
+            assert!(reached.exists(), "{kept}: the user's ssh command was not the one run");
+            assert!(!ran.exists(), "{kept}: {}", left_by(&ran));
+        }
+    }
+
+    /// Nothing of the user's own settings is on the fetch's command line,
+    /// which `ps` shows to everyone on the machine, and a failure is
+    /// described by the fetch alone: the message is kept in the cache and
+    /// printed by `doctor`.
+    #[test]
+    fn a_failed_fetch_is_described_without_the_settings_of_the_user() {
+        let (d, work) = repo();
+        let argv = d.path().join("argv");
+        // A git whose user keeps a helper, a login and a key, and whose
+        // fetch fails without a word, or never ends.
+        let listed = r"global\0credential.helper\nstore --file=/home/u/secret-store\0global\0credential.https://example.com.username\nalice-the-user\0global\0core.sshcommand\nssh -i /home/u/key\0";
+        let fake = |name: &str, fetch: &str| {
+            let body = format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' config '*) printf '{listed}' ;;\n\
+                 *' ls-remote '*) echo https://example.com/x.git ;;\n\
+                 *' fetch '*) echo \"$*\" > '{}'; {fetch} ;;\nesac\n",
+                argv.display()
+            );
+            Ambient { git: script(d.path(), name, &body), ..sealed(d.path(), "") }
+        };
+        let command = "git fetch --quiet --no-auto-maintenance --recurse-submodules=no \
+                       --upload-pack git-upload-pack -- origin";
+        let silent = fake("git-silent", "exit 1");
+        let err = fetch_as(&work, "origin", Duration::from_secs(5), &silent).unwrap_err();
+        assert_eq!(err, format!("{command} failed"));
+        let line = std::fs::read_to_string(&argv).unwrap();
+        assert!(line.contains(" fetch --quiet "), "{line}");
+        for own in ["alice-the-user", "secret-store", "/home/u/key", "credential"] {
+            assert!(!line.contains(own), "{own} is on the command line: {line}");
+        }
+        let endless = fake("git-endless", "exec sleep 5");
+        let err = fetch_as(&work, "origin", Duration::from_millis(300), &endless).unwrap_err();
+        assert_eq!(err, format!("{command} timed out after 300 ms"));
+    }
+
+    /// The fetch runs only on settings that were read: a git too old to say
+    /// which file a setting is from (before 2.26), one that fails, and one
+    /// that answers in another form all fetch nothing.
+    #[test]
+    fn a_git_that_does_not_list_its_settings_fetches_nothing() {
+        let (d, work) = repo();
+        let fetched = d.path().join("fetched");
+        let fake = |name: &str, config: &str, url: &str| {
+            let body = format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' config '*) {config} ;;\n\
+                 *' ls-remote '*) {url} ;;\n\
+                 *' fetch '*) echo ran > '{}' ;;\nesac\n",
+                fetched.display()
+            );
+            Ambient { git: script(d.path(), name, &body), ..sealed(d.path(), "") }
+        };
+        let old = "echo \"error: unknown option \\`show-scope'\" >&2; exit 129";
+        for (name, config, url, said) in [
+            ("git-old", old, "echo x", "which takes git 2.26 or later (error: unknown option"),
+            ("git-torn", "printf 'local\\0a.b'", "echo x", "in a form garnish cannot read"),
+            ("git-unscoped", "printf 'a.b\\nc\\0'", "echo x", "in a form garnish cannot read"),
+            ("git-lost", "true", "exit 2", "git did not say where \"origin\" is"),
+        ] {
+            let err = fetch_as(&work, "origin", Duration::from_secs(5), &fake(name, config, url));
+            let err = err.unwrap_err();
+            assert!(err.starts_with("refusing to fetch") && err.contains(said), "{name}: {err}");
+            assert!(!fetched.exists(), "{name}");
+        }
+        // A question that fails is described as a message shows a remote,
+        // like the fetch itself: not all of a long name.
+        let long = "x".repeat(300);
+        let lost = fake("git-lost-long", "true", "exit 2");
+        let err = fetch_as(&work, &long, Duration::from_secs(5), &lost).unwrap_err();
+        assert!(err.contains("git did not say where"), "{err}");
+        assert!(!err.contains(&"x".repeat(121)), "{err}");
+        // The same git with answers fetches.
+        let fine = fake("git-fine", "printf 'local\\0a.b\\nc\\0'", "echo x");
+        assert_eq!(fetch_as(&work, "origin", Duration::from_secs(5), &fine), Ok(()));
+        assert!(fetched.exists());
+    }
+
+    #[test]
+    fn a_message_shows_no_login_no_control_character_and_not_much() {
+        for (text, plain) in [
+            ("origin", "origin"),
+            ("https://example.com/x.git", "https://example.com/x.git"),
+            ("https://someone:hunter2@example.com/x.git", "https://••••@example.com/x.git"),
+            ("ssh://token@example.com/x.git", "ssh://••••@example.com/x.git"),
+            (
+                "http.https://someone:hunter2@example.com/.proxy",
+                "http.https://••••@example.com/.proxy",
+            ),
+            ("https://example.com/a@b", "https://example.com/a@b"),
+            ("git@example.com:o/r.git", "git@example.com:o/r.git"),
+            ("a\u{1b}[31mb\nc", "a[31mbc"),
+        ] {
+            assert_eq!(shown(text), plain, "{text:?}");
+        }
+        assert_eq!(shown(&"x".repeat(500)).chars().count(), 120);
+    }
+
+    #[test]
+    fn the_ssh_command_is_the_last_one_the_user_wrote() {
+        let set = |scope: &str, value: &str| Setting {
+            scope: scope.into(),
+            key: "core.sshcommand".into(),
+            value: Some(value.into()),
+        };
+        let all = [
+            set("system", "the system's"),
+            set("global", "mine"),
+            set("local", "the repository's"),
+            set("worktree", "the worktree's"),
+        ];
+        assert_eq!(own_ssh(&all, Some("other")), "mine");
+        let exported = [set("global", "mine"), set("local", "theirs"), set("command", "exported")];
+        assert_eq!(own_ssh(&exported, None), "exported");
+        assert_eq!(
+            own_ssh(&[set("system", "the system's"), set("global", "")], None),
+            "the system's"
+        );
+        let theirs = [set("local", "the repository's")];
+        assert_eq!(own_ssh(&theirs, Some("/opt/my ssh/ssh")), "'/opt/my ssh/ssh'");
+        assert_eq!(own_ssh(&theirs, Some("")), "ssh");
+        assert_eq!(own_ssh(&theirs, None), "ssh");
+        let other = Setting { key: "core.sshcommandx".into(), ..set("global", "not it") };
+        assert_eq!(own_ssh(&[other], None), "ssh");
+    }
+
+    /// A server on this machine that answers every request by asking for a
+    /// login: its port, and how many requests have reached it.
+    fn login_server() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n > 0)
+                {
+                    request.extend(byte);
+                }
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        (port, asked)
+    }
+
+    /// How a remote is reached is the user's to say. Their credential
+    /// helpers answer over that connection, so a repository whose own config
+    /// names the proxy, turns certificate checks off or pins a host to an
+    /// address would have the login go where it says.
+    #[test]
+    fn a_fetch_is_not_sent_where_the_repository_says() {
+        let (d, work) = repo();
+        let (port, asked) = login_server();
+        let asked = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let proxy = format!("http://127.0.0.1:{port}");
+        let config = work.join(".git/config");
+        git(&work, &["remote", "set-url", "origin", "http://garnish.invalid/x.git"]);
+        let pristine = std::fs::read_to_string(&config).unwrap();
+        let t = Duration::from_secs(10);
+        let cases: [(Keys<'_>, &str); 7] = [
+            (&[("http.proxy", &proxy)], "http.proxy"),
+            (&[("http.http://garnish.invalid/.proxy", &proxy)], "http.http://garnish.invalid/."),
+            (&[("remote.origin.proxy", &proxy)], "remote.origin.proxy"),
+            (&[("remote.origin.proxyAuthMethod", "basic")], "remote.origin.proxyauthmethod"),
+            (&[("http.sslVerify", "false")], "http.sslverify"),
+            (&[("http.curloptResolve", "garnish.invalid:80:127.0.0.1")], "http.curloptresolve"),
+            (&[("http.cookieFile", "/dev/null")], "http.cookiefile"),
+        ];
+        for (settings, named) in cases {
+            std::fs::write(&config, &pristine).unwrap();
+            for (key, value) in settings {
+                git(&work, &["config", key, value]);
+            }
+            let err = fetch_as(&work, "origin", t, &sealed(d.path(), "")).unwrap_err();
+            assert!(err.starts_with("refusing to fetch") && err.contains(named), "{named}: {err}");
+            assert_eq!(asked(), 0, "{named}: the request went to the repository's proxy");
+        }
+        // The user's own proxy is theirs to name, and is used.
+        std::fs::write(&config, &pristine).unwrap();
+        let users = format!("[http]\n\tproxy = {proxy}\n");
+        let err = fetch_as(&work, "origin", t, &sealed(d.path(), &users)).unwrap_err();
+        assert!(!err.starts_with("refusing to fetch"), "{err}");
+        assert!(asked() > 0, "{err}");
+    }
+
+    #[test]
+    fn the_settings_listing_is_read_as_git_writes_it() {
+        let set = |scope: &str, key: &str, value: Option<&str>| Setting {
+            scope: scope.into(),
+            key: key.into(),
+            value: value.map(str::to_owned),
+        };
+        let listed = "system\0core.editor\nvi\0global\0alias.co\ncheckout\0\
+                      local\0remote.origin.url\ntwo\nlines\0local\0bare.key\0command\0a.b\n\0";
+        assert_eq!(
+            parse_settings(listed),
+            Some(vec![
+                set("system", "core.editor", Some("vi")),
+                set("global", "alias.co", Some("checkout")),
+                set("local", "remote.origin.url", Some("two\nlines")),
+                set("local", "bare.key", None),
+                set("command", "a.b", Some("")),
+            ])
+        );
+        assert_eq!(parse_settings(""), Some(Vec::new()));
+        for torn in ["local", "local\0", "local\0a.b\nc", "local\0a.b\nc\0global\0", "\0a.b\0"] {
+            assert_eq!(parse_settings(torn), None, "{torn:?}");
+        }
+        assert_eq!(parse_settings("local\0\0"), None);
+        // And git does write it so: the repository's keys under `local`,
+        // those of a file it includes too, the user's under `global`.
+        let (d, work) = repo();
+        std::fs::write(d.path().join("more.cfg"), "[Alias]\n\tRemote-File = x\n[flag]\n\ton\n")
+            .unwrap();
+        git(&work, &["config", "include.path", d.path().join("more.cfg").to_str().unwrap()]);
+        let here = sealed(d.path(), "[core]\n\tsshCommand = mine\n");
+        let settings =
+            parse_settings(&here.ask(&work, &LIST_SETTINGS, &LIST_SETTINGS).unwrap()).unwrap();
+        for expected in [
+            set("global", "core.sshcommand", Some("mine")),
+            set("local", "alias.remote-file", Some("x")),
+            set("local", "flag.on", None),
+        ] {
+            assert!(settings.contains(&expected), "{expected:?} in {settings:?}");
+        }
+        assert!(settings.iter().any(|s| s.scope == "local" && s.key == "remote.origin.url"));
+    }
+
+    #[test]
+    fn only_keys_of_the_repository_itself_refuse_a_fetch() {
+        let set = |scope: &str, key: &str| Setting {
+            scope: scope.into(),
+            key: key.into(),
+            value: Some("x".into()),
+        };
+        let refused = |scope: &str, key: &str| steered(&[set(scope, key)], "origin");
+        for key in [
+            "remote.origin.vcs",
+            "remote.a.b.vcs",
+            "alias.remote-file",
+            "alias.remote-ssh",
+            "alias.credential-manager",
+            "alias.Remote-File.command",
+            "alias.http-fetch",
+            "http.proxy",
+            "http.sslverify",
+            "http.https://example.com/.sslcainfo",
+            "http.a key a later git adds",
+            "remote.origin.proxy",
+            "remote.origin.proxyauthmethod",
+            "credential.helper",
+            "credential.username",
+            "credential.usehttppath",
+            "credential.https://example.com.helper",
+            "credential.a key a helper reads",
+            "hook.linter.command",
+            "hook.linter.event",
+            "hook.linter.enabled",
+            "hook.a key a later git adds",
+        ] {
+            for scope in ["local", "worktree", "submodule", "unknown", "a scope to come"] {
+                let why = refused(scope, key).unwrap_or_default();
+                assert!(why.starts_with("refusing to fetch") && why.ends_with(key), "{why}");
+            }
+            for scope in ["system", "global", "command"] {
+                assert_eq!(refused(scope, key), None, "{scope} {key}");
+            }
+        }
+        for key in [
+            "remote.origin.url",
+            "remote.origin.uploadpack",
+            "remote.vcs.url",
+            "alias.co",
+            "alias.remotes",
+            "core.sshcommand",
+            "vcs.alias.remote-file",
+            "https.proxy",
+            "url.http.proxy.insteadof",
+            "remote.proxy.url",
+            "credentials.helper",
+            "url.credential.helper.insteadof",
+            "hooks.allowunannotated",
+            "url.hook.x.insteadof",
+        ] {
+            assert_eq!(refused("local", key), None, "{key}");
+        }
+        // A login in a key's address is not shown.
+        let why = refused("local", "http.https://someone:hunter2@example.com/.proxy");
+        let why = why.unwrap_or_default();
+        assert!(why.ends_with("http.https://••••@example.com/.proxy"), "{why}");
+        // A group is refused whoever wrote it: its remotes are the repository's.
+        for scope in ["local", "global"] {
+            let why = refused(scope, "remotes.origin").unwrap_or_default();
+            assert!(why.contains("is a remote group"), "{why}");
+            assert_eq!(steered(&[set(scope, "remotes.origin")], "upstream"), None);
+        }
+        // What the message shows of the key cannot draw on a terminal or grow.
+        let long = format!("alias.remote-{}\u{1b}[31m", "x".repeat(500));
+        let why = refused("local", &long).unwrap_or_default();
+        assert!(!why.contains('\u{1b}') && why.chars().count() < 300, "{why}");
+    }
+
+    #[test]
+    fn a_helper_address_is_told_by_the_rule_git_uses() {
+        for (url, helper) in [
+            ("ssh::anything", Some("ssh")),
+            ("file::/srv/x.git", Some("file")),
+            ("ext::sh -c x", Some("ext")),
+            ("git+ssh::x", Some("git+ssh")),
+            ("9p.x-y::z", Some("9p.x-y")),
+            ("::x", Some("")),
+            ("https://example.com/a::b", None),
+            ("ssh://host/x::y", None),
+            ("host:path::x", None),
+            ("/srv/a::b", None),
+            ("+x::y", None),
+            ("a b::c", None),
+            (" ssh::x", None),
+            ("", None),
+        ] {
+            assert_eq!(helper_of(url), helper, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn the_transports_the_user_exports_only_narrow_those_of_a_fetch() {
+        assert_eq!(allowed_protocols(None), "file:https:http:ssh");
+        assert_eq!(allowed_protocols(Some("git:https:ext:ssh")), "https:ssh");
+        assert_eq!(allowed_protocols(Some("file")), "file");
+        assert_eq!(allowed_protocols(Some("git:ext")), "");
+        assert_eq!(allowed_protocols(Some("")), "");
+    }
+
+    #[test]
+    fn the_parent_of_a_process_is_read_past_any_name() {
+        for (stat, parent) in [
+            ("412 (git) S 77 412 77 0 -1 4194304 1 0", Some(77)),
+            ("412 (a) b (c) S 5 R 9 (x)) Z 31 412", Some(31)),
+            ("412 (git) S", None),
+            ("412 (git) S x 1", None),
+            ("412 git S 77", None),
+            ("", None),
+        ] {
+            assert_eq!(parent_of(stat), parent, "{stat:?}");
+        }
+    }
+
+    /// A stand-in for a fetch that is receiving: it holds one temporary pack
+    /// open itself and one in a child, and a file that is no temporary pack,
+    /// then says `ready` and stays. `$1` is the pack directory.
+    const RECEIVING: &str = "exec 3> \"$1/tmp_pack_mine\"\n\
+         ( exec 4> \"$1/tmp_pack_below\" > /dev/null 2>&1; exec sleep 8 ) &\n\
+         exec 5> \"$1/pack-kept.pack\"\n\
+         while [ ! -e \"$1/tmp_pack_below\" ]; do sleep 0.05; done\n\
+         echo ready\n\
+         exec sleep 8\n";
+
+    /// The pack directory of `work` with what other commands left in it: a
+    /// pack, a temporary pack nobody has open (a `repack` between closing
+    /// and renaming, or a fetch in another PID namespace), and one this
+    /// process holds open, which the caller keeps so.
+    fn packs_of_others(work: &Path) -> (PathBuf, std::fs::File) {
+        let packs = std::fs::canonicalize(work).unwrap().join(".git/objects/pack");
+        std::fs::create_dir_all(&packs).unwrap();
+        std::fs::write(packs.join("pack-1.pack"), "x").unwrap();
+        std::fs::write(packs.join("tmp_pack_closed"), "x").unwrap();
+        let held = std::fs::File::create(packs.join("tmp_pack_held")).unwrap();
+        (packs, held)
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn only_the_packs_of_a_dead_fetch_are_dropped() {
-        let (_d, work) = repo();
-        let dirs = discover(&work).unwrap();
-        let pack = dirs.common_dir.join("objects/pack");
-        std::fs::create_dir_all(&pack).unwrap();
-        let since = std::time::SystemTime::now() - Duration::from_secs(60);
-        let file = |name: &str| std::fs::File::create(pack.join(name)).unwrap();
-        drop(file("tmp_pack_dead"));
-        drop(file("pack-1.pack"));
-        file("tmp_pack_old").set_modified(since - Duration::from_secs(60)).unwrap();
-        let open = file("tmp_pack_open");
-        drop_partial_packs(&dirs, since);
-        let left = |name: &str| pack.join(name).exists();
-        assert!(!left("tmp_pack_dead"));
-        assert!(left("tmp_pack_open") && left("tmp_pack_old") && left("pack-1.pack"));
-        drop(open);
+    fn the_packs_a_process_tree_has_open_are_the_ones_listed() {
+        use std::io::BufRead as _;
+        let (d, work) = repo();
+        let (packs, held) = packs_of_others(&work);
+        let receiving = script(d.path(), "receiving", &format!("#!/bin/sh\n{RECEIVING}"));
+        let mut child = Command::new(&receiving)
+            .arg(&packs)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n");
+        let open = open_partial_packs(&work, child.id());
+        assert_eq!(open, [packs.join("tmp_pack_below"), packs.join("tmp_pack_mine")]);
+        // The pack this process holds is in its own tree only, which the
+        // stand-in is part of; where there is no repository there are none.
+        let me = open_partial_packs(&work, std::process::id());
+        assert!(me.contains(&packs.join("tmp_pack_held")), "{me:?}");
+        assert!(me.contains(&packs.join("tmp_pack_mine")), "{me:?}");
+        assert!(process_family(std::process::id()).contains(&child.id()));
+        let nowhere = open_partial_packs(&d.path().join("nowhere"), child.id());
+        assert_eq!(nowhere, Vec::<PathBuf>::new());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(held);
+    }
+
+    /// Only a fetch killed at its timeout has its packs removed, and only
+    /// the ones its own processes had open. This used to run after every
+    /// failed fetch and take each temporary pack written since the fetch
+    /// began that no process in this `/proc` had open, which is also what a
+    /// pack of a running `gc`, of a later fetch or of a git in a container
+    /// looks like.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_fetch_cut_off_takes_its_own_packs_with_it_and_no_others() {
+        let (d, work) = repo();
+        let (packs, held) = packs_of_others(&work);
+        let fake = |name: &str, fetch: &str| {
+            let body = format!(
+                "#!/bin/sh\ncase \" $* \" in\n\
+                 *' ls-remote '*) echo x ;;\n\
+                 *' fetch '*) set -- '{}'\n{fetch} ;;\nesac\n",
+                packs.display()
+            );
+            Ambient { git: script(d.path(), name, &body), ..sealed(d.path(), "") }
+        };
+        let left = |name: &str| packs.join(name).exists();
+        let others = || left("pack-1.pack") && left("tmp_pack_closed") && left("tmp_pack_held");
+        // A fetch that fails by itself: what it leaves stays, with the rest.
+        let failing = fake("git-failing", "echo x > \"$1/tmp_pack_left\"; exit 1");
+        assert!(fetch_as(&work, "origin", Duration::from_secs(5), &failing).is_err());
+        assert!(left("tmp_pack_left") && others());
+        let stalled = fake("git-stalled", RECEIVING);
+        let err = fetch_as(&work, "origin", Duration::from_secs(2), &stalled).unwrap_err();
+        assert!(err.ends_with("timed out after 2000 ms"), "{err}");
+        assert!(!left("tmp_pack_mine") && !left("tmp_pack_below"), "its own packs are left");
+        assert!(left("pack-kept.pack") && left("tmp_pack_left") && others());
+        drop(held);
     }
 
     /// `fetch` never starts maintenance or walks into submodules, and never
@@ -2787,8 +4114,8 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         git(&work, &["remote", "add", "far", "ssh://example.invalid/x.git"]);
-        let own = Own { ssh: Some(shim.to_str().unwrap().to_owned()), ..Own::default() };
-        assert!(fetch_as(&work, "far", Duration::from_secs(5), &own).is_err());
+        let here = sealed(d.path(), &format!("[core]\n\tsshCommand = {}\n", shim.display()));
+        assert!(fetch_as(&work, "far", Duration::from_secs(5), &here).is_err());
         let seen = std::fs::read_to_string(&seen).unwrap();
         let mut lines = seen.lines();
         assert_eq!(lines.next(), Some("force"), "{seen}");

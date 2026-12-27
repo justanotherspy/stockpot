@@ -308,7 +308,12 @@ only when the painter will emit the link (§ 5).
 
 `sync`: a **gone** upstream (configured, but its tracking ref no longer
 exists) is no upstream: the worker records an `ok` entry marked `gone`
-without counting, and the row shows the `no_upstream` glyph, never `✗`. The
+without counting, and the row shows the `no_upstream` glyph, never `✗`. A
+branch whose `branch.<name>.remote` is an address and not the name of a
+remote (it holds a `:`, as after `git push -u https://host/repo.git`) has
+no upstream either: git keeps no remote-tracking ref for it, and the
+address, which may carry a login, is not drawn, cached, fetched from or put
+on a command line. The
 fetch-age hint counts from the last fetch that *worked*: a non-empty
 `FETCH_HEAD` or the worker's `fetch_ok_at`, whichever is newer, across the
 worktree's and the common git dir's `FETCH_HEAD` (git truncates it before
@@ -1407,14 +1412,23 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   through `git::run_program` (pipes drained on threads, 1 MiB stdout and
   64 KiB stderr kept, the rest discarded; kill on timeout: 2 s local, 300 s
   `fetch`, 20 s off Linux). `git` is the first executable on an *absolute* `PATH` entry,
-  looked up once. Every call clears `core.fsmonitor`, sets
+  looked up once, and is given a `PATH` of the absolute entries only: it
+  starts ssh, credential helpers and a shell by name in the repository,
+  where an empty or relative entry is a file the checkout ships. Every call clears `core.fsmonitor`, sets
   `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` and `GIT_NO_LAZY_FETCH=1`
   (no lazy fetch running the repository's `uploadpack`; honoured since the
   May 2024 security releases), and removes `GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_INDEX_FILE` and the other redirecting variables. Every call but
+  `GIT_INDEX_FILE` and the other redirecting variables. It also removes a
+  trace the user exports for git's stderr (`GIT_CURL_VERBOSE`, and any
+  `GIT_TRACE…` variable whose value is not off, an absolute path outside
+  `/dev` and `/proc`, or an `af_unix:` socket): stderr is the message a
+  failed call records, and
+  git's trace of a fetch quotes the remote's address with the login in it.
+  A trace into a file or a socket stays. Every call but
   `fetch` sets `GIT_ALLOW_PROTOCOL` empty (older gits ignore
-  `GIT_NO_LAZY_FETCH`); `fetch` keeps the user's, else allows `file`,
-  `https`, `http` and `ssh`.
+  `GIT_NO_LAZY_FETCH`); `fetch` allows `file`, `https`, `http` and `ssh`,
+  less what the user's own `GIT_ALLOW_PROTOCOL` leaves out (the user's list
+  never widens it).
 - **Dirty never reads a worktree file** (`git status` would hash files
   through the repository's own `clean`/`process` filter): `git diff-index
   --cached --quiet HEAD` (anything in the index before the first commit)
@@ -1429,14 +1443,64 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   `status.showStash` is irrelevant.
 - **Fetch** (opt-in, `fetch_interval`) passes `--no-auto-maintenance`,
   `--recurse-submodules=no`, `--upload-pack git-upload-pack` and the remote
-  after `--` (a name starting with `-` is refused), and sets
+  after `--` (a name starting with `-` is refused, and so is an address in
+  place of a name, before git is asked anything), and sets
   `SSH_ASKPASS_REQUIRE=force` with `SSH_ASKPASS` a failing program
   (`false`, found as `git` is), since the worker keeps Claude Code's
-  controlling terminal (OpenSSH 8.4+). The ssh command and
-  the credential helpers come from the user's own git settings, never the
-  repository's; hooks, `core.askPass` and `core.alternateRefsCommand` are
-  off, and `core.gitProxy` and `ext::` URLs are no allowed transport. The
-  partial packs of a fetch that was cut off are removed (Linux).
+  controlling terminal (OpenSSH 8.4+). The ssh command is the user's own,
+  never the repository's: the last `core.sshCommand` git read outside the
+  repository's files, wherever the user keeps it (`~/.gitconfig`, the XDG
+  file beside it, the system's, `GIT_CONFIG_COUNT`), else `GIT_SSH`, else
+  `ssh`, given as `GIT_SSH_COMMAND` unless the user exports that
+  themselves. Hooks, `core.askPass` and `core.alternateRefsCommand` are
+  off, and `core.gitProxy` and `ext::` URLs are no allowed transport,
+  whatever the user's own list allows.
+  What nothing set from outside takes back refuses the fetch before it
+  starts: git is asked for every setting with its scope (`git config
+  --show-scope --includes --list`, git 2.26) and for the remote's address
+  (`git ls-remote --get-url`), and the fetch is not run when the
+  repository's own config (scope `local` or `worktree`, files they include)
+  holds `remote.<name>.vcs`, an alias named `remote-…`, `credential-…` or
+  `http-…`, any `http.*` key, any `credential.*` key, any `hook.*` key or
+  `remote.<name>.proxy` (`proxyAuthMethod` too), when the remote is a
+  remote group, or when its address has the `<helper>::` form. A `hook.*`
+  key is a hook kept in the config (`hook.<name>.command` with
+  `hook.<name>.event`, git 2.54 and later), which `core.hooksPath` does not
+  turn off. The `http.*`
+  section and the proxy say how the remote is reached (which proxy, whether
+  the certificate is checked, which address a host name stands for,
+  cookies, headers), and the user's own credential helpers answer over that
+  connection, so only the user's own config may say it. A credential helper
+  is a program, and the keys beside it (a user name, `useHttpPath`, what a
+  helper reads from the section itself) say what the user's helpers do. A
+  helper that is not installed is looked up as an alias, a shell command in
+  that file (`git remote-file` and `git remote-ssh` never are installed,
+  and the user's own credential helper may not be); a group's remotes are
+  fetched with their own `uploadpack`. The refusal is the `fetch_error` and
+  names the key; a listing git does not give (a git before 2.26, a failure,
+  another form) refuses too. Behind it the fetch's command line sets
+  `help.autocorrect=0` (else any alias with a name near the missing
+  helper's is run) and empties the aliases `remote-file`, `remote-ssh`,
+  `remote-http` and `remote-https`.
+  The user's own credential helpers and `credential.*` keys are used as git
+  reads them, wherever they are kept: nothing is emptied and named again,
+  and nothing of the user's is on the fetch's command line, which `ps`
+  shows to everyone on the machine. A failure without words from git is
+  described by the fetch's own arguments (`git fetch --quiet … -- origin
+  failed`, or `timed out after N ms`), the two questions before it
+  likewise, and a key or a remote in any message
+  is shown without control characters, at most 120 characters of it, and
+  without what an address in it holds before its `@`.
+  A fetch killed at its timeout has the temporary packs it was receiving
+  removed (Linux): the `tmp_pack_*` files in the repository's
+  `objects/pack` that the fetch's own process or one below it had open
+  (`/proc/<pid>/fd`), listed just before the kill. No other sign says whose
+  such a file is (one that nobody has open may be a `repack`'s between
+  closing it and renaming it, a new one another fetch's, and a git in a
+  container on the same checkout shows in no `/proc` read here), so
+  nothing else is removed and nothing at all after a fetch that failed by
+  itself; what is missed is left to git's own sweep of two-week-old
+  temporary files.
   A failed fetch records `fetch_error` and `fetch_attempt` without hiding
   local counts and is not retried within `fetch_interval`; a good one
   records `fetch_ok_at`. All three carry over between attempts, so the
