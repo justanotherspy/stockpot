@@ -559,12 +559,19 @@ fn restock_mentions_firmware_and_the_backup_and_touches_neither() {
         world.dress(&mut command);
         feed(command, "").good()
     };
-    for args in ["", "--plan"] {
+    // Under a plan of everything, and under a run of everything.
+    for args in ["", "--plan", "--apply", "--apply --no-self-update"] {
         let said = restock(args);
-        assert!(said.contains("firmware  2 waiting, 1 urgent (stockpot stove)"), "{said}");
-        assert!(said.contains("backup    none yet (stockpot freeze)"), "{said}");
+        assert!(said.contains("firmware  2 waiting, 1 urgent (stockpot stove)"), "{args}: {said}");
+        assert!(said.contains("backup    none yet (stockpot freeze)"), "{args}: {said}");
     }
+    // A plan still ends with how to run it, after those two lines.
+    let plan = restock("");
+    let (rows, last) = plan.trim_end().rsplit_once('\n').unwrap();
+    assert!(rows.contains("backup    none yet"), "{plan}");
+    assert_eq!(last, "Nothing was changed. To run this plan: stockpot restock --apply");
     assert!(!restock("ok").contains("firmware"));
+    assert!(!restock("--apply ok").contains("firmware"));
     world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
     assert!(restock("").contains("backup    checked just now, without config"));
     world.freeze(&["--groups", "documents,config"]).good();

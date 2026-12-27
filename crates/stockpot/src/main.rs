@@ -222,33 +222,27 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// A run or a plan of everything ends with what restock leaves alone:
-/// firmware and the backup. It only says so, and never does either.
+/// A run or a plan of everything says what restock leaves alone: firmware
+/// and the backup. It only says so, and never does either. restock prints the
+/// two lines under its own table, so that a plan still ends with how to run it.
 fn restock(args: Vec<OsString>) -> ExitCode {
-    let whole = whole_restock(&args);
-    let done = devup::run(args);
-    // 0 is fine and 1 is a module that failed. Anything else did not finish.
-    if whole && devup::supported() && matches!(done, 0 | 1) {
+    let laptop = || {
         let laptop = freezer::laptop();
-        let mut out = std::io::stdout();
-        let mut row = |name: &str, text: &str, hint: &str| {
-            let _ = writeln!(out, "  {name:<9} {text}{hint}");
-        };
+        let row = |name: &str, text: &str, hint: &str| format!("  {name:<9} {text}{hint}\n");
         let hint = |show: bool, text| if show { text } else { "" };
-        row(
-            "firmware",
-            &laptop.firmware_line(),
-            hint(!laptop.firmware.is_empty(), " (stockpot stove)"),
-        );
-        let hint = hint(!laptop.backup.recent, " (stockpot freeze)");
-        row("backup", &laptop.backup.brief, hint);
-    }
-    code(done)
+        let firmware = hint(!laptop.firmware.is_empty(), " (stockpot stove)");
+        let backup = hint(!laptop.backup.recent, " (stockpot freeze)");
+        row("firmware", &laptop.firmware_line(), firmware)
+            + &row("backup", &laptop.backup.brief, backup)
+    };
+    let also: Option<&dyn Fn() -> String> = if whole_restock(&args) { Some(&laptop) } else { None };
+    code(devup::run_with(args, also))
 }
 
-/// Whether a restock command line is about every module, for a person.
+/// Whether a restock command line is about every module, for a person: a
+/// plan or a run of all of them, and nothing else.
 fn whole_restock(args: &[OsString]) -> bool {
-    args.iter().skip(1).all(|arg| arg == "--plan" || arg == "--no-self-update")
+    args.iter().skip(1).all(|arg| arg == "--plan" || arg == "--apply" || arg == "--no-self-update")
 }
 
 fn shared(cli: Cli) -> ExitCode {
@@ -357,10 +351,25 @@ mod tests {
 
     #[test]
     fn only_a_restock_of_everything_mentions_firmware() {
-        for line in ["restock", "devup --plan", "restock --no-self-update"] {
+        for line in [
+            "restock",
+            "devup --plan",
+            "restock --apply",
+            "restock --apply --no-self-update",
+            "restock --no-self-update",
+        ] {
             assert!(whole_restock(&words(line)), "{line}");
         }
-        for line in ["restock go", "restock --plan --json", "restock --list", "restock -h"] {
+        for line in [
+            "restock go",
+            "restock --apply go",
+            "restock --json",
+            "restock --plan --json",
+            "restock --clean",
+            "restock --clean --apply",
+            "restock --list",
+            "restock -h",
+        ] {
             assert!(!whole_restock(&words(line)), "{line}");
         }
     }
