@@ -26,7 +26,30 @@ pub struct DiskSpace;
 /// What takes room on this machine and could give it back. Reads only: it
 /// measures folders and asks each tool where its cache is.
 pub fn look() -> Look<Vec<Space>> {
-    if devup::supported() { Look::Found(devup::space()) } else { Look::Elsewhere }
+    if !devup::supported() {
+        return Look::Elsewhere;
+    }
+    let mut found = devup::space();
+    if let Ok(home) = std::env::var("HOME") {
+        found
+            .iter_mut()
+            .flat_map(|space| space.paths.iter_mut())
+            .for_each(|path| *path = tilde(path, &home));
+    }
+    Look::Found(found)
+}
+
+/// `path` with the home directory written `~`, as a person would say it: a
+/// long home makes a line the screen has to cut. Only for showing: the run is
+/// handed names, never these paths.
+fn tilde(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
+        _ => path.to_owned(),
+    }
 }
 
 impl Kind for DiskSpace {
@@ -281,7 +304,7 @@ pub mod tests {
         assert!(text.contains("  It is downloaded or built again when it is needed."), "{text}");
         assert_eq!((page.title().as_str(), page.badge(&cx)), ("Disk space", None));
         let keys: Vec<&str> = page.hints(&cx).iter().map(|hint| hint.keys).collect();
-        assert_eq!(keys, ["↑↓", "space", "*", "a", "p"]);
+        assert_eq!(keys, ["a", "space", "*", "p", "↑↓"]);
         // Turning everything off says so.
         press(&mut page, KeyCode::Char(' '), &cx);
         press(&mut page, KeyCode::Down, &cx);
@@ -374,6 +397,18 @@ pub mod tests {
         assert!(text.contains("Nothing worth freeing"), "{text}");
         assert!(text.contains("takes more than 10 MB. A tidy kitchen."), "{text}");
         assert!(matches!(press(&mut page, KeyCode::Char('a'), &cx), Act::Say(..)));
+    }
+
+    #[test]
+    fn a_path_under_home_is_written_with_a_tilde() {
+        assert_eq!(tilde("/home/dan/.cache/uv", "/home/dan"), "~/.cache/uv");
+        assert_eq!(tilde("/home/dan/.cache/uv", "/home/dan/"), "~/.cache/uv");
+        assert_eq!(tilde("/home/dan", "/home/dan"), "~");
+        // Somebody else's home, the system's folders and a home of nothing stay as they are.
+        assert_eq!(tilde("/home/daniel/.cache", "/home/dan"), "/home/daniel/.cache");
+        assert_eq!(tilde("/var/cache/apt/archives", "/home/dan"), "/var/cache/apt/archives");
+        assert_eq!(tilde("/var/log/journal", "/"), "/var/log/journal");
+        assert_eq!(tilde("/var/log/journal", ""), "/var/log/journal");
     }
 
     #[test]

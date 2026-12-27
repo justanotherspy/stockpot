@@ -185,11 +185,12 @@ impl<K: Kind> View for PlanPage<K> {
         match self.task.get() {
             Some(Look::Elsewhere) => Vec::new(),
             Some(Look::Found(_)) if !self.list.steps().is_empty() => {
-                let mut hints = vec![hint("↑↓", "move")];
+                // Most useful first: a narrow screen cuts the row from the right.
+                let mut hints = Vec::new();
                 if self.any_open() {
-                    hints.extend([hint("space", "choose"), hint("*", "all"), hint("a", K::VERB)]);
+                    hints.extend([hint("a", K::VERB), hint("space", "choose"), hint("*", "all")]);
                 }
-                hints.push(hint("p", K::AGAIN));
+                hints.extend([hint("p", K::AGAIN), hint("↑↓", "move")]);
                 hints
             }
             _ => vec![hint("p", K::AGAIN)],
@@ -516,8 +517,9 @@ pub mod tests {
         assert!(text.contains(" ✓ stock  done"), "{text}");
         assert!(text.contains("  All about leek."), "{text}");
         assert_eq!(page.badge(&cx), Some(("3".to_owned(), Tone::Warn)));
+        // A narrow screen cuts the hints from the right: the key that acts comes first.
         let keys: Vec<&str> = page.hints(&cx).iter().map(|hint| hint.keys).collect();
-        assert_eq!(keys, ["↑↓", "space", "*", "a", "p"]);
+        assert_eq!(keys, ["a", "space", "*", "p", "↑↓"]);
         // Coming back into sight does not look again while the plan is fresh.
         page.shown(&cx);
         assert!(!page.busy());
@@ -603,7 +605,7 @@ pub mod tests {
             ("Nothing to cook".to_owned(), Tone::Good)
         );
         let keys: Vec<&str> = page.hints(&cx).iter().map(|hint| hint.keys).collect();
-        assert_eq!(keys, ["↑↓", "p"]);
+        assert_eq!(keys, ["p", "↑↓"]);
         // Another command is in the terminal.
         let mut page = looked::<Soup>(soups, &cx);
         cx.running = Some("Back up");
