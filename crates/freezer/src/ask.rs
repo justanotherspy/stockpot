@@ -18,13 +18,19 @@ pub(crate) fn line(question: &str) -> Result<String> {
 
 fn read(input: &mut impl BufRead, question: &str) -> Result<String> {
     let mut out = std::io::stdout();
-    write!(out, "{question} ")?;
+    write!(out, "{}", prompt(question))?;
     out.flush()?;
     let mut text = String::new();
     if input.read_line(&mut text)? == 0 {
         bail!("no answer, so nothing more was done");
     }
     Ok(text.trim().to_owned())
+}
+
+/// The question as it is written: it may name a device or a folder, and a
+/// name must not steer the terminal.
+fn prompt(question: &str) -> String {
+    format!("{} ", devup::plain(question))
 }
 
 /// Asks for a yes. Enter alone means `usual`.
@@ -40,30 +46,6 @@ fn confirm(input: &mut impl BufRead, question: &str, usual: bool) -> Result<bool
             "y" | "yes" => return Ok(true),
             "n" | "no" => return Ok(false),
             _ => say("Please answer y or n."),
-        }
-    }
-}
-
-/// Lets someone switch `rows` on and off by number until they press Enter.
-pub(crate) fn pick(rows: &[String], on: &mut [bool]) -> Result<()> {
-    choose(&mut std::io::stdin().lock(), rows, on)
-}
-
-fn choose(input: &mut impl BufRead, rows: &[String], on: &mut [bool]) -> Result<()> {
-    loop {
-        for (n, (row, on)) in rows.iter().zip(on.iter()).enumerate() {
-            say(format_args!("  {:>2} [{}] {row}", n + 1, if *on { 'x' } else { ' ' }));
-        }
-        let answer = read(input, "Numbers to switch on or off, Enter to go on:")?;
-        if answer.is_empty() {
-            return Ok(());
-        }
-        for word in answer.split([' ', ',']).filter(|word| !word.is_empty()) {
-            let place = word.parse::<usize>().ok().and_then(|n| on.get_mut(n.checked_sub(1)?));
-            match place {
-                Some(on) => *on = !*on,
-                None => say(format_args!("There is no {word}.")),
-            }
         }
     }
 }
@@ -98,10 +80,8 @@ mod tests {
     }
 
     #[test]
-    fn numbers_switch_rows() {
-        let mut on = [true, false, false];
-        let rows = ["a", "b", "c"].map(String::from);
-        choose(&mut &b"1, 3 9 0 x\n2\n\n"[..], &rows, &mut on).unwrap();
-        assert_eq!(on, [false, true, true]);
+    fn a_name_in_a_question_cannot_steer_the_terminal() {
+        let asked = prompt("Install firmware for Engine\x1b[2J\x1b]0;owned\x07? Type flash:");
+        assert_eq!(asked, "Install firmware for Engine[2J]0;owned? Type flash: ");
     }
 }

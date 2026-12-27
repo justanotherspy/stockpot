@@ -94,6 +94,14 @@ pub(crate) fn survey(
             walk.visit(&rel, group, meta.dev(), &meta, group == EXTRA);
         }
     }
+    // A backup folder that is still to be made is not met on the walk, and is
+    // there all the same by the time restic reads the folder around it.
+    if let Some(rel) = own.and_then(|own| own.strip_prefix(home).ok())
+        && home.join(rel).symlink_metadata().is_err()
+        && let Some(group) = rel.ancestors().skip(1).find_map(|up| walk.claims.get(up).copied())
+    {
+        walk.found.skips.push(Skip { rel: rel.to_path_buf(), why: "the backup itself", group });
+    }
     walk.found
 }
 
@@ -244,5 +252,26 @@ mod tests {
         let found = survey(tmp.path(), None, &[], Some(&own));
         assert_eq!(found.load(tmp.path(), &["documents"]).excludes, paths(&["Documents/backup"]));
         assert_eq!(found.unclaimed, ["Loose", "note"]);
+    }
+
+    /// The first backup makes its folder after the walk, and before restic
+    /// reads the folder around it.
+    #[test]
+    fn a_backup_folder_that_is_still_to_be_made_stays_out_too() {
+        let tmp = home(&["Documents/a", "Documents/deep/b", ".config/c"]);
+        for own in ["Documents/backup", "Documents/deep/down/backup"] {
+            let found = survey(tmp.path(), None, &[], Some(&tmp.path().join(own)));
+            let load = found.load(tmp.path(), &["documents", "config"]);
+            assert_eq!(load.excludes, paths(&[own]), "{own}");
+            assert_eq!(load.skips.len(), 1, "{own}");
+            assert_eq!(load.total, Tally { files: 3, bytes: 15 });
+            // A group that does not hold it has nothing to leave out.
+            assert_eq!(found.load(tmp.path(), &["config"]).excludes, paths(&[]));
+        }
+        // One that no group reaches, or that is not in the home directory at all.
+        for own in [tmp.path().join("stockpot-backup"), PathBuf::from("/mnt/drive/backup")] {
+            let found = survey(tmp.path(), None, &[], Some(&own));
+            assert_eq!(found.load(tmp.path(), &["documents", "config"]).excludes, paths(&[]));
+        }
     }
 }
