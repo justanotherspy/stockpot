@@ -83,7 +83,7 @@ async function countNoMore($: Engine): Promise<void> {
  * Tells the status line how wide the footer really is, which only a render
  * hook is told: the terminal's width less whatever stands beside the prompt,
  * this plugin's corner and `/buddy` alike. The status line's command reads it
- * at its next run (`stockpot statusline` does, as `GARNISH_FOOTER_COLUMNS`), so
+ * at its next run (`stockpot line` does, as `GARNISH_FOOTER_COLUMNS`), so
  * its rows end where the footer ends. A width under ten says nothing there, so
  * the variable is taken away instead.
  */
