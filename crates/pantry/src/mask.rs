@@ -50,6 +50,14 @@ static FLAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(r#"(--?[A-Za-z][A-Za-z0-9_-]*)(=|\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)"#)
 });
 
+/// `-u user:password`, as curl and its like take it. `-u` alone means too
+/// many other things, so only a value with a colon in it counts.
+static USER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    pattern(
+        r#"(^|\s)(-u|--user|--proxy-user)(=|\s+)("[^"]*:[^"]*"|'[^']*:[^']*'|[^\s"':]+:[^\s"']+)"#,
+    )
+});
+
 /// A URL inside other text.
 static URL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s"'<>]+"#));
@@ -217,6 +225,18 @@ pub fn command(text: &str) -> String {
             })
             .into_owned();
     }
+    if let Some(re) = USER.as_ref() {
+        text = re
+            .replace_all(&text, |found: &Captures<'_>| {
+                let part = |i| found.get(i).map_or("", |part| part.as_str());
+                if points_at_a_variable(part(4)) {
+                    part(0).to_owned()
+                } else {
+                    format!("{}{}{}{MASK}", part(1), part(2), part(3))
+                }
+            })
+            .into_owned();
+    }
     if let Some(re) = URL.as_ref() {
         text = re
             .replace_all(&text, |found: &Captures<'_>| {
@@ -235,19 +255,31 @@ pub fn command(text: &str) -> String {
 /// would hide inside one argument.
 #[must_use]
 pub fn command_line(program: &str, args: &[String]) -> String {
-    let mut words = vec![quoted(&command(program))];
-    let mut hide_next = false;
-    for arg in args {
-        let secret_flag =
-            arg.starts_with('-') && !arg.contains('=') && secret_name(arg.trim_start_matches('-'));
-        if hide_next && !arg.starts_with('-') && !points_at_a_variable(arg) {
-            words.push(MASK.to_owned());
-        } else {
-            words.push(quoted(&command(arg)));
-        }
-        hide_next = secret_flag;
+    std::iter::once(quoted(&command(program)))
+        .chain(arguments(args.iter().map(String::as_str)).map(|arg| quoted(&arg)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Arguments one by one with the secrets masked: what [`command`] would
+/// hide inside one, and the whole argument that follows a flag naming a
+/// secret (`--api-key`, or `-u` before `user:password`).
+fn arguments<'a>(args: impl Iterator<Item = &'a str>) -> impl Iterator<Item = String> {
+    let mut before: Option<&str> = None;
+    args.map(move |arg| {
+        let hide = before.is_some_and(|flag| follows_a_secret_flag(flag, arg));
+        before = Some(arg);
+        if hide { MASK.to_owned() } else { command(arg) }
+    })
+}
+
+/// Whether `arg`, coming right after `flag`, is that flag's secret.
+fn follows_a_secret_flag(flag: &str, arg: &str) -> bool {
+    if !flag.starts_with('-') || flag.contains('=') || points_at_a_variable(arg) {
+        return false;
     }
-    words.join(" ")
+    let user = matches!(flag, "-u" | "--user" | "--proxy-user") && arg.contains(':');
+    user || (secret_name(flag.trim_start_matches('-')) && !arg.starts_with('-'))
 }
 
 /// A word, in quotes when it has a space in it.
@@ -277,6 +309,11 @@ fn shown(value: &Value, secret: bool) -> Value {
     match value {
         Value::String(text) if secret => Value::String(self::value(text)),
         Value::String(text) => Value::String(command(text)),
+        // A list of words may be a command's arguments: what follows a
+        // flag that names a secret is hidden as a whole.
+        Value::Array(items) if !secret && items.iter().all(Value::is_string) => Value::Array(
+            arguments(items.iter().filter_map(Value::as_str)).map(Value::String).collect(),
+        ),
         Value::Array(items) => Value::Array(items.iter().map(|item| shown(item, secret)).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
@@ -405,6 +442,32 @@ mod tests {
         assert_eq!(shown["retries"], 3);
         assert_eq!(shown["type"], "http");
         assert_eq!(shown["url"], format!("https://example.com/mcp?key={MASK}"));
+    }
+
+    #[test]
+    fn the_word_after_a_secret_flag_is_hidden_in_a_list_of_arguments_too() {
+        let server = json!({
+            "command": "npx",
+            "args": ["-y", "thing", "--api-key", "SUPERSECRET", "-u", "dan:hunter2", "--name", "soup"]
+        });
+        let shown = json(&server).to_string();
+        assert!(!shown.contains("SUPERSECRET") && !shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("thing") && shown.contains("soup"), "{shown}");
+    }
+
+    #[test]
+    fn a_user_and_password_after_dash_u_are_hidden() {
+        let line = command("curl -u dan:hunter2 https://x.example/hook");
+        assert_eq!(line, format!("curl -u {MASK} https://x.example/hook"));
+        assert_eq!(command("curl --user='dan:hunter2' x"), format!("curl --user={MASK} x"));
+        assert_eq!(
+            command_line("curl", &["-u".to_owned(), "dan:hunter2".to_owned()]),
+            format!("curl -u {MASK}")
+        );
+        // `-u` means other things too, and those stay readable.
+        assert_eq!(command("python -u script.py"), "python -u script.py");
+        assert_eq!(command("git push -u origin main"), "git push -u origin main");
+        assert_eq!(command("curl -u $CREDS x"), "curl -u $CREDS x");
     }
 
     #[test]
