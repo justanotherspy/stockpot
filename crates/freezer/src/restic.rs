@@ -358,7 +358,8 @@ fn failure(code: Option<i32>, stderr: &str) -> color_eyre::Report {
                     _ => line.to_owned(),
                 })
                 .collect();
-            eyre!("restic failed: {}", words.join("; "))
+            // restic names files in what it says, and a name can hold anything.
+            eyre!("restic failed: {}", devup::plain(&words.join("; ")))
         }
     }
 }
@@ -405,5 +406,10 @@ mod tests {
             "restic failed: Fatal: no space"
         );
         assert_eq!(says(1, "plain"), "restic failed: plain");
+        // The error is printed as it is, so a file's name in it is made safe here.
+        assert_eq!(
+            says(1, "open /home/dan/a\x1b[2Jb\x07: denied\nand\x1b]0;t\x07 more"),
+            "restic failed: open /home/dan/a[2Jb: denied; and]0;t more"
+        );
     }
 }

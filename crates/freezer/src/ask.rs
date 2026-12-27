@@ -18,13 +18,19 @@ pub(crate) fn line(question: &str) -> Result<String> {
 
 fn read(input: &mut impl BufRead, question: &str) -> Result<String> {
     let mut out = std::io::stdout();
-    write!(out, "{question} ")?;
+    write!(out, "{}", prompt(question))?;
     out.flush()?;
     let mut text = String::new();
     if input.read_line(&mut text)? == 0 {
         bail!("no answer, so nothing more was done");
     }
     Ok(text.trim().to_owned())
+}
+
+/// The question as it is written: it may name a device or a folder, and a
+/// name must not steer the terminal.
+fn prompt(question: &str) -> String {
+    format!("{} ", devup::plain(question))
 }
 
 /// Asks for a yes. Enter alone means `usual`.
@@ -71,5 +77,11 @@ mod tests {
         assert!(!confirm(&mut &b"\n"[..], "?", false).unwrap());
         assert!(confirm(&mut &b"what\nYES\n"[..], "?", false).unwrap());
         assert!(confirm(&mut &b""[..], "?", true).is_err());
+    }
+
+    #[test]
+    fn a_name_in_a_question_cannot_steer_the_terminal() {
+        let asked = prompt("Install firmware for Engine\x1b[2J\x1b]0;owned\x07? Type flash:");
+        assert_eq!(asked, "Install firmware for Engine[2J]0;owned? Type flash: ");
     }
 }

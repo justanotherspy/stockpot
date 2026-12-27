@@ -12,6 +12,7 @@ use std::{
 };
 
 use color_eyre::eyre::{Result, WrapErr as _, bail};
+use devup::plain;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -337,7 +338,7 @@ fn pending() -> Result<Vec<Update>> {
         _ => {
             let why = String::from_utf8_lossy(&out.stderr);
             let why = if why.trim().is_empty() { text } else { why };
-            bail!("fwupd cannot say what is waiting: {}", why.trim());
+            bail!("fwupd cannot say what is waiting: {}", plain(why.trim()));
         }
     }
     let mut updates = parse(&text)?;
@@ -393,12 +394,15 @@ fn parse(json: &str) -> Result<Vec<Update>> {
         let (reboot, ac) = (has("needs-reboot") || has("needs-shutdown"), has("require-ac"));
         // The newest release is the first, and is what an update installs.
         let release = device.releases.into_iter().next()?;
+        // What a device calls itself is printed and asked about: it must not
+        // steer the terminal. The id stays as fwupd gave it, to hand it back.
         Some(Update {
             id: device.device_id,
-            name: device.name,
-            current: device.version,
-            new: release.version,
+            name: plain(&device.name),
+            current: plain(&device.version),
+            new: plain(&release.version),
             urgency: release.urgency.map(|urgency| {
+                let urgency = plain(&urgency);
                 let mut letters = urgency.chars();
                 letters
                     .next()
@@ -406,7 +410,7 @@ fn parse(json: &str) -> Result<Vec<Update>> {
             }),
             reboot,
             ac,
-            problem: device.update_error,
+            problem: device.update_error.as_deref().map(plain),
         })
     };
     Ok(listing.devices.into_iter().filter_map(read).collect())
@@ -424,7 +428,7 @@ fn urgencies(listing: &str) -> HashMap<(String, String), String> {
             "Device ID" => value.clone_into(&mut device),
             "New version" => value.clone_into(&mut version),
             "Urgency" => {
-                found.entry((device.clone(), version.clone())).or_insert_with(|| value.to_owned());
+                found.entry((device.clone(), version.clone())).or_insert_with(|| plain(value));
             }
             _ => {}
         }
@@ -650,6 +654,23 @@ MAKER 123
         assert_eq!(updates[0].urgency, None);
         assert_eq!(updates[1].urgency.as_deref(), Some("Low"));
         assert!(!updates[1].reboot);
+    }
+
+    /// What a device says about itself is printed, asked about and drawn.
+    #[test]
+    fn what_a_device_calls_itself_cannot_steer_the_terminal() {
+        let json = r#"{"Devices": [{"DeviceId": "aa11", "Name": "Engine\u001b[2J\u001b]0;owned\u0007",
+            "Version": "1.0\u001b[31m", "UpdateError": "no\u009b2Jpe\u202e",
+            "Releases": [{"Version": "1.2\r", "Urgency": "hi\u001bgh"}]}]}"#;
+        let updates = parse(json).unwrap();
+        let update = &updates[0];
+        assert_eq!(update.name, "Engine[2J]0;owned");
+        assert_eq!((update.current.as_str(), update.new.as_str()), ("1.0[31m", "1.2"));
+        assert_eq!(update.urgency.as_deref(), Some("High"));
+        assert_eq!(update.problem.as_deref(), Some("no2Jpe"));
+        let listing = "Device ID: aa11\nNew version: 1.2\nUrgency: Hi\x1b[5mgh\n";
+        let known = urgencies(listing);
+        assert_eq!(known.get(&("aa11".into(), "1.2".into())).map(String::as_str), Some("Hi[5mgh"));
     }
 
     #[test]
