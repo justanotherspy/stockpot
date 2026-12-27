@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use color_eyre::eyre::{Result, bail};
 use jiff::Timestamp;
-use shuck_core::model::{SecurityReport, SourceStatus};
+use shuck_core::{
+    model::{SecurityReport, SourceStatus},
+    plain::one_line,
+};
 use shuck_gh::{
     cache,
     gh::{Client, is_not_found},
@@ -104,8 +107,10 @@ pub fn security(
         if current.is_empty() {
             current = client.default_branch_sha(owner, repo).unwrap_or_default();
         }
+        // Only the command line reads alerts; a library caller would be handed this.
         if let Err(e) = cache::save_security_report(owner, repo, state, &report, &current) {
-            eprintln!("shuck: warning: could not write security cache: {e:#}");
+            let why = one_line(&format!("{e:#}"));
+            eprintln!("shuck: warning: could not write security cache: {why}");
         }
     }
     Ok(report)

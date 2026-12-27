@@ -412,6 +412,9 @@ pub struct Report {
     pub skipped: usize,
     /// When the audit ran.
     pub checked_at: Timestamp,
+    /// What could not be done on the way and did not cost a finding. Not part
+    /// of the JSON document: whoever owns the screen shows them.
+    pub warnings: Vec<String>,
 }
 
 impl Report {
