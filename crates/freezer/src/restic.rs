@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsStr,
-    io::{BufRead as _, BufReader, IsTerminal as _, Write as _},
+    io::{BufRead as _, BufReader, IsTerminal as _, Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
 };
@@ -186,6 +186,48 @@ impl Restic {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// Runs a command to its end and hands `each` every line it prints as it
+    /// comes: what a long run says (a line for every file of a backup, or
+    /// for every second of a restore) is never held whole. When restic
+    /// itself failed, that is the error, whatever `each` made of its lines.
+    fn each_line(&self, command: Command, mut each: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        let mut child = self.start(command)?;
+        let errors = child.stderr.take();
+        let errors = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut pipe) = errors {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        });
+        let mut read = Ok(());
+        let mut line = Vec::new();
+        let mut pipe = child.stdout.take().map(BufReader::new);
+        while let Some(pipe) = pipe.as_mut() {
+            line.clear();
+            match pipe.read_until(b'\n', &mut line) {
+                Ok(0) => break,
+                // After a line that could not be used the rest is still
+                // read, so that restic can end and say what it has to.
+                Ok(_) if read.is_ok() => {
+                    read = each(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let _ = child.kill();
+                    read = read.and(Err(e.into()));
+                    break;
+                }
+            }
+        }
+        let status = child.wait()?;
+        let errors = errors.join().unwrap_or_default();
+        if !status.success() {
+            return Err(failure(status.code(), &errors));
+        }
+        read
+    }
+
     /// Makes the repository.
     pub fn init(&self) -> Result<()> {
         self.output(self.command(&["init", "--json"])).map(drop).inspect_err(|_| {
@@ -300,23 +342,25 @@ impl Restic {
     pub fn list(&self, of: &Snapshot) -> Result<Vec<Node>> {
         let mut command = self.command(&["ls", "--json", "--no-lock"]);
         command.arg(root(of)?);
-        let text = self.output(command)?;
         let mut nodes = Vec::new();
-        for line in text.lines() {
+        // A line for every file: read one at a time, and only the node kept.
+        self.each_line(command, |line| {
             let message: Message = serde_json::from_str(line).wrap_err("reading restic's list")?;
             // A socket is nothing without the program behind it, and stays away.
             if message.r#type == "socket" {
-                continue;
+                return Ok(());
             }
             if let ("node", Some(path)) = (message.message_type.as_str(), message.path) {
                 let rel = path.strip_prefix("/").unwrap_or(&path).to_path_buf();
                 nodes.push(Node { rel, dir: message.r#type == "dir", bytes: message.size });
             }
-        }
+            Ok(())
+        })?;
         Ok(nodes)
     }
 
     /// Restores what `includes` matches into `to`, and checks what it wrote.
+    /// How far it is shows as it goes, when someone is watching.
     pub fn restore(
         &self,
         from: &Snapshot,
@@ -327,7 +371,17 @@ impl Restic {
         let mut command = self.command(&["restore", "--json", "--no-lock", "--verify"]);
         command.args(["--overwrite", if overwrite { "always" } else { "never" }]);
         command.arg("--include-file").arg(includes).arg("--target").arg(to).arg(root(from)?);
-        self.output(command).map(drop)
+        let show = std::io::stdout().is_terminal();
+        let done = self.each_line(command, |line| {
+            if let Some(percent) = restored(line).filter(|_| show) {
+                progress(&format!("{percent}%"));
+            }
+            Ok(())
+        });
+        if show {
+            progress("");
+        }
+        done
     }
 }
 
@@ -335,6 +389,14 @@ impl Restic {
 fn root(of: &Snapshot) -> Result<String> {
     let home = of.home().ok_or_else(|| eyre!("backup {} was not made by stockpot", of.short_id))?;
     Ok(format!("{}:{home}", of.id))
+}
+
+/// How much of a restore is done, in percent, when this line of
+/// `restic restore --json` says so.
+fn restored(line: &str) -> Option<u8> {
+    let message: Message = serde_json::from_str(line).ok()?;
+    let share = message.percent_done.clamp(0.0, 1.0) * 100.0;
+    (message.message_type == "status").then(|| format!("{share:.0}").parse().ok()).flatten()
 }
 
 /// Rewrites the line the cursor is on.
@@ -395,6 +457,49 @@ mod tests {
         assert_eq!(of("restic 0.16.4 compiled"), Some((0, 16)));
         assert_eq!(of("something else"), None);
         assert!((0, 16) < OLDEST && (1, 0) > OLDEST);
+    }
+
+    /// A stand-in for restic that reads the passphrase and runs `script`.
+    fn stand_in(dir: &Path, script: &str) -> Restic {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = dir.join("restic");
+        std::fs::write(&program, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Restic::new(program, dir.join("repo"), "a passphrase".into())
+    }
+
+    #[test]
+    fn a_long_list_is_read_a_line_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let snapshot: Snapshot = serde_json::from_str(
+            r#"{"id":"abc","short_id":"ab","time":"2026-01-01T00:00:00Z","tags":["home=/home/dan"]}"#,
+        )
+        .unwrap();
+        let ls = r#"echo '{"message_type":"snapshot","id":"abc"}'
+echo '{"message_type":"node","type":"dir","path":"/Documents"}'
+echo '{"message_type":"node","type":"file","path":"/Documents/a","size":5}'
+echo '{"message_type":"node","type":"socket","path":"/run.sock"}'"#;
+        let nodes = stand_in(tmp.path(), ls).list(&snapshot).unwrap();
+        let node = |rel: &str, dir, bytes| Node { rel: rel.into(), dir, bytes };
+        assert_eq!(nodes, [node("Documents", true, 0), node("Documents/a", false, 5)]);
+
+        // What restic says when it fails is the error, also after a line that
+        // made no sense and more output than a pipe holds.
+        let fails = "echo 'not json'; head -c 200000 /dev/zero | tr '\\0' x; echo; \
+                     echo 'Fatal: no' >&2; exit 1";
+        let said = stand_in(tmp.path(), fails).list(&snapshot).unwrap_err();
+        assert_eq!(said.to_string(), "restic failed: Fatal: no");
+        // A list that cannot be read is said when restic itself was content.
+        let said = stand_in(tmp.path(), "echo 'not json'").list(&snapshot).unwrap_err();
+        assert_eq!(said.to_string(), "reading restic's list");
+    }
+
+    #[test]
+    fn how_far_a_restore_is_comes_from_its_status_lines() {
+        assert_eq!(restored(r#"{"message_type":"status","percent_done":0.426}"#), Some(43));
+        assert_eq!(restored(r#"{"message_type":"status","percent_done":7}"#), Some(100));
+        assert_eq!(restored(r#"{"message_type":"summary","percent_done":1}"#), None);
+        assert_eq!(restored("Fatal: not json"), None);
     }
 
     #[test]
