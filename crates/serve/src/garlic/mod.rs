@@ -1,9 +1,15 @@
 //! garlic's shared state: one daily total for every machine that sends the
 //! same token.
 //!
-//! The server owns garlic's *state*; the *config* that governs time
-//! accounting stays with the client and comes with each request. The REST
-//! contract is garlic-backend's, unchanged.
+//! The server owns garlic's shared *state*; the *config* stays with the
+//! client, and what the server needs of it comes with each request.
+//!
+//! The REST contract began as garlic-backend's and is the one every garlic
+//! since 0.3.2 speaks: closed intervals to `/v1/intervals`, `/v1/reset`,
+//! `/v1/ignore`, and `/v1/state` to read. It differs in three ways: a request
+//! may say what its sender's clock reads (`utc_offset_seconds`), the state
+//! notes when its day began (`day_began`), and the `/v1/events/...` endpoints
+//! are gone with the last client that called them (garlic 0.3.1).
 
 pub mod auth;
 pub mod engine;
@@ -71,10 +77,6 @@ pub fn build_router(state: AppState) -> Router {
         Router::new().route("/health", get(routes::health)).route("/version", get(routes::version));
     Router::new()
         .route("/v1/state", get(routes::get_state))
-        .route("/v1/events/session-start", post(routes::post_session_start))
-        .route("/v1/events/prompt", post(routes::post_prompt))
-        .route("/v1/events/stop", post(routes::post_stop))
-        .route("/v1/events/session-end", post(routes::post_session_end))
         .route("/v1/intervals", post(routes::post_intervals))
         .route("/v1/ignore", post(routes::post_ignore))
         .route("/v1/reset", post(routes::post_reset))

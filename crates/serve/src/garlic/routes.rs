@@ -4,6 +4,10 @@
 //! [`TimeConfig`]; an empty body means "use garlic's defaults". Every state
 //! operation applies the daily rollover first (mirroring `load_state`) and
 //! runs inside the storage lock.
+//!
+//! There is no `/v1/events/...`: garlic 0.3.1 was the only client that sent
+//! the server its hook events, and every garlic since accounts time itself
+//! and sends closed intervals to `/v1/intervals`.
 
 use axum::{
     Json,
@@ -26,7 +30,8 @@ use super::{
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Uniform response for every state endpoint. `crossed_threshold` and
-/// `bedtime` are only meaningful for the prompt event (null/false otherwise).
+/// `bedtime` are only meaningful for intervals sent with `check_nudges`
+/// (null/false otherwise).
 #[derive(Debug, Serialize)]
 pub struct StateResponse {
     /// The state after the request.
@@ -62,22 +67,10 @@ pub struct IgnoreRequest {
     pub set: Option<bool>,
 }
 
-/// Event body: the client's [`TimeConfig`] plus the `session_id` the interval
-/// is attributed to. Both are optional, so an empty body still behaves like an
-/// unconfigured, single-session client.
-#[derive(Debug, Default, Deserialize)]
-pub struct EventRequest {
-    /// The client's time-accounting settings.
-    #[serde(flatten)]
-    pub config: TimeConfig,
-    /// The session the event belongs to.
-    pub session_id: Option<String>,
-}
-
 /// Body for `POST /v1/intervals`: the client's [`TimeConfig`] plus the closed
 /// intervals it has accounted locally. `check_nudges` asks the backend to
-/// evaluate nudge thresholds / bedtime against the merged total (set by a
-/// prompt event in synchronous mode); a plain sync leaves it `false`.
+/// evaluate nudge thresholds / bedtime against the merged total (set by
+/// garlic's prompt hook in synchronous mode); a plain sync leaves it `false`.
 #[derive(Debug, Default, Deserialize)]
 pub struct IntervalsRequest {
     /// The client's time-accounting settings.
@@ -109,16 +102,8 @@ fn is_plausible(interval: &Interval) -> bool {
     [interval.start, interval.end].iter().all(|at| at.abs() <= MAX_UNIX_SECONDS)
 }
 
-/// Session attribution for an event, defaulting to a single shared session.
-fn session_of(req: &EventRequest) -> String {
-    req.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or("default").to_string()
-}
-
 /// `GET /health`: liveness plus whether the state directory can be read.
-/// The key stays `redis`, as clients of the original know it.
-///
-/// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
+/// The key stays `redis`, as clients of the original know it. Needs no token.
 pub async fn health(State(app): State<AppState>) -> Response {
     let store_ok = app.store.ping().await.is_ok();
     let status = if store_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
@@ -135,7 +120,12 @@ pub async fn version() -> Json<serde_json::Value> {
     Json(json!({ "name": "garlic-backend", "version": VERSION }))
 }
 
-/// `GET /v1/state?reset_hour=N`: current state, applying any daily rollover.
+/// `GET /v1/state?reset_hour=N&utc_offset_seconds=S`: current state, applying
+/// any daily rollover. garlic itself reads the state from the answer to what
+/// it sends; this is the read for a script or a person with curl.
+///
+/// # Errors
+/// Without a valid token, for an offset no clock has, or when storage fails.
 pub async fn get_state(
     State(app): State<AppState>,
     headers: HeaderMap,
@@ -155,110 +145,6 @@ pub async fn get_state(
     Ok(Json(StateResponse::plain(state)))
 }
 
-/// `POST /v1/events/session-start`: record a session-start timestamp.
-///
-/// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
-pub async fn post_session_start(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<StateResponse>, AppError> {
-    let ns = authenticate(&headers, &app.tokens)?;
-    let req: EventRequest = parse(&body)?;
-    let session = session_of(&req);
-    let config = req.config;
-    let clock = app.clock_for(&config)?;
-    let (state, _) = app
-        .store
-        .mutate(&ns, move |s| {
-            engine::apply_rollover(s, &config, clock.as_ref());
-            engine::apply_session_start(s, &session, clock.as_ref());
-        })
-        .await?;
-    Ok(Json(StateResponse::plain(state)))
-}
-
-/// `POST /v1/events/prompt`: accumulate thinking time and report nudges.
-///
-/// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
-pub async fn post_prompt(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<StateResponse>, AppError> {
-    let ns = authenticate(&headers, &app.tokens)?;
-    let req: EventRequest = parse(&body)?;
-    let session = session_of(&req);
-    let config = req.config;
-    let clock = app.clock_for(&config)?;
-    let (state, (crossed, bedtime)) = app
-        .store
-        .mutate(&ns, move |s| {
-            engine::apply_rollover(s, &config, clock.as_ref());
-            let crossed = engine::apply_prompt(s, &config, &session, clock.as_ref());
-            // Mirror hook_prompt: only consider bedtime when no threshold was
-            // crossed and nudging isn't paused (check_bedtime has a side effect).
-            let bedtime = if crossed.is_none() && !s.ignored {
-                engine::check_bedtime(s, &config, clock.as_ref())
-            } else {
-                false
-            };
-            (crossed, bedtime)
-        })
-        .await?;
-    Ok(Json(StateResponse { state, crossed_threshold: crossed, bedtime }))
-}
-
-/// `POST /v1/events/stop`: accumulate generation time.
-///
-/// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
-pub async fn post_stop(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<StateResponse>, AppError> {
-    let ns = authenticate(&headers, &app.tokens)?;
-    let req: EventRequest = parse(&body)?;
-    let session = session_of(&req);
-    let config = req.config;
-    let clock = app.clock_for(&config)?;
-    let (state, _) = app
-        .store
-        .mutate(&ns, move |s| {
-            engine::apply_rollover(s, &config, clock.as_ref());
-            engine::apply_stop(s, &config, &session, clock.as_ref());
-        })
-        .await?;
-    Ok(Json(StateResponse::plain(state)))
-}
-
-/// `POST /v1/events/session-end`: finalize in-flight time, clear timestamp.
-///
-/// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
-pub async fn post_session_end(
-    State(app): State<AppState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Json<StateResponse>, AppError> {
-    let ns = authenticate(&headers, &app.tokens)?;
-    let req: EventRequest = parse(&body)?;
-    let session = session_of(&req);
-    let config = req.config;
-    let clock = app.clock_for(&config)?;
-    let (state, _) = app
-        .store
-        .mutate(&ns, move |s| {
-            engine::apply_rollover(s, &config, clock.as_ref());
-            engine::apply_session_end(s, &config, &session, clock.as_ref());
-        })
-        .await?;
-    Ok(Json(StateResponse::plain(state)))
-}
-
 /// `POST /v1/intervals`: merge a client's locally-accounted intervals into the
 /// shared total. This is the local-first sync path: offline-tolerant clients
 /// push their day's closed intervals here and the backend unions them across
@@ -266,7 +152,8 @@ pub async fn post_session_end(
 /// threshold + bedtime against the merged total.
 ///
 /// # Errors
-/// Without a valid token, for a body that is not JSON, or when storage fails.
+/// Without a valid token, for a body that is not JSON, for an interval that
+/// is not in Unix seconds or an offset no clock has, or when storage fails.
 pub async fn post_intervals(
     State(app): State<AppState>,
     headers: HeaderMap,

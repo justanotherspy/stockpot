@@ -108,18 +108,6 @@ impl Remote {
         format!("Bearer {}", self.token)
     }
 
-    /// `GET /v1/state` — current state, applying any daily rollover server-side.
-    pub fn get_state(&self, reset_hour: i64) -> Result<RemoteResponse, String> {
-        self.allowed()?;
-        let url = format!("{}/v1/state?reset_hour={reset_hour}", self.base_url);
-        let answer = self
-            .agent
-            .get(&url)
-            .header("Authorization", &self.auth())
-            .call();
-        read_answer(&url, answer)
-    }
-
     /// `POST /v1/intervals` — merge this client's locally-accounted closed
     /// intervals into the shared total. This is the local-first sync path:
     /// hooks account time offline and the daily total is reconciled here.
@@ -239,12 +227,12 @@ mod tests {
     fn trims_trailing_slash_from_base_url() {
         let server = MockServer::start();
         let m = server.mock(|when, then| {
-            when.method(GET).path("/v1/state");
+            when.method(POST).path("/v1/intervals");
             then.status(200).body(state_body(10.0));
         });
         // Base URL with a trailing slash must not produce a double slash.
         let remote = Remote::new(&format!("{}/", server.base_url()), "tok").unwrap();
-        let resp = remote.get_state(2).unwrap();
+        let resp = remote.push_intervals(&config(), &[], false).unwrap();
         m.assert();
         assert!((resp.state.accumulated_minutes - 10.0).abs() < 0.01);
     }
@@ -261,7 +249,7 @@ mod tests {
                 .json_body_includes(r#"{"nudge_thresholds_minutes":[30,60,90,120,150,180,210,240]}"#)
                 .json_body_includes(r#"{"intervals":[{"session_id":"sess-1","kind":"agent"}]}"#);
             then.status(200).body(
-                r#"{"state":{"date":"2026-05-23","accumulated_minutes":61.0,"last_event_time":1.0,"nudges_given":[60],"ignored":false,"bedtime_nudge_given":false,"history":[]},"crossed_threshold":60,"bedtime":false}"#,
+                r#"{"state":{"date":"2026-05-23","accumulated_minutes":61.0,"nudges_given":[60],"ignored":false,"bedtime_nudge_given":false,"history":[]},"crossed_threshold":60,"bedtime":false}"#,
             );
         });
         let remote = Remote::new(&server.base_url(), "secret").unwrap();
@@ -315,7 +303,11 @@ mod tests {
         ] {
             let remote = Remote::new(url, "tok").unwrap();
             assert!(remote.refusal().is_some(), "{url}");
-            for answer in [remote.get_state(2), remote.reset(&config())] {
+            for answer in [
+                remote.push_intervals(&config(), &[], false),
+                remote.reset(&config()),
+                remote.ignore(&config(), None),
+            ] {
                 assert!(answer.unwrap_err().contains("https://"), "{url}");
             }
         }
@@ -334,7 +326,7 @@ mod tests {
     fn a_redirect_is_not_followed() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.path("/v1/state");
+            when.path("/v1/intervals");
             then.status(302)
                 .header("Location", server.url("/elsewhere"));
         });
@@ -343,7 +335,7 @@ mod tests {
             then.status(200).body(state_body(1.0));
         });
         let remote = Remote::new(&server.base_url(), "tok").unwrap();
-        let err = remote.get_state(2).unwrap_err();
+        let err = remote.push_intervals(&config(), &[], false).unwrap_err();
         assert!(err.contains("redirect"), "got: {err}");
         elsewhere.assert_calls(0);
     }
@@ -352,18 +344,18 @@ mod tests {
     fn a_malformed_answer_is_not_repeated() {
         let server = MockServer::start();
         server.mock(|when, then| {
-            when.path("/v1/state");
+            when.path("/v1/reset");
             then.status(200).body(r#"{"state":"\u001b]0;owned\u0007"}"#);
         });
         let remote = Remote::new(&server.base_url(), "tok").unwrap();
-        let err = remote.get_state(2).unwrap_err();
+        let err = remote.reset(&config()).unwrap_err();
         assert!(err.contains("line 1"), "got: {err}");
         assert!(!err.contains("owned") && !err.contains('\u{1b}'), "{err}");
     }
 
     fn state_body(minutes: f64) -> String {
         format!(
-            r#"{{"state":{{"date":"2026-05-23","accumulated_minutes":{minutes},"last_event_time":0.0,"nudges_given":[],"ignored":false,"bedtime_nudge_given":false,"history":[]}},"crossed_threshold":null,"bedtime":false}}"#
+            r#"{{"state":{{"date":"2026-05-23","accumulated_minutes":{minutes},"day_began":1779501600.0,"nudges_given":[],"ignored":false,"bedtime_nudge_given":false,"history":[]}},"crossed_threshold":null,"bedtime":false}}"#
         )
     }
 }

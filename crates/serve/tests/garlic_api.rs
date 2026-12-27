@@ -1,5 +1,5 @@
-//! garlic-backend's API tests: the real router over the in-memory store and an
-//! injected clock.
+//! The API of garlic's shared state: the real router over the in-memory store
+//! and an injected clock.
 // Helpers here are not `#[test]` functions, which is all clippy.toml excuses.
 #![allow(clippy::unwrap_used)]
 
@@ -144,6 +144,13 @@ async fn post(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
     call(app, Method::POST, uri, Some(TOKEN), Some(body)).await
 }
 
+/// One machine's whole day: a session of `kind` from `start` to `end`.
+fn span(session: &str, kind: &str, start: f64, end: f64) -> Value {
+    json!({
+        "intervals": [{ "session_id": session, "kind": kind, "start": start, "end": end }]
+    })
+}
+
 #[tokio::test]
 async fn health_reports_ok() {
     let h = harness();
@@ -168,89 +175,74 @@ async fn requires_auth() {
     let (status, _) = call(&h.app, Method::GET, "/v1/state", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    let (status, _) =
-        call(&h.app, Method::POST, "/v1/events/prompt", Some("wrong"), Some(json!({}))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for uri in ["/v1/intervals", "/v1/reset", "/v1/ignore"] {
+        for token in [None, Some("wrong")] {
+            let (status, _) = call(&h.app, Method::POST, uri, token, Some(json!({}))).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} {token:?}");
+        }
+    }
 }
 
 #[tokio::test]
-async fn prompt_accumulates_thinking_gap() {
+async fn a_persons_time_counts_as_an_agents_does() {
     let h = harness();
-    // session-start stamps last_event_time at t=1000
-    let (status, _) = post(&h.app, "/v1/events/session-start", json!({})).await;
+    // Five minutes of reading, then four of the agent, one of them shared.
+    let day = json!({
+        "intervals": [
+            { "session_id": "a", "kind": "user", "start": 1000.0, "end": 1300.0 },
+            { "session_id": "b", "kind": "agent", "start": 1240.0, "end": 1480.0 }
+        ]
+    });
+    let (status, body) = post(&h.app, "/v1/intervals", day).await;
     assert_eq!(status, StatusCode::OK);
-
-    // 5 minutes pass, then a prompt arrives
-    h.clock.advance_secs(300.0);
-    let (status, body) = post(&h.app, "/v1/events/prompt", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let mins = body["state"]["accumulated_minutes"].as_f64().unwrap();
-    assert!((mins - 5.0).abs() < 0.01, "expected ~5m, got {mins}");
+    assert_eq!(body["state"]["accumulated_minutes"], 8.0);
     assert!(body["crossed_threshold"].is_null());
     assert_eq!(body["bedtime"], false);
+    // What only one machine knows is not in the answer.
+    let state = body["state"].as_object().unwrap();
+    assert!(!state.contains_key("open") && !state.contains_key("last_event_time"), "{body}");
 }
 
 #[tokio::test]
-async fn prompt_reports_crossed_threshold() {
-    let h = harness();
-    let cfg = json!({ "nudge_thresholds_minutes": [1, 2], "max_prompt_gap_minutes": 40 });
-    post(&h.app, "/v1/events/session-start", cfg.clone()).await;
-
-    h.clock.advance_secs(90.0); // 1.5 minutes -> crosses the 1-minute threshold
-    let (status, body) = post(&h.app, "/v1/events/prompt", cfg).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["crossed_threshold"], 1);
-    assert_eq!(body["state"]["nudges_given"], json!([1]));
-}
-
-#[tokio::test]
-async fn prompt_reports_bedtime_in_window() {
+async fn a_prompt_in_the_hour_before_the_reset_is_told_it_is_bedtime_once() {
     let h = harness();
     // reset_hour 2 -> bedtime hour is 1
     h.clock.set_local(local_at(2026, 3, 16, 1, 30));
-    post(&h.app, "/v1/events/session-start", json!({})).await;
+    // A sync that is no prompt does not ask, and is not told.
+    let (_, body) = post(&h.app, "/v1/intervals", json!({})).await;
+    assert_eq!(body["bedtime"], false);
 
-    let (status, body) = post(&h.app, "/v1/events/prompt", json!({})).await;
+    let prompt = || post(&h.app, "/v1/intervals", json!({ "check_nudges": true }));
+    let (status, body) = prompt().await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["bedtime"], true);
     assert_eq!(body["state"]["bedtime_nudge_given"], true);
+    assert_eq!(prompt().await.1["bedtime"], false);
 }
 
 #[tokio::test]
-async fn stop_clamps_generation_time() {
+async fn nobody_is_told_it_is_bedtime_while_nudges_are_paused() {
     let h = harness();
-    post(&h.app, "/v1/events/session-start", json!({})).await;
-    // Prompt immediately (zero thinking gap), opening the agent interval.
-    post(&h.app, "/v1/events/prompt", json!({})).await;
-    // 150 minutes of generation elapse; default max_generation_minutes is 120.
-    h.clock.advance_secs(150.0 * 60.0);
-    let (status, body) = post(&h.app, "/v1/events/stop", json!({})).await;
-    assert_eq!(status, StatusCode::OK);
-    let mins = body["state"]["accumulated_minutes"].as_f64().unwrap();
-    assert!((mins - 120.0).abs() < 0.01, "expected clamp to 120m, got {mins}");
+    h.clock.set_local(local_at(2026, 3, 16, 1, 30));
+    post(&h.app, "/v1/ignore", json!({ "set": true })).await;
+    let (_, body) = post(&h.app, "/v1/intervals", json!({ "check_nudges": true })).await;
+    assert_eq!(body["bedtime"], false);
+    assert_eq!(body["state"]["bedtime_nudge_given"], false);
 }
 
+/// garlic 0.3.1 sent the server its hook events. No garlic since does.
 #[tokio::test]
-async fn parallel_sessions_union_not_sum() {
+async fn the_event_endpoints_are_gone() {
     let h = harness();
-    // Two sessions under one token, generating over overlapping windows.
-    post(&h.app, "/v1/events/session-start", json!({ "session_id": "a" })).await;
-    post(&h.app, "/v1/events/session-start", json!({ "session_id": "b" })).await;
-    h.clock.advance_secs(60.0); // 1m thinking each
-    post(&h.app, "/v1/events/prompt", json!({ "session_id": "a" })).await;
-    post(&h.app, "/v1/events/prompt", json!({ "session_id": "b" })).await;
-    h.clock.set_unix(1_000.0 + 300.0);
-    post(&h.app, "/v1/events/stop", json!({ "session_id": "a" })).await; // agent a [60,300]
-    h.clock.set_unix(1_000.0 + 360.0);
-    let (status, body) = post(&h.app, "/v1/events/stop", json!({ "session_id": "b" })).await; // agent b [60,360]
-    assert_eq!(status, StatusCode::OK);
-    // Union wall-clock is 6m (0..360s), not the 11m a naive sum would give.
-    let mins = body["state"]["accumulated_minutes"].as_f64().unwrap();
-    assert!((mins - 6.0).abs() < 0.01, "expected union ~6m, got {mins}");
-    // Intervals are tracked per session.
-    let intervals = body["state"]["intervals"].as_array().unwrap();
-    assert!(intervals.iter().any(|i| i["session_id"] == "a"));
-    assert!(intervals.iter().any(|i| i["session_id"] == "b"));
+    for event in ["session-start", "prompt", "stop", "session-end"] {
+        let uri = format!("/v1/events/{event}");
+        let (status, _) = post(&h.app, &uri, json!({ "session_id": "a" })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{event}");
+    }
+    h.clock.advance_secs(600.0);
+    let (_, body) = call(&h.app, Method::GET, "/v1/state", Some(TOKEN), None).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 0.0);
+    assert_eq!(body["state"]["intervals"], json!([]));
 }
 
 #[tokio::test]
@@ -395,36 +387,42 @@ async fn ignore_toggles_then_sets() {
 #[tokio::test]
 async fn reset_zeroes_today() {
     let h = harness();
-    post(&h.app, "/v1/events/session-start", json!({})).await;
-    h.clock.advance_secs(600.0);
-    post(&h.app, "/v1/events/stop", json!({})).await;
+    let day = json!({
+        "nudge_thresholds_minutes": [5],
+        "check_nudges": true,
+        "intervals": [{ "session_id": "a", "kind": "agent", "start": 1000.0, "end": 1600.0 }]
+    });
+    let (_, body) = post(&h.app, "/v1/intervals", day).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 10.0);
+    assert_eq!(body["state"]["nudges_given"], json!([5]));
+    post(&h.app, "/v1/ignore", json!({ "set": true })).await;
+
     let (_, body) = post(&h.app, "/v1/reset", json!({})).await;
     assert_eq!(body["state"]["accumulated_minutes"], 0.0);
-    assert_eq!(body["state"]["last_event_time"], 0.0);
     assert_eq!(body["state"]["nudges_given"], json!([]));
+    assert_eq!(body["state"]["intervals"], json!([]));
+    assert_eq!(body["state"]["ignored"], false);
+    // Nothing is left to bring the total back.
+    let (_, body) = post(&h.app, "/v1/intervals", json!({})).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 0.0);
 }
 
 #[tokio::test]
 async fn daily_rollover_archives_previous_day() {
     let h = harness();
-    // Day 1: accumulate ~10 minutes.
-    post(&h.app, "/v1/events/session-start", json!({})).await;
-    h.clock.advance_secs(600.0);
-    post(&h.app, "/v1/events/stop", json!({})).await;
+    // Day 1: ten minutes.
+    post(&h.app, "/v1/intervals", span("a", "agent", 1000.0, 1600.0)).await;
 
     // Cross into the next day and read state back.
     h.clock.set_local(local_at(2026, 3, 17, 12, 0));
-    h.clock.advance_secs(60.0);
+    h.clock.advance_secs(660.0);
     let (status, body) =
         call(&h.app, Method::GET, "/v1/state?reset_hour=2", Some(TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"]["date"], "2026-03-17");
     assert_eq!(body["state"]["accumulated_minutes"], 0.0);
-    let history = body["state"]["history"].as_array().unwrap();
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0]["date"], "2026-03-16");
-    let archived = history[0]["minutes"].as_f64().unwrap();
-    assert!((archived - 10.0).abs() < 0.01, "expected ~10m archived, got {archived}");
+    assert_eq!(body["state"]["intervals"], json!([]));
+    assert_eq!(body["state"]["history"], json!([{ "date": "2026-03-16", "minutes": 10.0 }]));
 }
 
 #[tokio::test]
@@ -554,44 +552,73 @@ async fn an_offset_no_clock_has_is_a_bad_request() {
 #[tokio::test]
 async fn namespaces_are_isolated() {
     let h = harness();
-    // Accumulate under TOKEN.
-    post(&h.app, "/v1/events/session-start", json!({})).await;
-    h.clock.advance_secs(300.0);
-    post(&h.app, "/v1/events/prompt", json!({})).await;
+    // Five minutes under TOKEN.
+    let (_, body) = post(&h.app, "/v1/intervals", span("a", "agent", 1000.0, 1300.0)).await;
+    assert_eq!(body["state"]["accumulated_minutes"], 5.0);
 
     // OTHER_TOKEN sees a fresh state.
     let (status, body) =
         call(&h.app, Method::GET, "/v1/state?reset_hour=2", Some(OTHER_TOKEN), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"]["accumulated_minutes"], 0.0);
+    assert_eq!(body["state"]["intervals"], json!([]));
 }
 
 #[tokio::test]
 async fn malformed_body_is_rejected() {
     let h = harness();
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/v1/events/prompt")
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from("{ this is not json"))
-        .unwrap();
-    let resp = h.app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    for uri in ["/v1/intervals", "/v1/reset", "/v1/ignore"] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{ this is not json"))
+            .unwrap();
+        let resp = h.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+    }
 }
 
 #[tokio::test]
 async fn empty_body_uses_defaults() {
     let h = harness();
+    // The default reset hour is two: half past one is still the 15th.
+    h.clock.set_local(local_at(2026, 3, 16, 1, 30));
     // No Content-Type, no body at all.
-    let req = Request::builder()
-        .method(Method::POST)
-        .uri("/v1/events/session-start")
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .body(Body::empty())
-        .unwrap();
-    let resp = h.app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let _ = h.clock.now_unix(); // clock handle still usable
-    h.clock.set_unix(2_000.0);
+    for uri in ["/v1/intervals", "/v1/reset", "/v1/ignore"] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = h.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["state"]["date"], "2026-03-15", "{uri}");
+    }
+    // An empty body to `ignore` says no value: it toggles.
+    let (_, body) = call(&h.app, Method::GET, "/v1/state", Some(TOKEN), None).await;
+    assert_eq!(body["state"]["ignored"], true);
+}
+
+/// A client sends more settings than the server reads, and a newer one may
+/// send more still.
+#[tokio::test]
+async fn settings_the_server_does_not_read_are_passed_by() {
+    let h = harness();
+    let mut body = span("a", "agent", 1000.0, 1300.0);
+    let more = json!({
+        "max_prompt_gap_minutes": 40.0,
+        "max_generation_minutes": 120.0,
+        "reset_hour": 2,
+        "nudge_thresholds_minutes": [30, 60],
+        "something_newer": { "a": 1 },
+    });
+    body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    let (status, answer) = post(&h.app, "/v1/intervals", body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["state"]["accumulated_minutes"], 5.0);
 }

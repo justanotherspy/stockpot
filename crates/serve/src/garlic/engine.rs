@@ -1,9 +1,17 @@
-//! Pure time-accounting logic, garlic-backend's engine unchanged.
+//! garlic's shared day: when it begins and ends, how the intervals machines
+//! send merge into it, and when to nudge.
+//!
+//! This began as garlic-backend's engine and has changed since: a day follows
+//! a clock that a request can bring with it, a stored day one ahead of the
+//! sender's is kept, and a merge leaves out what is from before the day
+//! began. The event half is gone. Every garlic since 0.3.2 accounts time
+//! itself and sends closed intervals, so the server opens and closes none.
 //!
 //! Every function is synchronous and side-effect free apart from mutating the
 //! `State` it is handed, which lets the storage layer run them inside a locked
-//! read-modify-write critical section. Time is read through the `Clock` trait
-//! so the server clock is the single source of truth across all clients.
+//! read-modify-write critical section. Time is read through the [`Clock`]
+//! trait: the instant is always the server's, the zone is the sender's or the
+//! server's (see [`super::AppState::clock_for`]).
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -13,7 +21,7 @@ use jiff::{
     tz::{Offset, TimeZone},
 };
 
-use super::model::{HISTORY_MAX, HistoryEntry, Interval, Kind, OpenCursor, State, TimeConfig};
+use super::model::{HISTORY_MAX, HistoryEntry, Interval, Kind, State, TimeConfig};
 
 /// Intervals closer than this (seconds) are treated as abutting for coalescing.
 const COALESCE_EPSILON_SECS: f64 = 1.0;
@@ -98,66 +106,6 @@ fn push_interval(intervals: &mut Vec<Interval>, iv: Interval) {
         return;
     }
     intervals.push(iv);
-}
-
-fn take_cursor(state: &mut State, session_id: &str) -> Option<OpenCursor> {
-    state.open.iter().position(|c| c.session_id == session_id).map(|pos| state.open.remove(pos))
-}
-
-fn open_cursor(state: &mut State, session_id: &str, kind: Kind, now: f64) {
-    state.open.retain(|c| c.session_id != session_id);
-    state.open.push(OpenCursor { session_id: session_id.to_string(), kind, start: now });
-}
-
-/// Close `session_id`'s open cursor into an interval, applying the rule for its
-/// stored kind (user gaps over the cap dropped; agent time clamped).
-fn close_cursor(state: &mut State, config: &TimeConfig, session_id: &str, now: f64) {
-    let Some(cursor) = take_cursor(state, session_id) else {
-        return;
-    };
-    let end = match cursor.kind {
-        Kind::User => {
-            let raw_gap = (now - cursor.start) / 60.0;
-            if raw_gap > config.max_prompt_gap_minutes {
-                return;
-            }
-            now
-        }
-        Kind::Agent => {
-            let cap_secs = config.max_generation_minutes * 60.0;
-            cursor.start + (now - cursor.start).min(cap_secs)
-        }
-    };
-    seed_baseline(state, cursor.start);
-    push_interval(
-        &mut state.intervals,
-        Interval { session_id: cursor.session_id, kind: cursor.kind, start: cursor.start, end },
-    );
-}
-
-/// Preserve a pre-interval `accumulated_minutes` as one synthetic agent
-/// interval on the first interval recorded after the backend upgrade.
-fn seed_baseline(state: &mut State, anchor: f64) {
-    if state.intervals.is_empty() && state.accumulated_minutes > 0.0 {
-        let start = anchor - state.accumulated_minutes * 60.0;
-        state.intervals.push(Interval {
-            session_id: "migrated".to_string(),
-            kind: Kind::Agent,
-            start,
-            end: anchor,
-        });
-    }
-}
-
-fn recompute_total(state: &mut State) {
-    // With no intervals yet, leave `accumulated_minutes` untouched: an event
-    // that closed no cursor (or a plain sync with no incoming intervals)
-    // records nothing, and a migrated pre-interval baseline must not be zeroed
-    //: it's seeded into a synthetic interval once a real interval is recorded.
-    if state.intervals.is_empty() {
-        return;
-    }
-    state.accumulated_minutes = breakdown(&state.intervals).total;
 }
 
 /// Source of "now", and of the time zone it is read in: the zone says when a
@@ -265,7 +213,7 @@ impl Clock for ClientClock {
 }
 
 /// Today's tracking date as `YYYY-MM-DD`, shifted so the day rolls over at
-/// `reset_hour` rather than midnight (mirrors `state.py::_current_date`).
+/// `reset_hour` rather than midnight.
 pub fn current_date(reset_hour: u32, clock: &dyn Clock) -> String {
     today(reset_hour, clock).to_string()
 }
@@ -308,49 +256,19 @@ fn floor_of_the_day(state: &State, config: &TimeConfig, clock: &dyn Clock) -> f6
     state.day_began.filter(|began| began.is_finite()).map_or(own, |began| began.min(own))
 }
 
-/// Whether `cursor` is still inside the limit for its kind at `now`. Past it,
-/// the client most likely crashed or the user stepped away.
-fn is_live(cursor: &OpenCursor, config: &TimeConfig, now: f64) -> bool {
-    let limit = match cursor.kind {
-        Kind::Agent => config.max_generation_minutes,
-        Kind::User => config.max_prompt_gap_minutes,
-    };
-    now - cursor.start <= limit * 60.0
-}
-
 /// Apply the daily rollover: if the stored date is not today, archive the
 /// previous day into `history` (when it had recorded time) and reset the daily
 /// fields. Returns `true` if the date changed (so callers can persist).
 ///
-/// A date one day ahead of today is kept: clients may differ in `reset_hour`,
-/// and the one with the later hour must not throw the day away.
-///
-/// A turn or gap that runs across the start of the day is split there. One
-/// past its limit is dropped, as nothing says when it ended.
+/// A date one day ahead of today is kept: clients may differ in `reset_hour`
+/// or in time zone, and the one whose day begins later must not throw the day
+/// away.
 pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
     let today = today(config.reset_hour, clock);
     let stored = state.date.parse::<Date>().ok();
     if stored.is_some_and(|day| day == today || today.tomorrow().is_ok_and(|next| day == next)) {
         return false;
     }
-    let (now, start) = (clock.now_unix(), day_start(config.reset_hour, clock));
-    let mut open = std::mem::take(&mut state.open);
-    open.retain(|c| c.start <= now && is_live(c, config, now));
-    for cursor in open.iter_mut().filter(|c| c.start < start) {
-        seed_baseline(state, cursor.start);
-        push_interval(
-            &mut state.intervals,
-            Interval {
-                session_id: cursor.session_id.clone(),
-                kind: cursor.kind,
-                start: cursor.start,
-                end: start,
-            },
-        );
-        cursor.start = start;
-    }
-    recompute_total(state);
-
     let mut history = std::mem::take(&mut state.history);
     if !state.date.is_empty() && state.accumulated_minutes > 0.0 {
         // A date can end twice, after the clock went back by more than a day.
@@ -367,54 +285,10 @@ pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock)
     *state = State {
         date: today.to_string(),
         history,
-        open,
-        day_began: Some(start),
+        day_began: Some(day_start(config.reset_hour, clock)),
         ..State::default()
     };
     true
-}
-
-/// Open a user-thinking cursor for `session_id` (mirrors `handle_session_start`).
-pub fn apply_session_start(state: &mut State, session_id: &str, clock: &dyn Clock) {
-    open_cursor(state, session_id, Kind::User, clock.now_unix());
-}
-
-/// Close the session's user-thinking interval, open an agent interval, and
-/// return the highest newly-crossed nudge threshold (mirrors `handle_prompt`).
-pub fn apply_prompt(
-    state: &mut State,
-    config: &TimeConfig,
-    session_id: &str,
-    clock: &dyn Clock,
-) -> Option<i64> {
-    let now = clock.now_unix();
-    close_cursor(state, config, session_id, now);
-    open_cursor(state, session_id, Kind::Agent, now);
-    recompute_total(state);
-    check_thresholds(state, config)
-}
-
-/// Close the session's agent interval (clamped) and open a user-thinking
-/// interval (mirrors `handle_stop`).
-pub fn apply_stop(state: &mut State, config: &TimeConfig, session_id: &str, clock: &dyn Clock) {
-    let now = clock.now_unix();
-    close_cursor(state, config, session_id, now);
-    open_cursor(state, session_id, Kind::User, now);
-    recompute_total(state);
-}
-
-/// Finalize the session's in-flight interval and drop its cursor so a killed
-/// session can't leak time into the next one (mirrors `handle_session_end`).
-pub fn apply_session_end(
-    state: &mut State,
-    config: &TimeConfig,
-    session_id: &str,
-    clock: &dyn Clock,
-) {
-    let now = clock.now_unix();
-    close_cursor(state, config, session_id, now);
-    state.open.retain(|c| c.session_id != session_id);
-    recompute_total(state);
 }
 
 /// Return the highest threshold newly crossed this call, marking every
@@ -440,7 +314,6 @@ fn check_thresholds(state: &mut State, config: &TimeConfig) -> Option<i64> {
 
 /// Whether we're in the bedtime window (the hour before `reset_hour`) and
 /// haven't nudged yet. Sets `bedtime_nudge_given` when it fires.
-/// Mirrors `engine.py::check_bedtime`.
 pub fn check_bedtime(state: &mut State, config: &TimeConfig, clock: &dyn Clock) -> bool {
     if state.bedtime_nudge_given {
         return false;
@@ -453,15 +326,13 @@ pub fn check_bedtime(state: &mut State, config: &TimeConfig, clock: &dyn Clock) 
     false
 }
 
-/// Zero the daily timer (mirrors `cli.py::cmd_reset`). History is preserved.
+/// Zero the daily timer. History is preserved, and so is when the day began.
 pub fn reset_daily(state: &mut State) {
     state.accumulated_minutes = 0.0;
     state.nudges_given.clear();
     state.ignored = false;
-    state.last_event_time = 0.0;
     state.bedtime_nudge_given = false;
     state.intervals.clear();
-    state.open.clear();
 }
 
 /// Set or toggle the `ignored` flag; returns the new value.
@@ -480,7 +351,7 @@ pub fn set_ignored(state: &mut State, value: Option<bool>) -> bool {
 /// To stay idempotent under re-pushes (a client always sends its *full* day),
 /// any stored interval whose `session_id` appears in the incoming set is
 /// replaced; intervals from other sessions (i.e. other machines) are kept. The
-/// daily total is then recomputed as the union across everything stored.
+/// daily total is always the union across everything stored.
 ///
 /// A client can still be in yesterday: another time zone, or a later
 /// `reset_hour`. What it sends from before the stored day began is left out
@@ -498,24 +369,20 @@ pub fn merge_intervals(
 ) -> (Option<i64>, bool) {
     if !incoming.is_empty() {
         let sessions: HashSet<&str> = incoming.iter().map(|i| i.session_id.as_str()).collect();
-        let had_some = !state.intervals.is_empty();
         state.intervals.retain(|i| !sessions.contains(i.session_id.as_str()));
         let start = floor_of_the_day(state, config, clock);
         for iv in incoming {
             push_interval(&mut state.intervals, Interval { start: iv.start.max(start), ..iv });
         }
-        if had_some && state.intervals.is_empty() {
-            state.accumulated_minutes = 0.0;
-        }
     }
-    recompute_total(state);
+    state.accumulated_minutes = breakdown(&state.intervals).total;
 
     if !check_nudges {
         return (None, false);
     }
     let crossed = check_thresholds(state, config);
-    // Mirror apply_prompt: only consider bedtime when no threshold fired and
-    // nudging isn't paused (check_bedtime has a once-per-night side effect).
+    // Only consider bedtime when no threshold fired and nudging isn't paused
+    // (check_bedtime has a once-per-night side effect).
     let bedtime = if crossed.is_none() && !state.ignored {
         check_bedtime(state, config, clock)
     } else {
@@ -562,50 +429,14 @@ mod tests {
 
     fn config() -> TimeConfig {
         TimeConfig {
-            max_prompt_gap_minutes: 10.0,
-            max_generation_minutes: 120.0,
             reset_hour: 2,
             nudge_thresholds_minutes: vec![60, 120, 180, 240],
             utc_offset_seconds: None,
         }
     }
 
-    #[test]
-    fn prompt_then_stop_splits_user_and_agent() {
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State::default();
-        apply_session_start(&mut state, "a", &clock);
-        clock.set_unix(base + 180.0); // 3m thinking
-        apply_prompt(&mut state, &config(), "a", &clock);
-        clock.set_unix(base + 300.0); // 2m generation
-        apply_stop(&mut state, &config(), "a", &clock);
-        let b = breakdown(&state.intervals);
-        assert!((b.user - 3.0).abs() < 0.01);
-        assert!((b.agent - 2.0).abs() < 0.01);
-        assert!((state.accumulated_minutes - 5.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn prompt_drops_gap_over_cap() {
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State::default();
-        apply_session_start(&mut state, "a", &clock);
-        clock.set_unix(base + 1800.0); // 30m > cap 10
-        apply_prompt(&mut state, &config(), "a", &clock);
-        assert_eq!(state.accumulated_minutes, 0.0);
-    }
-
-    #[test]
-    fn first_prompt_without_start_only_opens_agent() {
-        let now = 1_710_567_900.0;
-        let clock = FixedClock::new(now);
-        let mut state = State::default();
-        apply_prompt(&mut state, &config(), "a", &clock);
-        assert_eq!(state.accumulated_minutes, 0.0);
-        assert_eq!(state.open.len(), 1);
-        assert_eq!(state.open[0].kind, Kind::Agent);
+    fn interval(session: &str, start: f64, end: f64) -> Interval {
+        Interval { session_id: session.to_string(), kind: Kind::Agent, start, end }
     }
 
     #[test]
@@ -637,74 +468,23 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_baseline_survives_event_without_open_cursor() {
-        // Migrated state (accumulated > 0, no intervals, no cursor). An event
-        // that closes no cursor records no interval and must not zero the
-        // migrated baseline via recompute.
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State { accumulated_minutes: 90.0, ..State::default() };
-        apply_stop(&mut state, &config(), "a", &clock);
-        assert!((state.accumulated_minutes - 90.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn empty_sync_preserves_migrated_baseline() {
-        // A plain sync (no incoming intervals) against a migrated backend state
-        // must not zero the total.
+    fn the_total_is_the_union_of_what_is_stored() {
         let clock = FixedClock::new(1_710_567_900.0);
-        let mut state = State { accumulated_minutes: 75.0, ..State::default() };
-        let (crossed, bedtime) = merge_intervals(&mut state, &config(), vec![], false, &clock);
-        assert_eq!(crossed, None);
-        assert!(!bedtime);
-        assert!((state.accumulated_minutes - 75.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn stop_clamps_generation_time() {
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State::default();
-        apply_session_start(&mut state, "a", &clock);
-        clock.set_unix(base + 60.0); // 1m thinking
-        apply_prompt(&mut state, &config(), "a", &clock); // open agent
-        clock.set_unix(base + 60.0 + 9000.0); // 150m generation, clamps to 120
-        apply_stop(&mut state, &config(), "a", &clock);
-        let b = breakdown(&state.intervals);
-        assert!((b.agent - 120.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn session_end_finalizes_and_drops_cursor() {
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State::default();
-        apply_session_start(&mut state, "a", &clock);
-        clock.set_unix(base + 60.0);
-        apply_prompt(&mut state, &config(), "a", &clock); // open agent
-        clock.set_unix(base + 60.0 + 600.0); // 10m generation
-        apply_session_end(&mut state, &config(), "a", &clock);
-        assert!(state.open.iter().all(|c| c.session_id != "a"));
-        assert!((breakdown(&state.intervals).agent - 10.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn parallel_sessions_union_and_overlap() {
-        let base = 1_710_567_900.0;
-        let clock = FixedClock::new(base);
-        let mut state = State::default();
-        apply_session_start(&mut state, "a", &clock);
-        apply_session_start(&mut state, "b", &clock);
-        clock.set_unix(base + 60.0);
-        apply_prompt(&mut state, &config(), "a", &clock); // user a [0,1]
-        apply_prompt(&mut state, &config(), "b", &clock); // user b [0,1]
-        clock.set_unix(base + 300.0);
-        apply_stop(&mut state, &config(), "a", &clock); // agent a [1,5]
-        clock.set_unix(base + 360.0);
-        apply_stop(&mut state, &config(), "b", &clock); // agent b [1,6]
-        let b = breakdown(&state.intervals);
-        assert!((b.total - 6.0).abs() < 0.01);
-        assert!((b.overlap - 5.0).abs() < 0.01);
+        let now = clock.now_unix();
+        let mut state = State { date: "2026-03-16".to_string(), ..State::default() };
+        let mut merge = |intervals| {
+            merge_intervals(&mut state, &config(), intervals, false, &clock);
+            (state.accumulated_minutes, breakdown(&state.intervals).overlap)
+        };
+        // Two machines over the same six minutes, one a minute late.
+        assert_eq!(merge(vec![interval("a", now - 360.0, now)]), (6.0, 0.0));
+        assert_eq!(merge(vec![interval("b", now - 300.0, now)]), (6.0, 5.0));
+        // Sending nothing changes nothing, and a total with nothing behind it
+        // does not stand.
+        assert_eq!(merge(vec![]), (6.0, 5.0));
+        let mut orphan = State { accumulated_minutes: 75.0, ..State::default() };
+        merge_intervals(&mut orphan, &config(), vec![], false, &clock);
+        assert_eq!(orphan.accumulated_minutes, 0.0);
     }
 
     #[test]
@@ -802,18 +582,19 @@ mod tests {
             accumulated_minutes: 99.0,
             nudges_given: vec![60, 120],
             ignored: true,
-            last_event_time: 123.0,
             bedtime_nudge_given: true,
             history: vec![HistoryEntry { date: "2026-03-15".to_string(), minutes: 10.0 }],
+            intervals: vec![interval("a", 0.0, 5940.0)],
+            day_began: Some(-60.0),
             ..State::default()
         };
         reset_daily(&mut state);
         assert_eq!(state.accumulated_minutes, 0.0);
-        assert!(state.nudges_given.is_empty());
+        assert!(state.nudges_given.is_empty() && state.intervals.is_empty());
         assert!(!state.ignored);
-        assert_eq!(state.last_event_time, 0.0);
         assert!(!state.bedtime_nudge_given);
         assert_eq!(state.history.len(), 1);
+        assert_eq!(state.day_began, Some(-60.0));
     }
 
     #[test]
@@ -825,48 +606,11 @@ mod tests {
         assert!(set_ignored(&mut state, Some(true))); // idempotent set
     }
 
-    #[test]
-    fn set_unix_helper_is_usable() {
-        // guard against dead-code warnings while documenting clock mutability
-        let clock = FixedClock::new(1.0);
-        clock.set_unix(2.0);
-        assert_eq!(clock.now_unix(), 2.0);
-    }
-
     /// 02:20 local time, 20 minutes into 2026-03-16.
     fn just_after_the_reset() -> FixedClock {
         let clock = FixedClock::new(1_710_567_900.0);
         clock.set_local(jiff::civil::date(2026, 3, 16).at(2, 20, 0, 0));
         clock
-    }
-
-    fn interval(session: &str, start: f64, end: f64) -> Interval {
-        Interval { session_id: session.to_string(), kind: Kind::Agent, start, end }
-    }
-
-    #[test]
-    fn a_turn_across_the_reset_is_split_between_the_days() {
-        let clock = just_after_the_reset();
-        let now = clock.now_unix();
-        let open = |kind, start| OpenCursor { session_id: "a".to_string(), kind, start };
-        let mut state = State {
-            date: "2026-03-15".to_string(),
-            accumulated_minutes: 100.0,
-            open: vec![open(Kind::Agent, now - 3000.0)],
-            ..State::default()
-        };
-        assert!(apply_rollover(&mut state, &config(), &clock));
-        assert_eq!(state.history[0].minutes, 130.0);
-        assert_eq!(state.open, vec![open(Kind::Agent, now - 1200.0)]);
-
-        // Past its limit it says nothing about either day.
-        let mut state = State {
-            date: "2026-03-15".to_string(),
-            open: vec![open(Kind::User, now - 3000.0)],
-            ..State::default()
-        };
-        assert!(apply_rollover(&mut state, &config(), &clock));
-        assert!(state.open.is_empty() && state.history.is_empty());
     }
 
     #[test]
