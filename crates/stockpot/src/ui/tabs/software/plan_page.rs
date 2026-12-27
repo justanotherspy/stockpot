@@ -128,8 +128,18 @@ impl<K: Kind> PlanPage<K> {
         }
     }
 
-    /// Looks again. What is shown stays until the new plan is in.
+    /// Looks again, unless a look is already under way: a look can walk whole
+    /// caches, and a key held down would start one a press. What is shown
+    /// stays until the new plan is in.
     fn again(&mut self) {
+        if !self.task.running() {
+            self.task.start(self.look);
+        }
+    }
+
+    /// Looks again even while a look is under way, for after a command: the
+    /// look under way may have seen the machine as it was before.
+    fn afresh(&mut self) {
         self.task.start(self.look);
     }
 
@@ -322,13 +332,13 @@ impl<K: Kind> View for PlanPage<K> {
             // However it ended, the machine may have changed: plan again, and
             // have the rest of the screen look again too.
             Reply::Ran(tag, _) if *tag == K::RUN => {
-                self.again();
+                self.afresh();
                 Act::Refresh
             }
             // Another command of this tab ended. It may have been a restock
             // from the list of commands, so a plan that was made is made again.
             Reply::Ran(..) if !self.task.idle() && !self.elsewhere() => {
-                self.again();
+                self.afresh();
                 Act::None
             }
             _ => Act::None,
@@ -383,9 +393,7 @@ impl<K: Kind> View for PlanPage<K> {
             Some(Do::All) => {
                 if self.task.get().is_none() {
                     // No plan yet to choose from: make one, and say what then.
-                    if !self.task.running() {
-                        self.again();
-                    }
+                    self.again();
                     let then = format!("{}. Press a when it is in.", K::LOOKING);
                     return Act::Say(then, Tone::Plain);
                 }
@@ -634,6 +642,50 @@ pub mod tests {
         // With nothing to choose there is nothing to say.
         let mut page = looked::<Soup>(|| Look::Found(vec!["stock"]), &cx);
         assert!(matches!(press(&mut page, KeyCode::Enter, &cx), Act::Pass));
+    }
+
+    #[test]
+    fn a_look_under_way_is_not_started_again_by_a_key() {
+        use std::{
+            sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+            time::Instant,
+        };
+        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        fn slow() -> Look<Vec<&'static str>> {
+            LOOKS.fetch_add(1, Ordering::SeqCst);
+            while !OPEN.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            Look::Found(vec!["leek"])
+        }
+        /// Waits until that many looks have started, and says how many have.
+        fn started(want: usize) -> usize {
+            let until = Instant::now() + Duration::from_secs(60);
+            while LOOKS.load(Ordering::SeqCst) < want {
+                assert!(Instant::now() < until, "look {want} never started");
+                std::thread::yield_now();
+            }
+            LOOKS.load(Ordering::SeqCst)
+        }
+        let snapshot = Snapshot::default();
+        let cx = tabs::test_cx(&snapshot);
+        let mut page = PlanPage::<Soup>::new(slow);
+        page.shown(&cx);
+        assert_eq!(started(1), 1);
+        // A look can walk whole caches: a key held down does not start one a press.
+        press(&mut page, KeyCode::Char('p'), &cx);
+        press(&mut page, KeyCode::Char('r'), &cx);
+        page.command(0, &cx);
+        page.command(1, &cx);
+        assert!(page.busy());
+        // A command that just ended changed the machine under the look, so
+        // that one does start another.
+        page.reply(&Reply::Ran("soup.run", Some(0)), &cx);
+        assert_eq!(started(2), 2);
+        OPEN.store(true, Ordering::SeqCst);
+        settle(&mut page, &cx);
+        assert_eq!(LOOKS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
