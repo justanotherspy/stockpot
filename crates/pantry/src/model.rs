@@ -278,6 +278,9 @@ pub struct Marketplace {
     pub auto_update: Option<bool>,
     /// The plugins installed from it, by id.
     pub plugins: Vec<String>,
+    /// The plugins it lists, by name, when its list is on this machine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<String>,
 }
 
 /// Which of the three kinds of Markdown file an [`Item`] is.

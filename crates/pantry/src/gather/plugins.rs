@@ -305,6 +305,7 @@ fn marketplaces(
         last_updated: None,
         auto_update: None,
         plugins: Vec::new(),
+        offers: Vec::new(),
     };
     let record = folder.join("known_marketplaces.json");
     match read::object(&record) {
@@ -317,6 +318,12 @@ fn marketplaces(
                 market.last_updated =
                     entry.get("lastUpdated").and_then(Value::as_str).map(one_line);
                 market.auto_update = entry.get("autoUpdate").and_then(Value::as_bool);
+                // Its list, where Claude Code keeps what it fetched. Only read.
+                let kept = entry
+                    .get("installLocation")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| folder.join("marketplaces").join(&name), PathBuf::from);
+                market.offers = offers(&kept);
             }
         }
         Err(why) => problems.push(unreadable(Source::user(record), &why)),
@@ -339,6 +346,24 @@ fn marketplaces(
         }
     }
     found.into_values().collect()
+}
+
+/// The names of the plugins a fetched marketplace lists, in name order.
+/// A list that is not there or does not parse offers nothing.
+fn offers(kept: &Path) -> Vec<String> {
+    let list = read::object(&kept.join(".claude-plugin/marketplace.json")).ok().flatten();
+    let mut names: Vec<String> = list
+        .as_ref()
+        .and_then(|list| list.get("plugins")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|plugin| plugin.get("name")?.as_str())
+        .map(one_line)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The kind of a marketplace's source and where it is, safe to show.
@@ -483,8 +508,29 @@ mod tests {
         assert_eq!((mk.kind.as_str(), mk.location.as_str()), ("github", "dan/mk"));
         assert_eq!(mk.plugins, ["gone@mk", "soup@mk"]);
         assert_eq!(mk.declared.len(), 1);
+        assert!(mk.offers.is_empty(), "its list is not on this machine");
         assert!(!side.known, "named in settings, never fetched");
         assert_eq!(side.location, format!("https://{}@git.example/side.git", mask::MASK));
+    }
+
+    #[test]
+    fn a_fetched_marketplace_says_what_it_offers() {
+        let (_dir, roots) = kitchen();
+        let kept = roots.config.join("plugins/marketplaces/mk");
+        write(
+            &kept.join(".claude-plugin/marketplace.json"),
+            &json!({"name": "mk", "plugins": [
+                {"name": "soup", "source": "./soup"},
+                {"name": "bread\u{1b}[31m", "source": "./bread"},
+                {"source": "./nameless"},
+                {"name": "soup", "source": "./again"},
+            ]}),
+        );
+        let found = find(&roots, &load(&roots));
+        assert_eq!(found.marketplaces[0].offers, ["bread[31m", "soup"], "plain, once each");
+        // A list that does not parse offers nothing, and breaks nothing.
+        std::fs::write(kept.join(".claude-plugin/marketplace.json"), "{ nope").unwrap();
+        assert!(find(&roots, &load(&roots)).marketplaces[0].offers.is_empty());
     }
 
     #[test]
