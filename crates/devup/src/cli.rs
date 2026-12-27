@@ -32,7 +32,7 @@ const USAGE_LINES: [(&str, &str); 8] = [
     ("--list", "show the available modules"),
 ];
 
-/// The rest of what `--help` prints, with `{me}` for the name it was called by.
+/// The rest of what `--help` prints, under the usage lines.
 const HELP: &str = "\
 Options:
       --apply              do it: without this, nothing on the machine changes
@@ -130,7 +130,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
                 return Err(0);
             }
             flag if flag.starts_with('-') => {
-                eprintln!("{0}: unknown flag '{flag}' (see {0} --help)", me());
+                eprintln!("{}: unknown flag '{}' (see {} --help)", me(), plain(flag), typed());
                 return Err(USAGE);
             }
             name => options.names.push(name.to_owned()),
@@ -144,7 +144,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
         None
     };
     if let Some(clash) = clash {
-        eprintln!("{0}: {clash} (see {0} --help)", me());
+        eprintln!("{}: {clash} (see {} --help)", me(), typed());
         return Err(USAGE);
     }
     Ok(options)
@@ -191,7 +191,7 @@ fn list(json: bool, env: &Env) -> Result<()> {
 /// The first of `names` that `manifest` does not have, reported.
 fn unknown(names: &[String], manifest: &Manifest) -> Option<i32> {
     let name = names.iter().find(|name| manifest.get(name).is_none())?;
-    eprintln!("{0}: unknown module '{name}' (see {0} --list)", me());
+    eprintln!("{}: unknown module '{}' (see {} --list)", me(), plain(name), typed());
     Some(USAGE)
 }
 

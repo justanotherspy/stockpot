@@ -595,3 +595,48 @@ fn it_goes_by_the_name_it_was_called_by() {
         assert_eq!(String::from_utf8_lossy(&bad.stderr), want);
     }
 }
+
+/// From the one binary the tool is two words, and a hint says both: a bare
+/// `restock` need not be on the `PATH`.
+#[test]
+fn a_hint_says_what_to_type() {
+    let world = World::new(r#"{"a": {"requires": "sh", "update": ["true"]}}"#, &[]);
+    let pot = world.home("bin").join("stockpot");
+    std::os::unix::fs::symlink(PORT, &pot).unwrap();
+    let said = |args: &[&str]| {
+        let mut command = world.command(&pot, "home", args);
+        command.env("DEVUP_DIR", world.repo()).env("PATH", world.home("empty"));
+        let output = command.output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    for (args, hint) in [
+        (&["--nope"][..], "restock: unknown flag '--nope' (see stockpot restock --help)\n"),
+        (&["--json", "--apply"], "(see stockpot restock --help)\n"),
+        (&["nope"], "restock: unknown module 'nope' (see stockpot restock --list)\n"),
+        (&["--clean", "--apply"], "name what to remove (see stockpot restock --clean)\n"),
+    ] {
+        let (code, stderr) = said(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.ends_with(hint), "{args:?}: {stderr}");
+    }
+}
+
+/// A word of the command line can come from a script or a link somebody was
+/// sent. What it says back is the word without anything that steers a terminal.
+#[test]
+fn a_word_it_does_not_know_is_said_back_plain() {
+    let world = World::new(r#"{"a": {"requires": "sh", "update": ["true"]}}"#, &[]);
+    for (word, want) in [
+        ("--no\u{1b}[2Jpe", "devup: unknown flag '--no[2Jpe' (see devup --help)\n"),
+        (
+            "no\u{1b}]52;c;eA==\u{7}pe",
+            "devup: unknown module 'no]52;c;eA==pe' (see devup --list)\n",
+        ),
+    ] {
+        let mut command = world.command(Path::new(PORT), "home", &[word]);
+        command.env("DEVUP_DIR", world.repo()).env("PATH", world.home("empty"));
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{word:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), want);
+    }
+}

@@ -174,9 +174,10 @@ pub fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> 
     let someone = stdin.is_terminal();
     if apply && names.is_empty() && !someone {
         eprintln!(
-            "{0}: --clean --apply asks about each thing, and nobody is at a terminal to answer: \
-             name what to remove (see {0} --clean)",
-            me()
+            "{}: --clean --apply asks about each thing, and nobody is at a terminal to answer: \
+             name what to remove (see {} --clean)",
+            me(),
+            typed()
         );
         return Ok(2);
     }
