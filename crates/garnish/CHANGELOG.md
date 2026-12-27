@@ -24,6 +24,21 @@ file's section for it. `WORKLOG.md` holds the day-by-day detail.
 - Your own `GIT_ALLOW_PROTOCOL` only narrows the transports of the fetch
   (`file`, `https`, `http`, `ssh`): a list widened for another tool no
   longer lets a `git://` remote start the repository's `core.gitProxy`.
+- Your credential helpers and your `core.sshCommand` are used wherever you
+  keep them. A helper in `~/.config/git/config` beside a `~/.gitconfig`, or
+  given through `GIT_CONFIG_COUNT`, was dropped by the fetch, and an ssh
+  command kept there was replaced by plain `ssh`.
+- Nothing of your git settings is on the fetch's command line any more,
+  where `ps` showed a credential helper's line to everyone on the machine,
+  and a failed fetch is described by its own arguments: `garnish doctor`
+  printed those settings after a timeout. A login written into a remote's
+  address is not shown either.
+- A repository whose own config sets any `credential.*` key is not fetched
+  on the timer, and `garnish doctor` names the key. Keep such a key in your
+  own git config (for one host: `credential.<url>.helper`).
+- The fetch needs git 2.26 or later, the first that says which file a
+  setting comes from. With an older git it is refused and `garnish doctor`
+  says so.
 
 ## 0.3.1 — 2026-09-28 (PLAN Phases 19–23)
 

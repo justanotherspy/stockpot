@@ -1314,9 +1314,12 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   after `--` (a name starting with `-` is refused), and sets
   `SSH_ASKPASS_REQUIRE=force` with `SSH_ASKPASS` a failing program
   (`false`, found as `git` is), since the worker keeps Claude Code's
-  controlling terminal (OpenSSH 8.4+). The ssh command and
-  the credential helpers come from the user's own git settings, never the
-  repository's; hooks, `core.askPass` and `core.alternateRefsCommand` are
+  controlling terminal (OpenSSH 8.4+). The ssh command is the user's own,
+  never the repository's: the last `core.sshCommand` git read outside the
+  repository's files, wherever the user keeps it (`~/.gitconfig`, the XDG
+  file beside it, the system's, `GIT_CONFIG_COUNT`), else `GIT_SSH`, else
+  `ssh`, given as `GIT_SSH_COMMAND` unless the user exports that
+  themselves. Hooks, `core.askPass` and `core.alternateRefsCommand` are
   off, and `core.gitProxy` and `ext::` URLs are no allowed transport,
   whatever the user's own list allows.
   What nothing set from outside takes back refuses the fetch before it
@@ -1325,21 +1328,32 @@ path/validity, cache dir, last worker errors and the glyph grid (§ 7).
   (`git ls-remote --get-url`), and the fetch is not run when the
   repository's own config (scope `local` or `worktree`, files they include)
   holds `remote.<name>.vcs`, an alias named `remote-…`, `credential-…` or
-  `http-…`, any `http.*` key or `remote.<name>.proxy` (`proxyAuthMethod`
-  too), when the remote is a remote group, or when its address has the
-  `<helper>::` form. The `http.*` section and the proxy say how the remote
-  is reached (which proxy, whether the certificate is checked, which
-  address a host name stands for, cookies, headers), and the user's own
-  credential helpers answer over that connection, so only the user's own
-  config may say it. A helper that is not installed is looked up as an
-  alias, a shell command in that file (`git remote-file` and `git
-  remote-ssh` never are installed, and the user's own credential helper may
-  not be); a group's remotes are fetched with their own `uploadpack`. The
-  refusal is the `fetch_error` and names the key; a listing git does not
-  give refuses too. Behind it the fetch's command line sets
+  `http-…`, any `http.*` key, any `credential.*` key or
+  `remote.<name>.proxy` (`proxyAuthMethod` too), when the remote is a
+  remote group, or when its address has the `<helper>::` form. The `http.*`
+  section and the proxy say how the remote is reached (which proxy, whether
+  the certificate is checked, which address a host name stands for,
+  cookies, headers), and the user's own credential helpers answer over that
+  connection, so only the user's own config may say it. A credential helper
+  is a program, and the keys beside it (a user name, `useHttpPath`, what a
+  helper reads from the section itself) say what the user's helpers do. A
+  helper that is not installed is looked up as an alias, a shell command in
+  that file (`git remote-file` and `git remote-ssh` never are installed,
+  and the user's own credential helper may not be); a group's remotes are
+  fetched with their own `uploadpack`. The refusal is the `fetch_error` and
+  names the key; a listing git does not give (a git before 2.26, a failure,
+  another form) refuses too. Behind it the fetch's command line sets
   `help.autocorrect=0` (else any alias with a name near the missing
   helper's is run) and empties the aliases `remote-file`, `remote-ssh`,
   `remote-http` and `remote-https`.
+  The user's own credential helpers and `credential.*` keys are used as git
+  reads them, wherever they are kept: nothing is emptied and named again,
+  and nothing of the user's is on the fetch's command line, which `ps`
+  shows to everyone on the machine. A failure without words from git is
+  described by the fetch's own arguments (`git fetch --quiet … -- origin
+  failed`, or `timed out after N ms`), and a key or a remote in any message
+  is shown without control characters, at most 120 characters of it, and
+  without what an address in it holds before its `@`.
   The partial packs of a fetch that was cut off are removed (Linux).
   A failed fetch records `fetch_error` and `fetch_attempt` without hiding
   local counts and is not retried within `fetch_interval`; a good one
