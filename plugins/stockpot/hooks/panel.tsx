@@ -386,10 +386,8 @@ const TOOLS: { id: keyof typeof PLANS; what: string }[] = [
 
 /** The sous, and the tools that are run from a terminal. Nothing here runs one: a press copies its plan command. */
 async function kitchen($: Engine, shown: Shown) {
-  const { ui, isTerminal } = shown
-  const { Box, Button, Text } = ui
+  const { Box, Button, Text } = shown.ui
   const sous = await readSousNow($)
-  const wide = Math.max(...TOOLS.map(tool => PLANS[tool.id].length))
   return (
     <Box flexDirection="column" gap={1}>
       {sous ? (
@@ -407,11 +405,14 @@ async function kitchen($: Engine, shown: Shown) {
       <Box flexDirection="column">
         <Text weight="semibold">For your terminal</Text>
         <Text dimColor>Each of these prints a plan and changes nothing. Adding {APPLY} there runs it. This panel never does.</Text>
+        {/* The panel is narrow: a command keeps a row to itself, so it is never broken in two. */}
         {TOOLS.map(tool => (
-          <Box key={tool.id} columnGap={1} alignItems="center">
+          <Box key={tool.id} columnGap={1}>
             <Button key={`copy-${tool.id}`} label="Copy" onPress={press => $.ui.copy({ text: PLANS[tool.id], surface: press.surface })} />
-            <Text mono>{isTerminal ? PLANS[tool.id].padEnd(wide) : PLANS[tool.id]}</Text>
-            <Text dimColor wrap="truncate-end">{tool.what}</Text>
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              <Text mono wrap="truncate-end">{PLANS[tool.id]}</Text>
+              <Text dimColor>{tool.what}</Text>
+            </Box>
           </Box>
         ))}
       </Box>
