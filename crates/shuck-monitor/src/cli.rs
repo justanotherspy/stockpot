@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(
             said,
             format!(
-                "shuck monitor 1.2{clean} — running (pid 0, up 0s)\n\nWatching (1):\n  \
+                "shuck monitor 1.2{clean} \u{2014} running (pid 0, up 0s)\n\nWatching (1):\n  \
                  /work/{clean} → o/r on topic{clean} [no open pull request{clean}]\n\nPull \
                  requests (1):\n  o/r#7{clean}  CI running or not started · draft{clean} · \
                  error: GitHub said{clean}\n\n0 event(s) recorded\n"
