@@ -320,13 +320,10 @@ fn existing_files_are_kept() {
     assert!(world.home().join("Documents/plan.txt").exists());
 }
 
-/// Replacing what is there takes --overwrite, and its plan says what would go.
+/// The plan of a restore with --overwrite says what would go, and keeps it.
 #[test]
-fn existing_files_are_replaced_only_when_asked() {
-    let world = furnished();
-    world.freeze(&["--to", "~/safe", "--groups", "documents"]).good();
-    let run = world.home().join("Documents/run.sh");
-    fs::write(&run, "newer").unwrap();
+fn a_plan_to_replace_files_says_which_and_replaces_none() {
+    let (world, run) = changed_since();
     let plan = ["thaw", "documents", "--to", "~", "--overwrite", "--passphrase-stdin"];
     let said = world.run(&plan, PASS).good();
     assert!(said.contains("they are REPLACED by the ones from the backup"), "{said}");
@@ -334,6 +331,13 @@ fn existing_files_are_replaced_only_when_asked() {
     let plan = world.json(&[&plan[..], &["--json"]].concat(), PASS);
     assert_eq!((&plan["overwrite"], &plan["to"]), (&true.into(), &"~".into()));
     assert!(plan["taken"].as_u64().unwrap() > 0 && plan["items"][0] == "documents", "{plan}");
+    assert_eq!(fs::read_to_string(&run).unwrap(), "newer");
+}
+
+/// Replacing what is there takes --overwrite.
+#[test]
+fn existing_files_are_replaced_only_when_asked() {
+    let (world, run) = changed_since();
     world.thaw(&["documents", "--to", "~", "--overwrite"]).good();
     assert_eq!(fs::read_to_string(&run).unwrap(), "#!/bin/sh\n");
 }
@@ -485,14 +489,21 @@ fn a_folder_that_comes_back_is_used_again() {
 }
 
 /// Named again while it is away, the folder is made new: that is how a
-/// person says they mean it.
+/// person says they mean it. The plan decides it, and a backup into a new
+/// folder is what every first backup here is.
 #[test]
 fn a_folder_named_again_while_it_is_away_is_made_new() {
     let world = furnished();
     world.freeze(&["--to", "~/drive/safe", "--groups", "documents"]).good();
     fs::rename(world.home().join("drive"), world.path("unplugged")).unwrap();
-    let said = world.freeze(&["--to", "~/drive/safe"]).good();
-    assert!(said.contains("(new: the first backup makes it)"), "{said}");
+    let said = world.run(&["freeze"], "").good();
+    assert!(said.contains("--apply would stop"), "{said}");
+    let said = world.run(&["freeze", "--to", "~/drive/safe"], "").good();
+    assert!(said.contains("Where        ~/drive/safe (new: the first backup makes it)"), "{said}");
+    assert!(!said.contains("--apply would stop"), "{said}");
+    let plan = world.json(&["freeze", "--to", "~/drive/safe", "--json"], "");
+    assert_eq!(plan["place"]["state"], "new");
+    assert_eq!(plan["blocked"].as_array().unwrap().len(), 0);
 }
 
 /// The passphrase is kept by the system keyring when asked, and then a backup
@@ -511,8 +522,6 @@ fn the_keyring_keeps_the_passphrase_when_asked() {
     assert!(said.contains("Passphrase   kept in the system keyring (secret-tool)"), "{said}");
     let said = world.run(&["freeze", "--apply"], "").good();
     assert!(said.contains("complete and checked"), "{said}");
-    let said = world.run(&["thaw", "--apply", "--to", "~/back"], "").good();
-    assert!(said.contains("Restored and checked"), "{said}");
 
     // It never was an argument, and stockpot wrote it nowhere itself.
     let calls = fs::read_to_string(world.path("keyring.log")).unwrap();
@@ -548,6 +557,15 @@ fn kept_in_the_keyring() -> (World, PathBuf) {
     world.freeze(&["--to", "~/safe", "--groups", "documents", "--keep-passphrase"]).good();
     assert_eq!(fs::read_to_string(&kept).unwrap(), PASS);
     (world, kept)
+}
+
+/// With the passphrase kept, a restore asks nothing either.
+#[test]
+fn a_restore_asks_nothing_when_the_keyring_keeps_the_passphrase() {
+    let (world, _) = kept_in_the_keyring();
+    let said = world.run(&["thaw", "--apply", "--to", "~/back"], "").good();
+    assert!(said.contains("Restored and checked"), "{said}");
+    assert!(world.home().join("back/Documents/plan.txt").exists());
 }
 
 /// What is kept is forgotten when told, and forgetting is a plan first, too.
