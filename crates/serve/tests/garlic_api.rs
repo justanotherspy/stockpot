@@ -576,6 +576,38 @@ async fn a_day_another_machine_ends_is_not_counted_again_in_the_new_one() {
     assert_eq!(body["crossed_threshold"], Value::Null);
 }
 
+/// The same two machines later in the day. The laptop works through its own
+/// reset hour, two at night there and ten in the morning on UTC, in one
+/// session.
+#[tokio::test]
+async fn a_session_that_runs_across_its_own_machines_reset_keeps_its_hours_of_the_shared_day() {
+    let h = server_on_utc(local_at(2026, 3, 16, 3, 0), false);
+    let four = h.clock.now_unix() + 3600.0;
+    let push = |offset_hours: i32, intervals: Value| {
+        let body = json!({ "utc_offset_seconds": offset_hours * 3600, "intervals": intervals });
+        post(&h.app, "/v1/intervals", body)
+    };
+    let night = |start: f64, end: f64| json!([{ "session_id": "night", "kind": "agent", "start": start, "end": end }]);
+    // The cloud begins the 16th.
+    let (_, body) = push(0, json!([])).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+
+    // Ten to ten: the laptop is in its 15th still, and has worked since four.
+    h.set_utc(local_at(2026, 3, 16, 9, 50));
+    let (_, body) = push(-8, night(four, h.clock.now_unix())).await;
+    assert_eq!(body["state"]["date"], "2026-03-16");
+    assert_eq!(body["state"]["accumulated_minutes"], 350.0);
+
+    // Half past ten: the laptop's own 16th began at ten, and its day is what
+    // it has done since. The hours before are still in the shared day.
+    h.set_utc(local_at(2026, 3, 16, 10, 30));
+    for _ in 0..2 {
+        let (_, body) = push(-8, night(four + 6.0 * 3600.0, h.clock.now_unix())).await;
+        assert_eq!(body["state"]["date"], "2026-03-16");
+        assert_eq!(body["state"]["accumulated_minutes"], 380.0);
+    }
+}
+
 #[tokio::test]
 async fn a_client_that_does_not_say_goes_by_the_servers_clock() {
     let h = server_on_utc(local_at(2026, 3, 16, 1, 50), false);

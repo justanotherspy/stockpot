@@ -23,7 +23,7 @@
 //! trait: the instant is always the server's, the zone is the sender's or the
 //! server's (see [`super::AppState::clock_for`]).
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use garlic::{
     day,
@@ -281,13 +281,18 @@ pub fn set_ignored(state: &mut State, value: Option<bool>) -> bool {
 /// already does: two machines are just more sessions to union.
 ///
 /// To stay idempotent under re-pushes (a client always sends its *full* day),
-/// any stored interval whose `session_id` appears in the incoming set is
-/// replaced; intervals from other sessions (i.e. other machines) are kept. The
-/// daily total is always the union across everything stored.
+/// what is stored of a session in the incoming set is replaced, from the first
+/// moment that session's incoming intervals name; intervals from other
+/// sessions (i.e. other machines) are kept. The daily total is always the
+/// union across everything stored.
 ///
-/// A client can still be in yesterday: another time zone, or a later
-/// `reset_hour`. What it sends from before the stored day began is left out
-/// (see `floor_of_the_day`): it is not today's.
+/// A client's own day need not be the stored one: another time zone, or a
+/// later `reset_hour`. While it is still in yesterday, what it sends from
+/// before the stored day began is left out (see `floor_of_the_day`): it is not
+/// today's. Once its own day begins, its full day is what it has done since,
+/// and a session that runs on sends nothing of the hours before. So what is
+/// stored of a session from before the first moment it now names is kept:
+/// those hours are the stored day's, and the sender no longer has them.
 ///
 /// When `check_nudges` is set (a prompt event in synchronous mode) the highest
 /// newly-crossed threshold and the bedtime window are evaluated against the
@@ -300,8 +305,20 @@ pub fn merge_intervals(
     clock: &dyn Clock,
 ) -> (Option<i64>, bool) {
     if !incoming.is_empty() {
-        let sessions: HashSet<&str> = incoming.iter().map(|i| i.session_id.as_str()).collect();
-        state.intervals.retain(|i| !sessions.contains(i.session_id.as_str()));
+        // The first moment each session in the push names.
+        let mut first: HashMap<&str, f64> = HashMap::new();
+        for iv in &incoming {
+            first
+                .entry(iv.session_id.as_str())
+                .and_modify(|at| *at = at.min(iv.start))
+                .or_insert(iv.start);
+        }
+        state.intervals.retain_mut(|stored| {
+            if let Some(&first) = first.get(stored.session_id.as_str()) {
+                stored.end = stored.end.min(first);
+            }
+            stored.end > stored.start
+        });
         let start = floor_of_the_day(state, config, clock);
         for iv in incoming {
             push_interval(&mut state.intervals, Interval { start: iv.start.max(start), ..iv });
@@ -617,6 +634,40 @@ mod tests {
         assert_eq!(state.accumulated_minutes, 40.0);
         assert_eq!(state.date, "2026-03-16");
         assert_eq!(state.history, vec![HistoryEntry { date: "2026-03-15".into(), minutes: 90.0 }]);
+    }
+
+    /// The machine that resets at four works through the night in one session.
+    #[test]
+    fn a_session_that_runs_across_its_own_machines_reset_keeps_its_earlier_hours() {
+        let (two, four) = (config(), TimeConfig { reset_hour: 4, ..config() });
+        // How long before four the night's work was last sent, and the total
+        // at half past four. A second apart or less, the two are stored as one.
+        for (gap, minutes) in [(600.0, 140.0), (0.5, 150.0)] {
+            let clock = FixedClock::new(0.0);
+            // Ten past two: the other machine starts the 16th.
+            let two_o_clock = on_the_16th(&clock, 2, 10) - 600.0;
+            let four_o_clock = two_o_clock + 7200.0;
+            let mut state = State { date: "2026-03-15".to_string(), ..State::default() };
+            assert!(apply_rollover(&mut state, &two, &clock));
+
+            // Just before four this one is in its 15th still, and sends what
+            // it has done since one.
+            on_the_16th(&clock, 3, 59);
+            let night = interval("night", two_o_clock - 3600.0, four_o_clock - gap);
+            merge_intervals(&mut state, &four, vec![night], false, &clock);
+            assert_eq!(state.accumulated_minutes, 120.0 - gap / 60.0, "{gap}");
+
+            // Half past four: its own 16th began at four, and its day is now
+            // what it has done since. What it sent of the two hours before is
+            // still the 16th's, however often it sends the rest.
+            let now = on_the_16th(&clock, 4, 30);
+            for _ in 0..2 {
+                assert!(!apply_rollover(&mut state, &four, &clock));
+                let morning = vec![interval("night", four_o_clock, now)];
+                merge_intervals(&mut state, &four, morning, false, &clock);
+                assert_eq!(state.accumulated_minutes, minutes, "{gap}");
+            }
+        }
     }
 
     /// The machine with the later hour can be the one that starts the day.

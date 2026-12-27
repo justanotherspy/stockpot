@@ -124,8 +124,11 @@ still. A field the server does not read is passed by.
 - `kind` is `agent` (the agent was generating) or `user` (the person was
   reading, thinking or typing). `start` and `end` are Unix seconds.
 - The intervals of a `session_id` replace what the server holds for that
-  session, so a machine sends its whole day each time and sending it twice
-  changes nothing. Sessions it does not name are kept: those are other machines.
+  session from their earliest `start` on, so a machine sends its whole day each
+  time and sending it twice changes nothing. What the server holds of the
+  session from before that is kept: a machine whose own day has just begun no
+  longer sends the hours before, and they are still part of the shared day.
+  Sessions it does not name are kept: those are other machines.
 - The total is the union of everything held, so two agents over the same hour
   are one hour.
 - With `check_nudges`, which garlic sets for a prompt when `GARLIC_SYNC=blocking`,
