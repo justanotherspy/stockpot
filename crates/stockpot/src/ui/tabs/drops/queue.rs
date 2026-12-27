@@ -37,6 +37,9 @@ use crate::{
 const RETRY: &str = "drops.queue.retry";
 /// How wide the senders' names are in the list.
 const NAMES: usize = 16;
+/// The lines a full page needs beside its rows: the head, the gaps and the
+/// words under the list. A pane taller than that has a line of air to spare.
+const AIR: usize = 8;
 
 /// `1 try`, `3 tries`.
 fn tries(tries: u32) -> String {
@@ -258,6 +261,9 @@ impl View for QueuePage {
         let now = (self.source.now)();
         let area = inset(area, 1);
         let width = usize::from(area.width);
+        // A pane with room to spare starts one line down, as the Time pages do.
+        let roomy = usize::from(area.height) > seen.drops.len() + AIR;
+        let (_, area) = top(area, u16::from(roomy));
 
         let (head, body) = top(area, 2);
         let mut title = vec![Span::raw(" ")];

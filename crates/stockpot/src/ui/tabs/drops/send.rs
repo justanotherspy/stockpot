@@ -412,6 +412,9 @@ impl View for SendPage {
             );
         }
 
+        // A pane with room to spare starts one line down, as the Time pages do.
+        let roomy = all.len() + under.len() < usize::from(area.height);
+        let (_, area) = top(area, u16::from(roomy));
         let room = usize::from(area.height);
         if all.len() + under.len() > room {
             // No room for air: the rows first, then what fits of the words.

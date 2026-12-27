@@ -13,7 +13,7 @@ use crate::ui::{
     catalog,
     command::CommandPage,
     kit::{
-        draw::{accent, faint, heading, inset, muted, plain},
+        draw::{accent, faint, heading, inset, muted, plain, top},
         text::fold,
     },
     view::Act,
@@ -96,10 +96,13 @@ pub fn lines(source: &Source, width: usize) -> Vec<Line<'static>> {
 pub fn draw(f: &mut Frame<'_>, area: Rect, source: &Source) {
     let area = inset(area, 2);
     let mut lines = lines(source, usize::from(area.width));
-    if lines.len() > usize::from(area.height) {
+    let room = usize::from(area.height);
+    if lines.len() > room {
         // No room for air: the words go straight under one another.
         lines.retain(|line| line.width() > 0);
     }
+    // A pane with room to spare starts one line down, as the other pages do.
+    let (_, area) = top(area, u16::from(lines.len() < room));
     f.render_widget(Paragraph::new(lines), area);
 }
 
