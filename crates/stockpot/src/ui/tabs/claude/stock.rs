@@ -435,7 +435,18 @@ pub fn run_of(change: &Change, stock: &Stock, tag: &'static str) -> Run {
         .iter()
         .find(|step| step.acts())
         .map_or_else(|| "Change the setup".to_owned(), |step| stock.tilded(&step.title));
-    let mut args = change.words(stock.roots());
+    // A hook in another repository of the look is named by that repository,
+    // or the command would look for it in this one and not find it.
+    let there = match change {
+        Change::RemoveHook { id } => {
+            stock.inventory.hook(id).and_then(|hook| hook.source.project.clone())
+        }
+        _ => None,
+    };
+    let mut args = match there {
+        Some(project) => change.words(&stock.roots().clone().with_project(project)),
+        None => change.words(stock.roots()),
+    };
     args.push("--apply".to_owned());
     Run { title, args, tag, quiet: true, ..Run::default() }
 }
@@ -643,6 +654,32 @@ mod tests {
         // Asking changed nothing.
         let after = std::fs::read_to_string(kitchen.config.join("settings.json")).unwrap();
         assert!(after.contains(r#""soup@mk": true"#), "{after}");
+    }
+
+    #[test]
+    fn a_hook_in_another_repository_is_removed_there() {
+        let kitchen = Kitchen::stocked();
+        let other = kitchen.tmp.path().canonicalize().unwrap().join("work/other");
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        testing::write(
+            &other.join(".claude/settings.json"),
+            &serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo other"}]}]}}),
+        );
+        let mut scene = kitchen.scene();
+        scene.roots = scene.roots.with_repos([other.clone()]);
+        let stock = Stock::of(scene);
+        let hook = stock.inventory.hooks.iter().find(|hook| hook.runs == "echo other").unwrap();
+        let gone = Change::RemoveHook { id: hook.id.clone() };
+        let run = run_of(&gone, &stock, "r");
+        let dir = other.to_string_lossy().into_owned();
+        assert_eq!(run.args, ["pantry", "hook", "remove", &hook.id, "--dir", &dir, "--apply"]);
+        // And from there the command finds it under the same name.
+        let there = pantry::inventory(&stock.roots().clone().with_project(&other));
+        assert!(there.hook(&hook.id).is_some(), "the name holds in its own repository");
+        // One in this repository is named by this one.
+        let here = stock.inventory.hooks.iter().find(|hook| hook.runs == "echo careful").unwrap();
+        let run = run_of(&Change::RemoveHook { id: here.id.clone() }, &stock, "r");
+        assert!(run.args.contains(&kitchen.repo.to_string_lossy().into_owned()), "{:?}", run.args);
     }
 
     #[test]
