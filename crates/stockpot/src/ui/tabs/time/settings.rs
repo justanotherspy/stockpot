@@ -20,7 +20,7 @@ use ratatui::{
 use super::{
     address::short,
     seen::{Backend, Source, Watch},
-    shapes::{ASK_WIDTH, runs, spread, width_of},
+    shapes::{ASK_WIDTH, asked, runs, spread, width_of},
     today::hour,
 };
 use crate::{
@@ -233,7 +233,9 @@ impl Settings {
         let mut lines = if cells(&change) <= ASK_WIDTH {
             vec![change]
         } else {
-            vec![format!("{} now: {was}", setting.name), format!("and then: {will}")]
+            let mut lines = asked(&format!("{} now: {was}", setting.name));
+            lines.extend(asked(&format!("and then: {will}")));
+            lines
         };
         let file = short(&self.watch.paths().config(), ASK_WIDTH.saturating_sub(11));
         lines.push(format!("Written to {file}"));
@@ -345,7 +347,8 @@ fn row(
     };
     let fixed = 2 + NAMES + 2 + values + 2;
     let left = width.saturating_sub(fixed + 1);
-    let about = if left > 12 { pad(about, left) } else { " ".repeat(left) };
+    // A few words of it are a teaser; fewer than that are only noise.
+    let about = if left >= 24 { pad(about, left) } else { " ".repeat(left) };
     Line::from(vec![
         if picked { accent("▌") } else { Span::raw(" ") },
         Span::raw(" "),

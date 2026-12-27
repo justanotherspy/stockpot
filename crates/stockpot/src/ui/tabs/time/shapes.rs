@@ -10,7 +10,7 @@ use ratatui::{
 
 use crate::{
     theme,
-    ui::kit::text::{cells, clip, quoted},
+    ui::kit::text::{cells, fold, quoted},
 };
 
 /// The cell a share of `width` ends at.
@@ -75,9 +75,31 @@ pub fn count(count: usize, one: &str) -> String {
 /// one short instead of folding it.
 pub const ASK_WIDTH: usize = 56;
 
+/// `line` as lines of a question, none wider than [`ASK_WIDTH`]. A line too
+/// long breaks at its spaces, and a word too long for a line of its own is
+/// cut where the line ends: all of it is there, on indented lines.
+pub fn asked(line: &str) -> Vec<String> {
+    if cells(line) <= ASK_WIDTH {
+        return vec![line.to_owned()];
+    }
+    let mut rows = Vec::new();
+    for (at, row) in fold(line, ASK_WIDTH - 2).into_iter().enumerate() {
+        let lead = if at == 0 && !line.starts_with(' ') { "" } else { "  " };
+        let mut held = lead.to_owned();
+        for c in row.chars() {
+            if cells(&held) + cells(c.encode_utf8(&mut [0; 4])) > ASK_WIDTH {
+                rows.push(std::mem::replace(&mut held, "  ".to_owned()));
+            }
+            held.push(c);
+        }
+        rows.push(held);
+    }
+    rows
+}
+
 /// `Runs: stockpot <words>` as the last lines of a question. A command too
 /// long for one line goes on, indented, on the next: broken between its
-/// words, never inside one.
+/// words, and inside one only when it is longer than a line.
 pub fn runs(words: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = "Runs: stockpot".to_owned();
@@ -91,7 +113,7 @@ pub fn runs(words: &[String]) -> Vec<String> {
         line.push_str(&word);
     }
     lines.push(line);
-    lines.iter().map(|line| clip(line, ASK_WIDTH)).collect()
+    lines.iter().flat_map(|line| asked(line)).collect()
 }
 
 /// Whether every line of a question fits its sheet, for the pages' tests.
@@ -184,12 +206,32 @@ mod tests {
             ])),
             ["Runs: stockpot drop --alias 'Ada Lovelace' --", "  'Meet me by the walk-in at four'"]
         );
-        // Whatever comes, no line is wider than the sheet shows.
+        // Whatever comes, no line is wider than the sheet shows, and nothing is lost.
         let endless = "x".repeat(200);
-        for line in runs(&words(&[&endless, "a", &endless, &endless])) {
-            assert!(cells(&line) <= ASK_WIDTH, "{line}");
-        }
-        assert_eq!(runs(&words(&[&endless])).len(), 2);
+        let lines = runs(&words(&[&endless, "a", &endless, &endless]));
+        assert!(fits(&lines), "{lines:?}");
+        assert_eq!(lines.concat().matches('x').count(), 600, "{lines:?}");
+        assert!(lines.iter().skip(1).all(|line| line.starts_with("  ")), "{lines:?}");
+        let nine = "nudge_thresholds_minutes=30,60,90,120,150,180,210,240,300";
+        assert_eq!(
+            runs(&words(&["garlic", "set", nine])),
+            [
+                "Runs: stockpot garlic set",
+                "  nudge_thresholds_minutes=30,60,90,120,150,180,210,240,",
+                "  300"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_line_of_a_question_folds_and_a_short_one_is_left_alone() {
+        assert_eq!(asked("Written to ~/.garlic/config.toml"), ["Written to ~/.garlic/config.toml"]);
+        let long = format!("and then: {} min", "30 60 90 120 150 180 210 240 ".repeat(3).trim());
+        let lines = asked(&long);
+        assert!(fits(&lines) && lines.len() == 2, "{lines:?}");
+        assert!(lines[0].starts_with("and then: 30 60") && lines[1].starts_with("  "), "{lines:?}");
+        assert_eq!(lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" "), long);
+        assert_eq!(asked(""), [""]);
     }
 
     #[test]
