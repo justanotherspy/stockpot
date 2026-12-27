@@ -23,6 +23,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
 };
 
+use super::kit::text;
 use crate::theme;
 
 /// Rows of output kept above what is in sight.
@@ -314,7 +315,16 @@ impl Term {
                         style = style.add_modifier(modifier);
                     }
                 }
-                to.set_symbol(if from.has_contents() { from.contents() } else { " " });
+                // A direction mark rides in the cell of the letter before it.
+                let contents = from.contents();
+                if !from.has_contents() {
+                    to.set_symbol(" ");
+                } else if contents.chars().any(text::steers) {
+                    let kept: String = contents.chars().filter(|c| !text::steers(*c)).collect();
+                    to.set_symbol(if kept.is_empty() { " " } else { &kept });
+                } else {
+                    to.set_symbol(contents);
+                }
                 to.set_style(style);
             }
         }
@@ -601,6 +611,23 @@ mod tests {
             }
         }
         assert_eq!(buffer.cell((5, 5)).unwrap().symbol(), "s");
+    }
+
+    #[test]
+    fn what_a_command_prints_cannot_turn_the_line_round() {
+        // A right-to-left override rides in the cell of the letter before it.
+        let mut term = run("printf 'ab\\342\\200\\256cd'");
+        wait(&mut term);
+        let kept = (0..4).any(|col| {
+            term.parser.screen().cell(0, col).is_some_and(|c| c.contents().contains('\u{202e}'))
+        });
+        assert!(kept, "the emulator no longer keeps the mark: this test proves nothing");
+        let area = Rect::new(0, 0, 20, 2);
+        let mut buffer = Buffer::empty(area);
+        term.draw(&mut buffer, area, false);
+        let row: String =
+            (0..4).map(|x| buffer.cell((x, 0)).unwrap().symbol().to_owned()).collect();
+        assert_eq!(row, "abcd");
     }
 
     #[test]

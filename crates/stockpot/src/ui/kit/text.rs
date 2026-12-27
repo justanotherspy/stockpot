@@ -17,8 +17,27 @@ pub fn styled(text: &str) -> Line<'static> {
     let mut run = String::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        match c {
-            '\x1b' if chars.next_if_eq(&'[').is_some() => {
+        // What follows an ESC, or the one character that says both at once.
+        let lead = match c {
+            '\x1b' => chars.next(),
+            '\u{9b}' => Some('['),
+            '\u{90}' => Some('P'),
+            '\u{98}' => Some('X'),
+            '\u{9d}' => Some(']'),
+            '\u{9e}' => Some('^'),
+            '\u{9f}' => Some('_'),
+            '\t' => {
+                run.push_str("    ");
+                continue;
+            }
+            c if steers(c) => continue,
+            c => {
+                run.push(c);
+                continue;
+            }
+        };
+        match lead {
+            Some('[') => {
                 let mut codes = String::new();
                 let end = loop {
                     match chars.next() {
@@ -34,20 +53,23 @@ pub fn styled(text: &str) -> Line<'static> {
                     style = colour(style, &codes);
                 }
             }
-            // A title or a link: up to BEL, or ESC and a backslash.
-            '\x1b' if chars.next_if_eq(&']').is_some() => {
+            // A title, a link, a picture, a message to the terminal: all of
+            // it, up to BEL or the end of the string.
+            Some(']' | 'P' | 'X' | '^' | '_') => {
                 while let Some(c) = chars.next() {
-                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                    if matches!(c, '\x07' | '\u{9c}')
+                        || (c == '\x1b' && chars.next_if_eq(&'\\').is_some())
+                    {
                         break;
                     }
                 }
             }
-            '\x1b' => {
+            // A character set and its like: marks, then the letter that ends it.
+            Some('\x20'..='\x2f') => {
+                while chars.next_if(|c| matches!(c, '\x20'..='\x2f')).is_some() {}
                 chars.next();
             }
-            '\t' => run.push_str("    "),
-            c if c.is_control() => {}
-            c => run.push(c),
+            _ => {}
         }
     }
     if !run.is_empty() {
@@ -176,13 +198,22 @@ pub fn pad(text: &str, width: usize) -> String {
     text
 }
 
-/// Text from outside with nothing in it that moves the cursor or changes
-/// colour: one line, control characters gone.
+/// Text from outside with nothing in it that moves the cursor, changes
+/// colour or turns the reading direction round: one line, control
+/// characters and direction marks gone.
 pub fn plain(text: &str) -> String {
     text.chars()
         .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
-        .filter(|c| !c.is_control())
+        .filter(|c| !steers(*c))
         .collect()
+}
+
+/// Whether a character acts on the terminal or on the text around it
+/// instead of being drawn: a control character, or one of the marks that
+/// reorder a line (a file named `gpj.exe` can be made to read `exe.jpg`).
+pub fn steers(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// How long ago, in the largest unit that fits: `40 s`, `3 min`, `2 h`, `5 days`.
@@ -291,6 +322,23 @@ mod tests {
     }
 
     #[test]
+    fn no_sequence_leaves_its_insides_behind_as_text() {
+        // A character set (what `tput sgr0` sends), a picture, a message to
+        // the terminal, a string nobody ends.
+        assert_eq!(text(&styled("a\x1b(Bb\x1b(0c")), "abc");
+        assert_eq!(text(&styled("a\x1bPq#0;2;0;0;0\x1b\\b")), "ab");
+        assert_eq!(text(&styled("a\x1b_payload\x1b\\b\x1b^more\x07c\x1bXs\u{9c}d")), "abcd");
+        assert_eq!(text(&styled("a\x1b]0;title")), "a");
+        assert_eq!(text(&styled("a\x1b")), "a");
+        // The same in one character each.
+        let line = styled("a\u{9b}31mb\u{9d}0;title\u{9c}c\u{90}q\u{9c}d");
+        assert_eq!(text(&line), "abcd");
+        assert_eq!(line.spans[1].style.fg, Some(Color::Indexed(1)));
+        // And nothing turns the line round.
+        assert_eq!(text(&styled("photo\u{202e}gpj.exe")), "photogpj.exe");
+    }
+
+    #[test]
     fn a_line_drawn_over_itself_shows_its_last_version() {
         assert_eq!(text(&styled("10%\r50%\r100%\n")), "100%");
     }
@@ -322,6 +370,8 @@ mod tests {
     #[test]
     fn text_from_outside_cannot_move_the_cursor() {
         assert_eq!(plain("a\x1b[2Jb\nc\td\x07"), "a[2Jb c d");
+        // A name that reads backwards from here on is still its letters.
+        assert_eq!(plain("photo\u{202e}gpj.exe\u{2066}\u{200f}"), "photogpj.exe");
     }
 
     #[test]
