@@ -136,6 +136,13 @@ const SKIM_APPROVE: Field = field("approve", Kind::Switch("--approve"), "approve
 const SKIM_MERGE: Field =
     field("merge", Kind::Choice("--merge", &["no", "squash", "merge", "rebase"]), "merge it");
 const SKIM_COMMENT: Field = field("comment", Kind::Text("--comment"), "comment with this text");
+const SKIM_REVIEW: Field = field(
+    "review",
+    Kind::Choice("--review", &["no", "comment", "approve", "request-changes"]),
+    "submit a review, with the comments on lines kept in the Repos tab",
+);
+const SKIM_SUMMARY: Field =
+    field("summary", Kind::Text("--summary"), "with a review: its own text");
 const SKIM_FIXES: Field = field(
     "checks",
     Kind::Many(Some("--fix"), fixable),
@@ -672,6 +679,8 @@ pub const ENTRIES: &[Entry] = &[
             SKIM_PULL,
             field("diff", Kind::Switch("--diff"), "the patches too"),
             SKIM_APPROVE,
+            SKIM_REVIEW,
+            SKIM_SUMMARY,
             SKIM_MERGE,
             SKIM_COMMENT,
             JSON,
@@ -682,10 +691,18 @@ pub const ENTRIES: &[Entry] = &[
             REPOS,
             "Act on a pull request",
             &["skim", "pr", "--apply"],
-            "Approve, merge or comment. It is read again first; nothing is sent if it moved.",
-            &[SKIM_PULL, SKIM_EXPECT, SKIM_APPROVE, SKIM_MERGE, SKIM_COMMENT],
+            "Approve, review, merge or comment. It is read again first; nothing is sent if it moved.",
+            &[
+                SKIM_PULL,
+                SKIM_EXPECT,
+                SKIM_APPROVE,
+                SKIM_REVIEW,
+                SKIM_SUMMARY,
+                SKIM_MERGE,
+                SKIM_COMMENT,
+            ],
         ),
-        "Send this to GitHub? An approval, a merge or a comment is not taken back from here.",
+        "Send this to GitHub? An approval, a review, a merge or a comment is not taken back from here.",
         &[],
     ),
     show(
