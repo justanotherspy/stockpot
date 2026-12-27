@@ -126,6 +126,65 @@ pub(crate) fn remove(doc: Option<&Value>, keys: &[&str]) -> Option<Op> {
     Some(Op { before: Some(mask::json(doc?.pointer(&at)?)), pointer: at, after: None })
 }
 
+/// The changes that turn `before` into `after`, a key at a time. A key of
+/// the top level whose value is a map on both sides is compared a level
+/// further down, so that one event of `hooks` or one key of `statusLine`
+/// is one change and the rest of the map is not named at all. With no file
+/// before, the whole document is the one change.
+pub(crate) fn diff(before: Option<&Value>, after: &Value) -> Vec<Op> {
+    let (Some(Value::Object(was)), Value::Object(will)) = (before, after) else {
+        return if before == Some(after) {
+            Vec::new()
+        } else {
+            vec![Op {
+                pointer: String::new(),
+                before: before.map(mask::json),
+                after: Some(after.clone()),
+            }]
+        };
+    };
+    let mut ops = Vec::new();
+    level(was, will, &[], true, &mut ops);
+    ops
+}
+
+/// One map against another, at `way`; `deeper` says whether a map under a
+/// key is taken apart as well.
+fn level(
+    was: &Map<String, Value>,
+    will: &Map<String, Value>,
+    way: &[&str],
+    deeper: bool,
+    ops: &mut Vec<Op>,
+) {
+    let at = |key: &str| {
+        let keys: Vec<&str> = way.iter().copied().chain([key]).collect();
+        pointer(&keys)
+    };
+    for (key, old) in was {
+        match (old, will.get(key)) {
+            (_, None) => {
+                ops.push(Op { pointer: at(key), before: Some(mask::json(old)), after: None })
+            }
+            (old, Some(new)) if old == new => {}
+            (Value::Object(old), Some(Value::Object(new))) if deeper => {
+                let inner: Vec<&str> = way.iter().copied().chain([key.as_str()]).collect();
+                level(old, new, &inner, false, ops);
+            }
+            (old, Some(new)) => ops.push(Op {
+                pointer: at(key),
+                before: Some(mask::json(old)),
+                after: Some(new.clone()),
+            }),
+        }
+    }
+    for (key, new) in will {
+        if !was.contains_key(key) {
+            ops.push(Op { pointer: at(key), before: None, after: Some(new.clone()) });
+        }
+    }
+}
+
 /// The value under one key of a map, or one index of a list.
 fn child<'a>(at: &'a Value, key: &str) -> Option<&'a Value> {
     match at {
@@ -232,12 +291,19 @@ impl Style {
 /// is there is first copied to a backup beside it, whose path is returned.
 /// A link is followed, so the file it leads to is the one replaced.
 ///
+/// `seen` is what the file held when the new contents were worked out
+/// (`None`: there was no file). It is read again at the start and once
+/// more just before the rename, and when it holds anything else nothing is
+/// replaced: somebody else wrote it in between, and their change stays.
+///
 /// # Errors
 ///
-/// A sentence when a folder cannot be made or a file cannot be written.
+/// A sentence when a folder cannot be made, a file cannot be written, or
+/// the file is no longer what was seen.
 pub(crate) fn replace(
     path: &Path,
     contents: &[u8],
+    seen: Option<&[u8]>,
     stamp: u64,
     backup: bool,
 ) -> Result<Option<PathBuf>, String> {
@@ -249,10 +315,24 @@ pub(crate) fn replace(
     let name = target.file_name().ok_or_else(|| format!("{} has no name", target.display()))?;
     let old = std::fs::metadata(&target).ok();
     let mode = old.as_ref().map(mode_of);
+    let moved = || {
+        format!(
+            "{} was changed by something else just now, so it is left alone. Make a new plan.",
+            target.display()
+        )
+    };
+    let unchanged = || match std::fs::read(&target) {
+        Ok(now) => Ok(seen == Some(now.as_slice())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(seen.is_none()),
+        Err(e) => Err(said("read", &target, e)),
+    };
+    if !unchanged()? {
+        return Err(moved());
+    }
 
     let mut kept = None;
     if let (Some(_), true) = (&old, backup) {
-        let was = std::fs::read(&target).map_err(|e| said("read", &target, e))?;
+        let was = seen.unwrap_or_default();
         let copy = (0..100_u32)
             .map(|n| {
                 let mut name = name.to_os_string();
@@ -265,7 +345,7 @@ pub(crate) fn replace(
             })
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| format!("too many backups beside {}", target.display()))?;
-        write_new(&copy, &was, mode).map_err(|e| said("write", &copy, e))?;
+        write_new(&copy, was, mode).map_err(|e| said("write", &copy, e))?;
         kept = Some(copy);
     }
 
@@ -274,11 +354,17 @@ pub(crate) fn replace(
     let temp = dir.join(temp);
     // A stale one from a run that died is ours to take away.
     let _ = std::fs::remove_file(&temp);
+    // The last look: what is renamed over is what the contents were made from.
     let written = write_new(&temp, contents, mode)
-        .and_then(|()| std::fs::rename(&temp, &target))
-        .map_err(|e| said("write", &target, e));
+        .map_err(|e| said("write", &target, e))
+        .and_then(|()| if unchanged()? { Ok(()) } else { Err(moved()) })
+        .and_then(|()| std::fs::rename(&temp, &target).map_err(|e| said("write", &target, e)));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
+        // A backup of a file that was not replaced after all is only clutter.
+        if let Some(copy) = &kept {
+            let _ = std::fs::remove_file(copy);
+        }
     }
     written?;
     // The rename is on disk once its folder is.
@@ -459,7 +545,7 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let backup = replace(&path, b"new", 42, true).unwrap().unwrap();
+        let backup = replace(&path, b"new", Some(b"old"), 42, true).unwrap().unwrap();
         assert_eq!(backup, dir.path().canonicalize().unwrap().join("settings.json.bak-42"));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
@@ -467,7 +553,7 @@ mod tests {
             assert_eq!(std::fs::metadata(file).unwrap().permissions().mode() & 0o777, 0o600);
         }
         // A second backup in the same second does not overwrite the first.
-        let second = replace(&path, b"newer", 42, true).unwrap().unwrap();
+        let second = replace(&path, b"newer", Some(b"new"), 42, true).unwrap().unwrap();
         assert!(second.ends_with("settings.json.bak-42-1"));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
         // Nothing is left behind.
@@ -483,14 +569,63 @@ mod tests {
     fn a_new_file_gets_its_folder_and_a_link_is_followed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("repo/.claude/settings.local.json");
-        assert_eq!(replace(&path, b"{}", 1, true).unwrap(), None, "nothing to back up");
+        assert_eq!(replace(&path, b"{}", None, 1, true).unwrap(), None, "nothing to back up");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         let real = dir.path().join("dotfiles.json");
         std::fs::write(&real, "{}").unwrap();
         let link = dir.path().join("link.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        replace(&link, b"{\"a\":1}", 1, false).unwrap();
+        replace(&link, b"{\"a\":1}", Some(b"{}"), 1, false).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\":1}");
+    }
+
+    #[test]
+    fn a_file_somebody_else_wrote_in_between_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "theirs").unwrap();
+        let why = replace(&path, b"mine", Some(b"what I read"), 7, true).unwrap_err();
+        assert!(why.contains("left alone"), "{why}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+        // A file that appeared where none was seen is somebody's too.
+        assert!(replace(&path, b"mine", None, 7, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["settings.json"], "no backup and no temporary file is left");
+    }
+
+    #[test]
+    fn a_diff_names_only_the_keys_that_differ() {
+        let before = json!({
+            "model": "x",
+            "statusLine": {"type": "command", "command": "garnish", "padding": 1},
+            "hooks": {"Stop": [1], "Other": [2]},
+            "gone": true
+        });
+        let after = json!({
+            "model": "x",
+            "statusLine": {"type": "command", "command": "stockpot line", "padding": 1},
+            "hooks": {"Other": [2], "SessionEnd": [3]},
+            "new": {"a": 1}
+        });
+        let ops = diff(Some(&before), &after);
+        let places: Vec<&str> = ops.iter().map(|op| op.pointer.as_str()).collect();
+        assert_eq!(
+            places,
+            ["/statusLine/command", "/hooks/Stop", "/hooks/SessionEnd", "/gone", "/new"]
+        );
+        let mut doc = Some(before);
+        for op in &ops {
+            carry_out(&mut doc, op).unwrap();
+        }
+        assert_eq!(doc.unwrap(), after);
+        assert!(diff(Some(&after), &after).is_empty());
+        // No file: the whole document is the change.
+        let whole = diff(None, &after);
+        assert_eq!((whole.len(), whole[0].pointer.as_str()), (1, ""));
     }
 }

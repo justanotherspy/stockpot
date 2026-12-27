@@ -140,7 +140,7 @@ fn rewrite(
     }
     let doc = doc.ok_or_else(|| format!("{} would be left empty", shown(file)))?;
     let style = bytes.as_deref().map_or_else(Style::default, Style::of);
-    edit::replace(file, &style.render(&doc)?, stamp, backup)
+    edit::replace(file, &style.render(&doc)?, bytes.as_deref(), stamp, backup)
 }
 
 /// What a command said and how it ended.
