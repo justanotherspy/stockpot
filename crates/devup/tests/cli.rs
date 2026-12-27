@@ -149,7 +149,7 @@ fn the_built_in_plan_on_a_bare_machine() {
     command.env("PATH", world.home("empty"));
     let items: Value = serde_json::from_str(&ran(&world, command).stdout).unwrap();
     let items = items.as_array().unwrap();
-    assert_eq!(items.len(), 31);
+    assert_eq!(items.len(), 30);
     let due: Vec<&str> = items
         .iter()
         .filter(|item| item["state"] == "due")

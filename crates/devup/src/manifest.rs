@@ -278,7 +278,7 @@ mod tests {
         let manifest = embedded();
         let parsed: Vec<&str> = manifest.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(parsed, names);
-        assert_eq!(names.len(), 31);
+        assert_eq!(names.len(), 30);
         for (name, entry) in raw {
             let entry = entry.as_object().unwrap();
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
@@ -299,6 +299,21 @@ mod tests {
             }
             if let Some(cadence) = entry.get("cadence") {
                 assert!(crate::format::cadence_seconds(cadence.as_str().unwrap()).is_some());
+            }
+        }
+    }
+
+    /// After `stockpot link` these names are stockpot itself, which Homebrew or
+    /// cargo upgrades as one. A module that asks one of them to upgrade itself
+    /// is refused by it, and so fails on every run.
+    #[test]
+    fn no_module_asks_stockpot_to_upgrade_itself() {
+        let own = ["stockpot", "garlic", "garnish", "shuck", "restock", "devup"];
+        for module in &embedded().modules {
+            assert!(!own.contains(&module.name.as_str()), "{}", module.name);
+            for command in &module.update {
+                let tool = command.split_whitespace().next().unwrap_or_default();
+                assert!(!own.contains(&tool), "{}: {command}", module.name);
             }
         }
     }

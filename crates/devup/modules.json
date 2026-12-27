@@ -105,10 +105,6 @@
     "requires": "gh",
     "update": ["gh extension list | grep -q . || exit 90", "gh extension upgrade --all"]
   },
-  "shuck": {
-    "description": "shuck PR/CI triage CLI",
-    "update": ["shuck upgrade"]
-  },
   "sprite": {
     "description": "Sprites CLI",
     "update": ["sprite upgrade"]
