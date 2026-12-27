@@ -21,6 +21,8 @@ use ureq::{
 
 use crate::target;
 
+mod paging;
+
 const API: &str = "https://api.github.com";
 /// The most of one response body that is read: whole job logs can be large.
 const MAX_BODY: u64 = 512 * 1024 * 1024;
@@ -441,22 +443,10 @@ impl Client {
         Ok(serde_json::from_slice(&body(&mut resp)?)?)
     }
 
-    /// GETs every page of a listing, joining the arrays found at `list`.
+    /// GETs every page of a listing, joining the arrays found at `list`. A
+    /// listing with more pages than the budget in `paging` is an error.
     pub(crate) fn pages(&self, path: &str, list: &str) -> Result<Vec<Value>> {
-        let mut out = Vec::new();
-        let mut url = format!("{}{path}", self.base);
-        loop {
-            let mut resp = self.get(&url)?;
-            let next = next_link(&resp).filter(|n| self.is_ours(n) && *n != url);
-            let mut v: Value = serde_json::from_slice(&body(&mut resp)?)?;
-            if let Some(Value::Array(page)) = v.pointer_mut(list) {
-                out.append(page);
-            }
-            match next {
-                Some(n) => url = n,
-                None => return Ok(out),
-            }
-        }
+        self.every_page(path, list)
     }
 
     /// POSTs a GraphQL query and answers its `data`.
@@ -871,13 +861,18 @@ impl Client {
         Ok(all)
     }
 
-    /// Every tag of a repository with the commit it resolves to.
+    /// The tags of a repository with the commit each resolves to: the first
+    /// 2,000 GitHub lists, which is every tag of all but a few repositories.
     ///
     /// # Errors
     /// When a call fails.
     pub fn list_action_tags(&self, owner: &str, repo: &str) -> Result<Vec<ActionTag>> {
-        let all = self
-            .pages(&format!("/repos/{owner}/{repo}/tags?per_page=100"), "")
+        let (all, _) = self
+            .pages_within(
+                &format!("/repos/{owner}/{repo}/tags?per_page=100"),
+                "",
+                paging::TAG_PAGES,
+            )
             .wrap_err_with(|| format!("list tags for {owner}/{repo}"))?;
         Ok(all
             .iter()
