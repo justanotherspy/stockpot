@@ -366,7 +366,9 @@ impl<'a> Drafts<'a> {
             Err(why) => return Step::new(title, How::Refused { why }),
         };
         let ops = edit::diff(before.as_ref(), after);
-        if ops.is_empty() {
+        // A file that is not there and one that holds nothing say the same.
+        let empty = before.is_none() && after.as_object().is_some_and(serde_json::Map::is_empty);
+        if ops.is_empty() || empty {
             return Step::nothing(title, "It is so already.");
         }
         let made = before.is_none();
@@ -1331,5 +1333,60 @@ mod tests {
         // The last hook there is: the whole block, and nothing above it.
         let single = json!({"model": "opus", "hooks": {"Stop": [{"matcher": "x", "hooks": [{"command": "a"}]}]}});
         assert_eq!(goes(["hooks", "Stop", "0", "hooks", "0"], &single), "/hooks");
+    }
+
+    #[test]
+    fn drafts_follow_on_from_each_other_and_name_only_what_differs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("cfg");
+        std::fs::create_dir_all(&config).unwrap();
+        let roots = Roots::at(&config, tmp.path());
+        let file = config.join("settings.json");
+        let mut drafts = Drafts::new(&roots);
+
+        // No file, and nothing to put in one: no step that does anything.
+        assert_eq!(drafts.doc(&file), Ok(None));
+        let none = drafts.step("Nothing", &file, &json!({}));
+        assert!(matches!(none.how, How::Nothing { .. }), "{none:?}");
+
+        // The first step makes the file, whole.
+        let first = drafts.step("Model", &file, &json!({"model": "opus"}));
+        let How::Edit { hash, ops, .. } = &first.how else { panic!("{first:?}") };
+        assert!(hash.is_none(), "there was no file to hash");
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops.first().unwrap().pointer, "");
+        assert!(first.undo.as_deref().is_some_and(|undo| undo.starts_with("Delete ")));
+
+        // The second sees what the first leaves, and names its own key only.
+        assert_eq!(drafts.doc(&file), Ok(Some(json!({"model": "opus"}))));
+        let wanted = json!({"model": "opus", "statusLine": {"type": "command", "command": "x"}});
+        let second = drafts.step("Line", &file, &wanted);
+        let How::Edit { ops, .. } = &second.how else { panic!("{second:?}") };
+        assert_eq!(ops.iter().map(|op| op.pointer.as_str()).collect::<Vec<_>>(), ["/statusLine"]);
+        assert!(std::fs::read_dir(&config).unwrap().next().is_none(), "planning writes nothing");
+
+        // Asking for what is there already is no step.
+        let same = drafts.step("Again", &file, &wanted);
+        assert!(matches!(same.how, How::Nothing { .. }), "{same:?}");
+    }
+
+    #[test]
+    fn a_draft_of_a_file_that_does_not_parse_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::at(tmp.path(), tmp.path());
+        let file = tmp.path().join("settings.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        let mut drafts = Drafts::new(&roots);
+        let step = drafts.step("Model", &file, &json!({"model": "opus"}));
+        assert!(matches!(step.how, How::Refused { .. }), "{step:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn a_claude_step_without_claude_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::at(tmp.path(), tmp.path());
+        let step = claude_step("List", &["plugin", "list"], &roots);
+        assert!(matches!(step.how, How::Refused { .. }), "{step:?}");
     }
 }

@@ -52,5 +52,6 @@ pub use self::{
         StatusLine, Switch,
     },
     plan::{Drafts, How, Plan, Risk, Step, claude_step, plan},
+    render::{tilde, tilded},
     roots::{CONFIG_DIR_ENV, Env, REPO_DEPTH, Roots, find_program, repo_root, repos_under},
 };

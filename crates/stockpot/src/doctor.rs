@@ -146,9 +146,10 @@ pub fn claude_code(scene: &Scene, inventory: &Inventory) -> Vec<Check> {
             "counting",
             "the stockpot plugin and the garlic plugin are both on, so the time is counted twice (stockpot setup plans switching garlic's off)".into(),
         )
+    } else if state("time") != State::Done {
+        (Mark::Note, "counting", "nothing counts the time yet".into())
     } else {
         let by = match found.way {
-            _ if state("time") != State::Done => "nothing yet",
             Way::Plugin => "the plugin",
             Way::Hooks => "the classic hooks",
         };
@@ -189,6 +190,11 @@ pub fn claude_code(scene: &Scene, inventory: &Inventory) -> Vec<Check> {
 
     all.push(match state("mcp") {
         State::Done => (Mark::Good, "mcp", detail("mcp")),
+        _ if found.way == Way::Plugin => (
+            Mark::Note,
+            "mcp",
+            "not there yet: it comes with the plugin (stockpot setup shows the plan)".into(),
+        ),
         _ => (Mark::Note, "mcp", format!("{} (stockpot setup --mcp plans it)", detail("mcp"))),
     });
 
@@ -278,7 +284,7 @@ mod tests {
         let (mark, detail) = of(&all, "settings");
         assert_eq!(mark, Mark::Note);
         assert!(detail.ends_with("(stockpot setup shows the plan)"), "{detail}");
-        assert_eq!(of(&all, "counting").0, Mark::Good);
+        assert_eq!(of(&all, "counting").0, Mark::Note);
         assert_eq!(of(&all, "trust").0, Mark::Note);
         assert_eq!(of(&all, "github").0, Mark::Bad, "no token is the one thing broken");
         // Looking wrote nothing.

@@ -165,8 +165,9 @@ fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// A path with the home directory written as `~`.
-fn tilde(path: &Path, roots: &Roots) -> String {
+/// A path with the home directory written as `~`, safe to print.
+#[must_use]
+pub fn tilde(path: &Path, roots: &Roots) -> String {
     roots
         .home
         .as_deref()
@@ -174,8 +175,11 @@ fn tilde(path: &Path, roots: &Roots) -> String {
         .map_or_else(|| shown(path), |rest| format!("~/{}", shown(rest)))
 }
 
-/// A sentence with the home directory in its paths written as `~`.
-fn tilded(text: &str, roots: &Roots) -> String {
+/// A sentence with the home directory in its paths written as `~`. Only
+/// where a path starts: a longer path that has the home directory in its
+/// middle is left as it is.
+#[must_use]
+pub fn tilded(text: &str, roots: &Roots) -> String {
     let Some(home) = roots.home.as_deref().map(shown).filter(|home| home.len() > 1) else {
         return text.to_owned();
     };

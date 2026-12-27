@@ -206,12 +206,7 @@ fn resolve(path: PathBuf) -> PathBuf {
 /// A path as it is said to a person: home as `~`, and nothing in it that
 /// could draw on a terminal.
 fn shown(path: &Path, roots: &Roots) -> String {
-    let short = roots
-        .home
-        .as_deref()
-        .and_then(|home| path.strip_prefix(home).ok())
-        .map_or_else(|| path.display().to_string(), |rest| format!("~/{}", rest.display()));
-    one_line(&short)
+    pantry::tilde(path, roots)
 }
 
 /// Which of the two ways keeps the time and watches CI.
@@ -287,7 +282,7 @@ impl Item {
                 }
             }
             self.would.push(one_line(&step.title));
-            self.would.extend(step.how_lines().iter().map(|line| format!("  {}", clip(line))));
+            self.would.extend(step.how_lines().iter().map(|line| format!("  {line}")));
             self.would.extend(step.notes.iter().map(|note| format!("  note: {}", one_line(note))));
         }
         self
@@ -322,6 +317,15 @@ pub struct Survey {
 }
 
 impl Survey {
+    /// The same, with home written as `~` in what each line would do and
+    /// a long value cut short.
+    fn tidied(mut self, roots: &Roots) -> Self {
+        for line in self.items.iter_mut().flat_map(|item| item.would.iter_mut()) {
+            *line = clip(&pantry::tilded(line, roots));
+        }
+        self
+    }
+
     /// How many lines `--apply` would put in place.
     #[must_use]
     pub fn missing(&self) -> usize {
@@ -488,7 +492,7 @@ pub fn survey(scene: &Scene, inventory: &Inventory, options: &Options) -> Survey
 
     let items = vec![binary_item(scene), claude_item(scene), time, line, mcp, token_item(scene)];
     let steps = commands.into_iter().chain(edits).collect();
-    Survey { way, why, items, steps, notes }
+    Survey { way, why, items, steps, notes }.tidied(roots)
 }
 
 /// Which way, and why.
@@ -832,6 +836,7 @@ fn removal(scene: &Scene, inventory: &Inventory) -> Survey {
         steps,
         notes,
     }
+    .tidied(roots)
 }
 
 /// `stockpot setup`: print the checklist and the plan, and with `--apply`
@@ -919,6 +924,7 @@ fn print(found: &Survey, options: &Options, out: &mut impl Write) -> Result<()> 
         };
         writeln!(out, "{mark} {}. {:<17} {}", at.saturating_add(1), item.name, item.detail)?;
         let lead = match item.state {
+            State::Missing if options.apply => "doing:",
             State::Missing => "--apply would:",
             State::ByHand => "yours to do:",
             State::Done | State::Optional => "",
@@ -940,8 +946,8 @@ fn print(found: &Survey, options: &Options, out: &mut impl Write) -> Result<()> 
     let plan = found.plan();
     let hand = match found.by_hand() {
         0 => String::new(),
-        1 => " One line is yours to do.".to_owned(),
-        n => format!(" {n} lines are yours to do."),
+        1 => "\nOne line is yours to do.".to_owned(),
+        n => format!("\n{n} lines are yours to do."),
     };
     match (plan.refused(), plan.acts()) {
         (Some(why), _) => writeln!(
@@ -1656,9 +1662,8 @@ mod tests {
         assert_eq!(kitchen.beside(), ["settings.json"], "no backup, no temporary file");
         assert!(said.contains("Nothing is changed now"), "{said}");
         // The file and each key, and the command that does it.
-        let file = format!("edit  {}", kitchen.scene.settings.display());
         for part in [
-            file.as_str(),
+            "edit  ~/cfg/settings.json",
             "/hooks: nothing ->",
             r#""command":"stockpot hook session-start""#,
             r#"/statusLine: nothing -> {"type":"command","command":"stockpot line","refreshInterval":1}"#,
@@ -1783,7 +1788,7 @@ mod tests {
         for part in [
             "claude plugin marketplace add justanotherspy/claude-plugins --scope user",
             "claude plugin install stockpot@justanotherspy --scope user",
-            "in    /",
+            "in    ~/repo",
             "/hooks/Stop",
             "4 steps to do: stockpot setup --apply",
         ] {
