@@ -28,7 +28,7 @@ use std::{
 };
 
 #[cfg(unix)]
-pub use clean::{NAMES as CLEANABLE, Space, human, space};
+pub use clean::{NAMES as CLEANABLE, Space, comes_back, human, space};
 pub use plan::{PlanItem, PlanState};
 
 /// The name this process was called by, see [`me`].

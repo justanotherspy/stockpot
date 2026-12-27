@@ -165,6 +165,27 @@ mod tests {
     }
 
     #[test]
+    fn the_form_that_frees_space_offers_only_what_comes_back() {
+        use crate::ui::catalog::{self, Kind};
+        let offered = |words: &[&str]| -> Vec<String> {
+            let entry = catalog::find(words).unwrap();
+            let lists = entry.fields.iter().filter_map(|field| match field.kind {
+                Kind::Many(_, list) => Some(list()),
+                _ => None,
+            });
+            lists.flatten().collect()
+        };
+        // A form's question takes a plain yes. Old logs are gone for good, and
+        // that takes a typed word, which only the Disk space page asks for.
+        let form = offered(&["restock", "--clean", "--apply"]);
+        assert!(form.contains(&"uv".to_owned()), "{form:?}");
+        assert!(form.iter().all(|name| devup::comes_back(name)), "{form:?}");
+        assert!(!form.contains(&"logs".to_owned()), "{form:?}");
+        // The plan removes nothing, so it shows them all.
+        assert!(offered(&["restock", "--clean", "--plan"]).contains(&"logs".to_owned()));
+    }
+
+    #[test]
     fn on_this_machine_the_real_page_offers_nothing_that_would_run() {
         // The real looks, on whatever the tests run on. Only a machine that
         // is not Pop!_OS has something to check here.

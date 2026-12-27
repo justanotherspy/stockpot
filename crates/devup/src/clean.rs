@@ -49,6 +49,13 @@ pub const NAMES: [&str; 9] =
 /// built again when it is needed, old log lines are gone.
 const GONE_FOR_GOOD: &str = "logs";
 
+/// Whether what `--clean` calls `name` comes back by itself when it is needed
+/// again. What does not is gone for good once it is removed.
+#[must_use]
+pub fn comes_back(name: &str) -> bool {
+    name != GONE_FOR_GOOD
+}
+
 /// How to clear an item.
 #[derive(Debug, PartialEq, Eq)]
 enum How {
@@ -124,7 +131,7 @@ impl Space {
             paths: item.paths.iter().map(|path| plain(&path.display().to_string())).collect(),
             command: item.command(),
             sudo: matches!(&item.how, How::Run(words) if words.first() == Some(&"sudo")),
-            renewable: item.name != GONE_FOR_GOOD,
+            renewable: comes_back(item.name),
             held_by: item.users().iter().map(|user| plain(&user.line())).collect(),
         }
     }

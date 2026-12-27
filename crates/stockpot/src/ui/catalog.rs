@@ -109,6 +109,13 @@ fn cleanable() -> Vec<String> {
     devup::CLEANABLE.iter().map(ToString::to_string).collect()
 }
 
+/// What the form of "Free disk space" offers: only what comes back by itself.
+/// A form's question takes a plain yes, and what is gone for good takes a
+/// typed word, which the Disk space page asks for.
+fn renewable() -> Vec<String> {
+    cleanable().into_iter().filter(|name| devup::comes_back(name)).collect()
+}
+
 fn groups() -> Vec<String> {
     freezer::group_names()
 }
@@ -163,9 +170,11 @@ pub const ENTRIES: &[Entry] = &[
             SOFTWARE,
             "Free disk space",
             &["restock", "--clean", "--apply"],
-            "Remove what takes up space. The items picked go without another question; with \
-             none picked it asks about each one.",
-            &[field("items", Kind::Many(None, cleanable), "exactly these; none picked: it asks")],
+            "Remove what takes up space and comes back by itself. The items picked go without \
+             another question; with none picked it asks about each one. Old logs do not come \
+             back, so they cannot be picked here: the Disk space page removes them, after a \
+             typed word.",
+            &[field("items", Kind::Many(None, renewable), "exactly these; none picked: it asks")],
         ),
         "Free disk space? What you picked is removed. With nothing picked, each item is asked \
          about before it goes.",
