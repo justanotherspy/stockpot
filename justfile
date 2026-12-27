@@ -62,3 +62,7 @@ lint-release:
     # actionlint 1.7.12 does not know GitHub's cache-mode key yet.
     actionlint -ignore 'unexpected key "cache-mode"'
     zizmor --offline .github/workflows
+
+# The Claude Code plugin: validate, its tests, shellcheck and the wiring. Needs Claude Code 2.1.347 or later, shellcheck and jq, and says which is missing. Not part of `check`.
+plugin-check:
+    plugins/stockpot/tests/check.sh
