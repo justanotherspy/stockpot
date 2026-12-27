@@ -119,7 +119,17 @@ impl Scene {
     /// When there is no home directory to find Claude Code's files under,
     /// or this binary cannot say where it is.
     pub fn from_process(settings: Option<PathBuf>) -> Result<Self> {
-        let roots = Roots::from_env(None)?;
+        Self::of(Roots::from_env(None)?, settings)
+    }
+
+    /// The scene around these roots: the same questions to `claude` and
+    /// `gh`, asked from the roots' project. For a screen that looks from
+    /// another directory, or at more repositories than one.
+    ///
+    /// # Errors
+    ///
+    /// When this binary cannot say where it is, or no settings file is known.
+    pub fn of(roots: Roots, settings: Option<PathBuf>) -> Result<Self> {
         let exe = std::env::current_exe()
             .and_then(|path| path.canonicalize())
             .map_err(|e| eyre!("cannot tell where this binary is: {e}"))?;
