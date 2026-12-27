@@ -4,7 +4,9 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::{
+    change::Change,
     gather::settings::shown,
+    mask,
     model::{Hook, Inventory, Level, Origin, Problem, Scope, Source},
     roots::{Roots, find_program, runnable},
 };
@@ -34,6 +36,20 @@ pub fn doctor(inventory: &Inventory) -> Vec<Problem> {
     problems
 }
 
+/// The command that carries `change` out, spelled for the repository the
+/// thing is in, so that a fix means the same wherever it is run from.
+fn mend(change: &Change, project: Option<&Path>, roots: &Roots) -> String {
+    let there =
+        project.map_or_else(|| roots.clone(), |project| roots.clone().with_project(project));
+    format!("{} --apply", mask::command_line("stockpot", &change.words(&there)))
+}
+
+/// Whether a person can change what a scope holds: not an administrator's
+/// file, and not what a plugin brings.
+const fn own(scope: Scope) -> bool {
+    matches!(scope, Scope::User | Scope::Project | Scope::Local)
+}
+
 /// Plugins switched on that are not there, and installs whose files are gone.
 fn plugins(inventory: &Inventory, problems: &mut Vec<Problem>) {
     for plugin in &inventory.plugins {
@@ -48,16 +64,13 @@ fn plugins(inventory: &Inventory, problems: &mut Vec<Problem>) {
                         shown(&switch.source.file)
                     ),
                     source: Some(switch.source.clone()),
-                    fix: Some(format!(
-                        "Install it (stockpot pantry install {id} --apply) or switch it off there (stockpot pantry disable {id} --scope {} --apply).",
-                        switch.source.scope,
-                        id = plugin.id
-                    )),
+                    fix: Some(not_installed(&plugin.id, &switch.source, &inventory.roots)),
                 });
             }
         }
         for install in plugin.installs.iter().filter(|install| install.missing) {
             let path = install.path.as_deref().map(shown).unwrap_or_default();
+            let again = Change::Install { id: plugin.id.clone(), scope: install.scope };
             problems.push(Problem {
                 level: Level::Error,
                 kind: "plugin-files-missing",
@@ -66,13 +79,27 @@ fn plugins(inventory: &Inventory, problems: &mut Vec<Problem>) {
                     plugin.id
                 ),
                 source: None,
-                fix: Some(format!(
-                    "Install it again: stockpot pantry install {} --apply",
-                    plugin.id
-                )),
+                fix: Some(if own(install.scope) {
+                    let there = install.project.as_deref();
+                    format!("Install it again: {}", mend(&again, there, &inventory.roots))
+                } else {
+                    "Its install is an administrator's to mend.".to_owned()
+                }),
             });
         }
     }
+}
+
+/// What to do about a plugin a settings file switches on and nobody installed.
+fn not_installed(id: &str, switch: &Source, roots: &Roots) -> String {
+    let install = Change::Install { id: id.to_owned(), scope: Scope::User };
+    let install = mend(&install, None, roots);
+    if !own(switch.scope) {
+        return format!("Install it: {install}");
+    }
+    let off = Change::Plugin { id: id.to_owned(), on: false, scope: switch.scope };
+    let off = mend(&off, switch.project.as_deref(), roots);
+    format!("Install it ({install}) or switch it off there ({off}).")
 }
 
 /// Hooks whose program is not there, and hooks wired twice.
@@ -95,14 +122,10 @@ fn hooks(inventory: &Inventory, problems: &mut Vec<Problem>) {
                     shown(&hook.source.file)
                 ),
                 source: Some(hook.source.clone()),
-                fix: Some(match hook.source.scope {
-                    Scope::Plugin | Scope::Managed => {
-                        "Install the program it needs, or switch off what brings the hook.".to_owned()
-                    }
-                    _ => format!(
-                        "Install the program, or take the hook out: stockpot pantry hook remove {} --apply",
-                        hook.id
-                    ),
+                fix: Some(if own(hook.source.scope) {
+                    format!("Install the program, or take the hook out: {}", out(hook, roots))
+                } else {
+                    "Install the program it needs, or switch off what brings the hook.".to_owned()
                 }),
             });
         }
@@ -133,13 +156,19 @@ fn hooks(inventory: &Inventory, problems: &mut Vec<Problem>) {
                     twins.len().saturating_add(1)
                 ),
                 source: Some(twin.source.clone()),
-                fix: Some(format!(
-                    "One is enough. To take one out: stockpot pantry hook remove {} --apply",
-                    twin.id
-                )),
+                fix: Some(if own(twin.source.scope) {
+                    format!("One is enough. To take one out: {}", out(twin, roots))
+                } else {
+                    "One is enough. Take out the one that is yours to change.".to_owned()
+                }),
             });
         }
     }
+}
+
+/// The command that takes a hook out of its file.
+fn out(hook: &Hook, roots: &Roots) -> String {
+    mend(&Change::RemoveHook { id: hook.id.clone() }, hook.source.project.as_deref(), roots)
 }
 
 /// Whether two things can both count in the same repository.
@@ -164,10 +193,19 @@ fn servers(inventory: &Inventory, problems: &mut Vec<Problem>) {
                 shown(&server.source.file)
             ),
             source: Some(server.source.clone()),
-            fix: Some(format!(
-                "Keep one. To take this one out: stockpot pantry mcp remove {} --scope {} --apply",
-                server.name, server.source.scope
-            )),
+            fix: Some(if own(server.source.scope) {
+                let remove = Change::RemoveMcp {
+                    name: server.name.clone(),
+                    scope: Some(server.source.scope),
+                };
+                format!(
+                    "Keep one. To take this one out: {}",
+                    mend(&remove, server.source.project.as_deref(), &inventory.roots)
+                )
+            } else {
+                "Keep one. This one is not yours to take out, so it is the other that goes."
+                    .to_owned()
+            }),
         });
     }
 }
@@ -183,10 +221,15 @@ fn status_lines(inventory: &Inventory, problems: &mut Vec<Problem>) {
                 kind: "statusline-program",
                 what: format!("The status line in {} runs {missing}.", shown(&line.source.file)),
                 source: Some(line.source.clone()),
-                fix: Some(format!(
-                    "Install the program, or clear the status line: stockpot pantry statusline clear --scope {} --apply",
-                    line.source.scope
-                )),
+                fix: Some(if own(line.source.scope) {
+                    let clear = Change::StatusLine { command: None, scope: line.source.scope };
+                    format!(
+                        "Install the program, or clear the status line: {}",
+                        mend(&clear, line.source.project.as_deref(), roots)
+                    )
+                } else {
+                    "Install the program. The file is an administrator's to change.".to_owned()
+                }),
             });
         }
     }
@@ -355,7 +398,7 @@ mod tests {
                 .fix
                 .as_deref()
                 .unwrap()
-                .contains("stockpot pantry install ghost@mk --apply")
+                .contains("stockpot pantry install ghost@mk --scope user --apply")
         );
         assert!(problems[1].what.contains("The MCP server notes is defined twice"));
         assert!(problems[1].what.contains("hidden by a local one"));
@@ -382,6 +425,31 @@ mod tests {
             hooks[2].what
         );
         assert!(!hooks[2].fix.as_deref().unwrap().contains("hook remove"));
+    }
+
+    /// Run from the main repository, a fix without its `--dir` would not
+    /// find a hook that another repository wires.
+    #[test]
+    fn a_fix_names_the_repository_the_thing_is_in() {
+        let (dir, roots) = stocked(&["curl", "garlic", "bash", "garnish"]);
+        let other = dir.path().join("other");
+        put_json(
+            &other.join(".claude/settings.json"),
+            &json!({
+                "statusLine": {"type": "command", "command": "no-such-line"},
+                "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "no-such-hook"}]}]}
+            }),
+        );
+        let problems = doctor(&inventory(&roots));
+        let fix = |kind: &str| {
+            let found = problems.iter().find(|p| p.kind == kind && p.what.contains("no-such"));
+            found.unwrap_or_else(|| panic!("{kind}: {problems:#?}")).fix.clone().unwrap()
+        };
+        let there = format!("--dir {} --apply", other.display());
+        assert!(fix("hook-program").contains("stockpot pantry hook remove "));
+        assert!(fix("hook-program").ends_with(&there), "{}", fix("hook-program"));
+        assert!(fix("statusline-program").contains("statusline clear --scope project"));
+        assert!(fix("statusline-program").ends_with(&there), "{}", fix("statusline-program"));
     }
 
     #[test]
