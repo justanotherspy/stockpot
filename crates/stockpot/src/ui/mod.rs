@@ -51,6 +51,9 @@ use ratatui::{
 use self::shell::{Shell, World};
 use crate::{board, summary::directory, theme};
 
+/// How long the screen has to leave by itself once it was told to end.
+const GRACE: Duration = Duration::from_secs(1);
+
 /// Runs the screen until somebody quits.
 pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()> {
     let dir = directory(dir)?;
@@ -92,12 +95,35 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
         signal_hook::flag::register(signal, Arc::clone(&told_to_end))?;
     }
 
+    let left = Arc::new(AtomicBool::new(false));
+    see_out(Arc::clone(&told_to_end), Arc::clone(&left))?;
+
     let mut terminal = enter()?;
     let done = watch(&mut terminal, &mut shell, &look, &saw, &told_to_end);
+    left.store(true, Ordering::Relaxed);
     // The command that still runs ends here, before the terminal is handed back.
     drop(shell);
     leave()?;
     done
+}
+
+/// Ends the program when it was told to end and the screen does not get there
+/// by itself. A terminal that is gone reads as empty for ever, and the reader
+/// of keys never comes back from it: without this, a closed window leaves a
+/// process behind that keeps one processor busy. The command behind the
+/// screen loses its terminal with the process, which ends it too.
+fn see_out(told_to_end: Arc<AtomicBool>, left: Arc<AtomicBool>) -> Result<()> {
+    std::thread::Builder::new().name("see-out".into()).spawn(move || {
+        while !told_to_end.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::thread::sleep(GRACE);
+        if !left.load(Ordering::Relaxed) {
+            // As a shell reports a program that a hangup ended.
+            std::process::exit(129);
+        }
+    })?;
+    Ok(())
 }
 
 /// Draws, waits for a key, does what the screen asks for, until it is time
