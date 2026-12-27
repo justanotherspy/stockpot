@@ -14,7 +14,9 @@ use serde::Serialize;
 use crate::{
     Freeze, ask,
     groups::{self, GROUPS, PACKAGES},
-    home::{Home, on_path, pattern_file, private_dir, quoted, say, size, within, write_private},
+    home::{
+        Home, capital, on_path, pattern_file, private_dir, quoted, say, size, within, write_private,
+    },
     keyring::{self, Keyring},
     place::{self, Mounts, Place},
     record::{Choices, Failure, Record, now},
@@ -65,6 +67,9 @@ pub struct GroupPlan {
     pub bytes: u64,
     /// The size in words: "1.2 GB", "small", "empty".
     pub size: String,
+    /// What it takes beside the files counted here, because it is only made
+    /// when the backup starts: the lists of installed packages.
+    pub also: Option<String>,
 }
 
 /// What is left out of the chosen groups, for one reason.
@@ -258,6 +263,8 @@ fn rows(found: &Survey, chosen: &[&str]) -> Vec<GroupPlan> {
             files: tally.files,
             bytes: tally.bytes,
             size,
+            also: (group.name == "packages")
+                .then(|| "the lists of installed packages, written when the backup starts".into()),
         }
     };
     found.present().into_iter().map(row).collect()
@@ -328,8 +335,10 @@ fn show(plan: &BackupPlan, applying: bool) {
     }
     let chosen = plan.groups.iter().filter(|group| group.chosen).map(|group| group.name.clone());
     let names: Vec<String> = chosen.chain(plan.include.iter().cloned()).collect();
+    let also = plan.groups.iter().filter(|group| group.chosen).filter_map(|g| g.also.as_deref());
+    let also: String = also.map(|also| format!(", and {also}")).collect();
     say(format_args!(
-        "\nGoing in: {}. {} file(s), {}.",
+        "\nGoing in: {}. {} file(s), {}{also}.",
         names.join(", "),
         plan.files,
         size(plan.bytes)
@@ -535,11 +544,6 @@ pub(crate) fn unlock(
         say("That is not it.");
     }
     bail!("the passphrase does not open {}", repo.display());
-}
-
-fn capital(text: &str) -> String {
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 /// Keeps the passphrase in the keyring when the person wants that: asked

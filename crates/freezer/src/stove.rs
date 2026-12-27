@@ -29,9 +29,10 @@ const NOTHING: i32 = 2;
 /// One device with a firmware update waiting.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Update {
-    /// fwupd's id of the device.
+    /// fwupd's id of the device, which `stockpot stove DEVICE` takes. Not
+    /// part of what is written out with the rest: `--json` adds it itself.
     #[serde(skip)]
-    pub(crate) id: String,
+    pub id: String,
     /// The device.
     pub name: String,
     /// The version it has.
@@ -46,14 +47,6 @@ pub struct Update {
     pub ac: bool,
     /// Why fwupd would refuse it now.
     pub problem: Option<String>,
-}
-
-impl Update {
-    /// fwupd's id of the device, which `stockpot stove DEVICE` takes.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
 }
 
 /// How one thing stands before firmware changes.

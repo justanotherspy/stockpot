@@ -153,6 +153,12 @@ pub(crate) fn quoted(word: &str) -> String {
     }
 }
 
+/// `text` with a capital first letter, to start a sentence with.
+pub(crate) fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
 /// A size for people.
 pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];

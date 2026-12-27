@@ -14,7 +14,7 @@ use crate::{
     Thaw,
     freeze::unlock,
     groups,
-    home::{Home, pattern_file, private_dir, quoted, say, size},
+    home::{Home, capital, pattern_file, private_dir, quoted, say, size},
     keyring::{self, Keyring},
     place::{self, Mounts, Place},
     record::Choices,
@@ -240,6 +240,9 @@ pub enum Opened {
     Open(Vault),
     /// It needs a passphrase, or another one. The words say which.
     Locked(String),
+    /// There is nothing to open: no folder yet, a drive that is away, or no
+    /// restic to read it with. The words say which.
+    Nothing(String),
 }
 
 /// Opens the backup folder `from` (the remembered one when `None`) to look
@@ -247,9 +250,29 @@ pub enum Opened {
 /// and fetches nothing.
 pub(crate) fn open(home: &Home, from: Option<&Path>, passphrase: Option<&str>) -> Result<Opened> {
     let choices = Choices::load(home)?;
-    let from = folder(home, from, &choices)?;
-    let repo = repo_of(home, &from, true)?;
-    let program = located(home)?;
+    // Only a folder that is remembered is known to have held a backup.
+    let remembered = from.is_none();
+    let from = match (from, &choices.to) {
+        (Some(from), _) => home.typed(from)?,
+        (None, Some(to)) => to.clone(),
+        (None, None) => {
+            let none = "No backup was made from here yet, so there is no folder to look in.";
+            return Ok(Opened::Nothing(none.into()));
+        }
+    };
+    let Some(repo) = repo_in(&from) else {
+        let shown = home.show(&from);
+        let place = place::look(&home.dir, &from, remembered, &Mounts::read());
+        return Ok(Opened::Nothing(match place {
+            Place::Away(why) => format!("The backup folder {shown} is away: {why}."),
+            _ => format!("{shown} is not a backup folder: it has no repo/config in it."),
+        }));
+    };
+    let Some(program) = restic::locate(home) else {
+        let none = "restic reads a backup, and it is not on this machine yet. The next backup \
+                    fetches it: the official release from GitHub, checked.";
+        return Ok(Opened::Nothing(none.into()));
+    };
     let vault = |passphrase: String| Vault {
         restic: Restic::new(program.clone(), repo.clone(), passphrase),
         home: home.clone(),
@@ -275,8 +298,10 @@ pub(crate) fn open(home: &Home, from: Option<&Path>, passphrase: Option<&str>) -
                 Opened::Locked(format!("The passphrase in {} does not open it.", keyring.name()))
             }
         }
-        Ok(None) => Opened::Locked(format!("{} has no passphrase for it.", keyring.name())),
-        Err(e) => Opened::Locked(format!("{e:#}.")),
+        Ok(None) => {
+            Opened::Locked(format!("{} has no passphrase for it.", capital(keyring.name())))
+        }
+        Err(e) => Opened::Locked(format!("{}.", capital(&format!("{e:#}")))),
     })
 }
 
@@ -788,5 +813,25 @@ mod tests {
         let alone = format!("{vault:?}");
         let shown = format!("{alone} {:?}", Opened::Open(vault));
         assert!(shown.contains("safe") && !shown.contains("hunter2"), "{shown}");
+    }
+
+    #[test]
+    fn a_folder_with_no_backup_in_it_is_nothing_to_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(tmp.path());
+        let nothing = |from: Option<&Path>| match open(&home, from, Some("hunter2 hunter2")) {
+            Ok(Opened::Nothing(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(nothing(None).starts_with("No backup was made from here yet"));
+        std::fs::create_dir(tmp.path().join("photos")).unwrap();
+        assert_eq!(
+            nothing(Some(&tmp.path().join("photos"))),
+            "~/photos is not a backup folder: it has no repo/config in it."
+        );
+        // The folder the last backup went to is away when it is gone, not wrong.
+        let gone = Some(tmp.path().join("gone"));
+        Choices { to: gone, ..Choices::default() }.save(&home).unwrap();
+        assert!(nothing(None).starts_with("The backup folder ~/gone is away"), "{}", nothing(None));
     }
 }

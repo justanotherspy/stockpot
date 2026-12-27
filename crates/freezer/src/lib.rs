@@ -133,6 +133,12 @@ pub fn group_names() -> Vec<String> {
     groups::GROUPS.iter().map(|group| group.name.to_owned()).collect()
 }
 
+/// A size the way the plans write it: "3.1 GB".
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    home::size(bytes)
+}
+
 /// Shows the plan of a backup, or with `--apply` makes it.
 ///
 /// # Errors
@@ -191,7 +197,7 @@ pub fn last_backup() -> Last {
 ///
 /// # Errors
 ///
-/// When there is no backup folder there, or restic is not here to read it.
+/// When stockpot's own choices cannot be read, or restic cannot be run.
 pub fn open_backup(from: Option<&Path>, passphrase: Option<&str>) -> Result<Opened> {
     thaw::open(&home::Home::from_process()?, from, passphrase)
 }
