@@ -1,21 +1,32 @@
-/** The panel: today, CI, the agents, and which views are on. Also the small card it folds into. */
+/**
+ * The panel: today, CI, the agents, the kitchen and which views are on. Also
+ * the small card it folds into.
+ *
+ * The panel reads. The only things it runs that change anything are the
+ * person's own two presses on the day's time: no more nudges today, and the
+ * reset, which asks first. Every other tool is named with its plan command for
+ * the person's own terminal, and nothing here ever passes `--apply`.
+ */
 
 import type { RenderInput } from 'claude-code'
 
 import type { FieldAgent, StockpotLook, StockpotPage, StockpotViews } from '../types'
+import { APPLY, PLANS } from '../lib/binary.ts'
 import { agentsHere, timeTone, type Tone } from '../lib/chips.ts'
 import { errands } from '../lib/errands.ts'
 import { FIRE } from '../lib/pot.ts'
+import { sousWords } from '../lib/sous.ts'
 import { count, duration, firmware, money, nextNudge, verdict } from '../lib/words.ts'
 import { changeViews, GET_SPYMASTER, handToClaude, readOut, refresh, reset, sendAgent, setDemo, showCard, spymaster, start, togglePause } from './actions.ts'
-import { bandLook, pot, splitBar, splitKey, timeBar, weekChart, type Shown } from './parts.tsx'
-import { readBusy, readField, readHasSpymaster, readIsDemo, readLookNow, readPage, readProblem, readReport, readViews, turnTo, type Engine } from './state.ts'
+import { bandLook, pot, sousPicture, splitBar, splitKey, timeBar, weekChart, type Shown } from './parts.tsx'
+import { readBusy, readField, readHasSpymaster, readIsDemo, readLookNow, readPage, readProblem, readReport, readSousNow, readViews, turnTo, type Engine } from './state.ts'
 import { INSTALL } from './stove.ts'
 
 const TABS: { page: StockpotPage; label: string; hotkey: string }[] = [
   { page: 'today', label: 'Today', hotkey: 't' },
   { page: 'ci', label: 'CI', hotkey: 'c' },
   { page: 'agents', label: 'Agents', hotkey: 'a' },
+  { page: 'kitchen', label: 'Kitchen', hotkey: 'k' },
   { page: 'views', label: 'Views', hotkey: 'v' },
 ]
 
@@ -61,6 +72,8 @@ function draw($: Engine, shown: Shown, page: StockpotPage, look: StockpotLook, a
       return ci($, shown, look)
     case 'agents':
       return field($, shown, look, agents)
+    case 'kitchen':
+      return kitchen($, shown)
     case 'views':
       return views($, shown, look, agents)
     case 'report':
@@ -127,8 +140,8 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
       {fact(shown, 'Agents', agentsHere(look))}
       {look.pins.total > 0 && fact(shown, 'Pins', look.pins.unpinned ? `${look.pins.unpinned} of ${look.pins.total} actions not pinned` : `all ${look.pins.total} actions pinned`, look.pins.unpinned ? 'warning' : undefined)}
       {(look.toolchain.due.length > 0 || look.toolchain.missing > 0) && fact(shown, 'Tools', tools(look))}
-      {look.laptop !== undefined && look.laptop.firmware > 0 && fact(shown, 'Firmware', `${firmware(look.laptop)} (stockpot stove)`, look.laptop.urgent ? 'warning' : undefined)}
-      {look.laptop?.backup !== undefined && fact(shown, 'Backup', `${look.laptop.backup}${look.laptop.isBackedUp ? '' : ' (stockpot freeze)'}`)}
+      {look.laptop !== undefined && look.laptop.firmware > 0 && fact(shown, 'Firmware', `${firmware(look.laptop)} (${PLANS.firmware})`, look.laptop.urgent ? 'warning' : undefined)}
+      {look.laptop?.backup !== undefined && fact(shown, 'Backup', `${look.laptop.backup}${look.laptop.isBackedUp ? '' : ` (${PLANS.backup})`}`)}
       {look.mail.unseen !== undefined && fact(shown, 'Imbox', `${look.mail.unseen} unseen`)}
       {look.drops.queued + look.drops.dead > 0 && fact(shown, 'Drops', `${look.drops.queued} queued, ${look.drops.dead} dead`, look.drops.dead ? 'error' : undefined)}
     </Box>
@@ -167,8 +180,8 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
             }}
           />
         )}
-        <Button key="week" hotkey="w" label="Week" onPress={() => openReport($, 'This week', ['--week'])} />
-        <Button key="month" hotkey="m" label="Month" onPress={() => openReport($, 'This month', ['--month'])} />
+        <Button key="week" hotkey="w" label="Week" onPress={() => openReport($, 'This week', '--week')} />
+        <Button key="month" hotkey="m" label="Month" onPress={() => openReport($, 'This month', '--month')} />
         <Button key="reset" label="Reset the day" onPress={() => turnTo($, 'reset')} />
       </Box>
     </Box>
@@ -178,7 +191,7 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
 /** What the toolchain needs, by name while the names are few. */
 function tools({ toolchain: { due, missing } }: StockpotLook): string {
   if (!due.length) return `${missing} not installed`
-  return `${due.length <= 4 ? due.join(', ') : `${due.length} modules`} due (run stockpot restock)`
+  return `${due.length <= 4 ? due.join(', ') : `${due.length} modules`} due (${PLANS.update})`
 }
 
 function fact({ ui }: Shown, name: string, value: string, tone?: Tone) {
@@ -193,9 +206,9 @@ function fact({ ui }: Shown, name: string, value: string, tone?: Tone) {
   )
 }
 
-export async function openReport($: Engine, title: string, argv: string[]): Promise<void> {
+export async function openReport($: Engine, title: string, span: '--week' | '--month'): Promise<void> {
   start($, 'Adding it up', async () => {
-    await readOut($, title, argv)
+    await readOut($, title, span)
     await turnTo($, 'report')
   })
 }
@@ -357,6 +370,55 @@ async function field($: Engine, shown: Shown, look: StockpotLook, agents: FieldA
   )
 }
 
+// ----------------------------------------------------------------- the kitchen
+
+/** What each tool is for. The commands are in `../lib/binary.ts`, where the skill's are held to them. */
+const TOOLS: { id: keyof typeof PLANS; what: string }[] = [
+  { id: 'update', what: 'what an update of your tools would do' },
+  { id: 'disk', what: 'what a clean-up would free' },
+  { id: 'backup', what: 'what a backup would take' },
+  { id: 'restore', what: 'what a restore would bring back' },
+  { id: 'firmware', what: 'the firmware updates that wait' },
+  { id: 'pantry', what: 'what Claude Code is set up with' },
+  { id: 'skim', what: 'your repositories and their pull requests' },
+  { id: 'sous', what: 'your sous: its card, its name, its hat' },
+]
+
+/** The sous, and the tools that are run from a terminal. Nothing here runs one: a press copies its plan command. */
+async function kitchen($: Engine, shown: Shown) {
+  const { ui, isTerminal } = shown
+  const { Box, Button, Text } = ui
+  const sous = await readSousNow($)
+  const wide = Math.max(...TOOLS.map(tool => PLANS[tool.id].length))
+  return (
+    <Box flexDirection="column" gap={1}>
+      {sous ? (
+        <Box columnGap={2} alignItems="center">
+          {sousPicture(shown, sous, 'stockpot-kitchen-sous')}
+          <Box flexDirection="column" flexGrow={1}>
+            <Text weight="bold" size="heading">{sous.name}</Text>
+            <Text>{sousWords(sous)}</Text>
+            {sous.line !== '' && <Text dimColor>{`"${sous.line}"`}</Text>}
+          </Box>
+        </Box>
+      ) : (
+        <Text dimColor>No sous here yet. A newer stockpot brings one to this machine, and until then the pot keeps your corner.</Text>
+      )}
+      <Box flexDirection="column">
+        <Text weight="semibold">For your terminal</Text>
+        <Text dimColor>Each of these prints a plan and changes nothing. Adding {APPLY} there runs it. This panel never does.</Text>
+        {TOOLS.map(tool => (
+          <Box key={tool.id} columnGap={1} alignItems="center">
+            <Button key={`copy-${tool.id}`} label="Copy" onPress={press => $.ui.copy({ text: PLANS[tool.id], surface: press.surface })} />
+            <Text mono>{isTerminal ? PLANS[tool.id].padEnd(wide) : PLANS[tool.id]}</Text>
+            <Text dimColor wrap="truncate-end">{tool.what}</Text>
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  )
+}
+
 // ------------------------------------------------------------------- the views
 
 const BAND_WORDS: Record<StockpotViews['band'], string> = {
@@ -367,6 +429,12 @@ const BAND_WORDS: Record<StockpotViews['band'], string> = {
   off: 'Break nudges only.',
 }
 const BAND_NAME: Record<StockpotViews['band'], string> = { line: 'Line', tickets: 'Tickets', gauges: 'Gauges', alerts: 'Alerts only', off: 'Off' }
+const CORNER_WORDS: Record<StockpotViews['corner'], string> = {
+  sous: 'Your own sous, which takes CI and the day to heart. The pot stands in where the binary has none yet.',
+  pot: 'The fire is CI, the level is your day, steam means agents are at work.',
+  meter: 'A light for CI and the time so far.',
+  off: 'Nothing beside the prompt.',
+}
 
 async function views($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]) {
   const { ui, columns } = shown
@@ -389,11 +457,13 @@ async function views($: Engine, shown: Shown, look: StockpotLook, agents: FieldA
       <Box flexDirection="column">
         <Text weight="semibold">Beside the prompt</Text>
         <Box columnGap={1} flexWrap="wrap">
+          {pick('corner-sous', 'Sous', now.corner === 'sous', { corner: 'sous' })}
           {pick('corner-pot', 'Pot', now.corner === 'pot', { corner: 'pot' })}
           {pick('corner-meter', 'Meter', now.corner === 'meter', { corner: 'meter' })}
           {pick('corner-off', 'Off', now.corner === 'off', { corner: 'off' })}
         </Box>
-        <Text dimColor>Desktop app and fullscreen terminal. The fire is CI, the level is your day, steam means agents are at work.</Text>
+        <Text dimColor>{CORNER_WORDS[now.corner]}</Text>
+        <Text dimColor>Desktop app and fullscreen terminal. Your status line is told how much room is left beside it.</Text>
       </Box>
       <Box flexDirection="column">
         <Text weight="semibold">Floating card</Text>

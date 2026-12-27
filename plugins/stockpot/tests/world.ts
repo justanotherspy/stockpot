@@ -42,6 +42,28 @@ export const status = (more: { time?: object; ci?: object; [key: string]: unknow
   }
 }
 
+/** The status line's site, as the terminal asks for it. */
+export const STATUS = {
+  plugin: 'stockpot',
+  component: 'StatusLine',
+  props: { text: 'main 2h 10m', isManaged: false, isWorking: false, maxRows: 5, columns: 103 },
+} as const
+
+const drawn = (eyes: string) => ['    ___    ', `  .(${eyes}).  `, '  |  ~  |  ', "  `-----'  "]
+
+/** What `stockpot sous show --json` prints, as far as the mod reads it, with what a test wants different. */
+export const sous = (more: object = {}) => ({
+  name: 'Biscuit',
+  species: 'kettle',
+  kind: 'a common kettle',
+  colour: 'basil',
+  mood: 'steady',
+  why: 'nothing needs you',
+  line: 'All quiet on the stove.',
+  frames: { idle: drawn('o o'), blink: drawn('- -'), happy: drawn('^ ^'), worried: drawn('o O'), asleep: drawn('- -'), snore: drawn('-o-') },
+  ...more,
+})
+
 export const RED = {
   verdict: 'failing',
   failed: [{ name: 'test', steps: ['Run the tests'], error: 'expected 3 croissants, found 2' }],
@@ -50,10 +72,20 @@ export const RED = {
 export type World = {
   clock: ReturnType<typeof mock.clock>
   store: Map<string, unknown>
-  /** What the binary was asked, without its own name. */
-  ran: { argv: string; stdin: string | undefined }[]
+  /** What the binary was asked, without its own name, and whether the module had said by then that it counts. */
+  ran: { argv: string; stdin: string | undefined; counted: boolean }[]
   /** There is a binary. */
   hasBinary: boolean
+  /** Its sous, or null for a binary from before there was one. */
+  sous: object | null
+  /** The environment the module left for what starts after it. */
+  env: Map<string, string>
+  /** Every time it set or took away a variable there. */
+  envSets: { name: string; value: string | undefined }[]
+  /** The engine refuses to change the environment. */
+  refusesEnv: boolean
+  /** What was put on the clipboard. */
+  copied: string[]
   near: object
   far: object
   nudge: object | null
@@ -76,7 +108,8 @@ export type World = {
 export function world(on: On, more: Partial<World> = {}): World {
   const clock = mock.clock(on, { now: NOW })
   const it: World = {
-    clock, store: new Map(), ran: [], hasBinary: true, near: status(), far: status(), nudge: null, missions: undefined, hasSpymaster: false,
+    clock, store: new Map(), ran: [], hasBinary: true, sous: sous(), env: new Map(), envSets: [], refusesEnv: false, copied: [],
+    near: status(), far: status(), nudge: null, missions: undefined, hasSpymaster: false,
     opened: [], isPlaced: true, surfaces: ['terminal'], toasts: [], prompts: [], commands: [], isFocused: false, closed: [], forgotten: new Set(), ...more,
   }
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -95,7 +128,21 @@ export function world(on: On, more: Partial<World> = {}): World {
   on('ui.close', (_, e) => (it.closed.push(e.id), { value: undefined }))
   on('ui.panes', () => ({ value: it.opened.map((one): UiPane => ({ id: one.id, title: '', isShown: true, isFocused: it.isFocused, isPlaced: true })) }))
   on('ui.toast', (_, e) => (it.toasts.push(e.text), { value: undefined }))
+  on('ui.copy', (_, e) => (it.copied.push(e.text), { value: { isCopied: true } }))
+  on('env.set', (_, e) => {
+    it.envSets.push({ name: e.name, value: e.value })
+    if (it.refusesEnv) return { value: { deny: 'not in this session' } }
+    if (e.value === undefined) it.env.delete(e.name)
+    else it.env.set(e.name, e.value)
+    return { value: {} }
+  })
   on('prompt.submit', (_, e) => (it.prompts.push(e.text), { text: e.text }))
+  // What sits beneath the module on each classic event: the plugin's own hook commands, which answer nothing.
+  on('classic.SessionStart', () => ({}))
+  on('classic.UserPromptSubmit', () => ({}))
+  on('classic.Stop', () => ({}))
+  on('classic.SessionEnd', () => ({}))
+  on('classic.PostToolUse', () => ({}))
   on('store.get', (_, e) => ({ value: it.store.get(e.key), version: 0 }))
   on('store.set', (_, e) => (it.store.set(e.key, JSON.parse(JSON.stringify(e.value))), { value: { isSet: true, version: 1 } }))
   on('state.get', async (_, e, next) => (String(e.plugin) === 'spymaster' ? { value: { value: it.missions, version: 1 } as never } : it.forgotten.has(String(e.key)) ? { value: { value: undefined, version: 2 } as never } : next(e)))
@@ -103,10 +150,12 @@ export function world(on: On, more: Partial<World> = {}): World {
   on('process.run', (_, e) => {
     const [program, ...argv] = e.argv
     if (program !== 'stockpot') throw new Error(`Nothing else should run: ${e.argv.join(' ')}`)
-    it.ran.push({ argv: argv.join(' '), stdin: e.init?.stdin as string | undefined })
+    it.ran.push({ argv: argv.join(' '), stdin: e.init?.stdin as string | undefined, counted: it.env.get('STOCKPOT_MOD') === '1' })
     if (!it.hasBinary) throw new Error('spawn stockpot ENOENT')
+    if (argv[0] === 'sous' && it.sous === null) return { value: { exitCode: 2, stdout: '', stderr: "error: unrecognized subcommand 'sous'" } as never }
     const printed =
       argv[0] === 'status' ? JSON.stringify(argv.includes('--offline') ? it.near : it.far)
+      : argv[0] === 'sous' ? JSON.stringify(it.sous)
       : argv[1] === 'hook' ? JSON.stringify({ event: argv[2], version: '0.4.0', nudge: it.nudge })
       : argv[1] === 'ignore' ? 'Nudges are paused for today.'
       : argv[1] === 'status' ? 'Mon 2h 00m\nTue 1h 00m'

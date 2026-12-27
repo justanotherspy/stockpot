@@ -1,8 +1,9 @@
 /** Bars and charts, drawn to fit where they are: characters in a terminal, thin shapes in an app. */
 
-import type { FieldAgent, StockpotLook } from '../types'
+import type { FieldAgent, StockpotLook, StockpotSous } from '../types'
 import { agentChip, brief, chips, columnsOf, fitting, spark, timeTone, weekday, type Chip, type Tone } from '../lib/chips.ts'
 import { POT, potOf, potSvg, potWords } from '../lib/pot.ts'
+import { SOUS, sousProps, stillFrame, TINT } from '../lib/sous.ts'
 import { duration, isOverdue, shares, spent } from '../lib/words.ts'
 import type { Engine } from './state.ts'
 
@@ -90,6 +91,26 @@ export function pot({ ui, isTerminal }: Shown, look: StockpotLook, agents: Field
     return <Client key={key} module="./pot.tsx" props={potOf(look, agents)} width={POT.columns} height={POT.rows} />
   }
   return null
+}
+
+/** The sous: moving where a drawing can run, and holding still elsewhere. */
+export function sousPicture({ ui }: Shown, sous: StockpotSous, key: string) {
+  const { Box, Text } = ui
+  if ('Client' in ui) {
+    const { Client } = ui
+    return (
+      <Box mono width={SOUS.columns} height={SOUS.rows}>
+        <Client key={key} module="./sous.tsx" props={sousProps(sous)} width={SOUS.columns} height={SOUS.rows} />
+      </Box>
+    )
+  }
+  return (
+    <Box mono flexDirection="column">
+      {sous.frames[stillFrame(sous.mood)].map(row => (
+        <Text color={TINT[sous.colour]}>{row}</Text>
+      ))}
+    </Box>
+  )
 }
 
 // ------------------------------------------------------------ the status looks

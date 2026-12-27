@@ -42,12 +42,35 @@ export type StockpotNudge = { message: string; isFinal: boolean; at: number }
 /** Where the status shows, and how. */
 export type StockpotViews = {
   band: 'line' | 'tickets' | 'gauges' | 'alerts' | 'off'
-  corner: 'pot' | 'meter' | 'off'
+  corner: 'sous' | 'pot' | 'meter' | 'off'
   card: boolean
   rows: boolean
 }
 
-export type StockpotPage = 'today' | 'ci' | 'agents' | 'views' | 'report' | 'reset'
+export type StockpotPage = 'today' | 'ci' | 'agents' | 'kitchen' | 'views' | 'report' | 'reset'
+
+/** The ways a sous is drawn, as `stockpot sous show --json` names them. */
+export type SousFrame = 'idle' | 'blink' | 'happy' | 'worried' | 'asleep' | 'snore'
+
+/** How a sous feels about the day. The binary decides; the mod only draws it. */
+export type SousMood = 'asleep' | 'alarmed' | 'spent' | 'uneasy' | 'glad' | 'peckish' | 'proud' | 'fresh' | 'steady'
+
+export type SousColour = 'paprika' | 'saffron' | 'basil' | 'mint' | 'blueberry' | 'plum' | 'rhubarb' | 'cream'
+
+/** This machine's companion, as far as the mod draws it. */
+export type StockpotSous = {
+  name: string
+  /** What it is, in a word or two: "a kettle". */
+  kind: string
+  colour: SousColour
+  mood: SousMood
+  /** Why it feels that way, in a few words. */
+  why: string
+  /** What it has to say for now. May be empty. */
+  line: string
+  /** Four rows of eleven columns for each way it is drawn. */
+  frames: Record<SousFrame, string[]>
+}
 
 /** The part of a Spymaster mission that stockpot shows. Spymaster owns the rest. */
 export type FieldAgent = {
@@ -67,6 +90,8 @@ declare module 'claude-code' {
   interface PluginState {
     stockpot: {
       look: Shaped<StockpotLook | null>
+      /** The companion, when the binary has one. */
+      sous: Shaped<StockpotSous | null>
       views: Shaped<StockpotViews | null>
       page: StockpotPage
       nudge: Shaped<StockpotNudge | null>

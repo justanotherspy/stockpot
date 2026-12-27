@@ -1,10 +1,12 @@
 /** What the buttons and the command do. */
 
 import type { StockpotPage, StockpotViews } from '../types'
+import { EXTRAS } from '../lib/binary.ts'
 import { errands, type Errand } from '../lib/errands.ts'
+import { sousWords } from '../lib/sous.ts'
 import { describe, redKey } from '../lib/words.ts'
-import { editViews, readHasSpymaster, readIsDemo, readLookNow, readProblem, readViews, setBusy, setIsDemo, setNudge, setReport, setWaved, turnTo, type Engine } from './state.ts'
-import { findSpymaster, INSTALL, look, relight, run, track, wishes } from './stove.ts'
+import { editViews, readHasSpymaster, readIsDemo, readLookNow, readProblem, readSousNow, readViews, setBusy, setIsDemo, setNudge, setReport, setWaved, turnTo, type Engine } from './state.ts'
+import { findSpymaster, INSTALL, look, lookForSous, relight, run, track, wishes } from './stove.ts'
 
 export const PANE = 'stockpot'
 export const GET_SPYMASTER = '/plugin install spymaster@justanotherspy'
@@ -26,6 +28,8 @@ export function start($: Engine, doing: string, work: () => Promise<unknown>): v
 
 export function refresh($: Engine): void {
   start($, 'Asking GitHub', async () => {
+    // Someone who has just got a newer binary presses this to see its sous.
+    lookForSous()
     await relight($)
     await findSpymaster($)
     await look($, true)
@@ -54,7 +58,10 @@ export async function placeCard($: Engine): Promise<void> {
 
 export async function asText($: Engine): Promise<string> {
   const now = await readLookNow($)
-  if (now) return describe(now)
+  if (now) {
+    const sous = await readSousNow($)
+    return sous ? `${describe(now)}\n${sousWords(sous)}${sous.line ? ` "${sous.line}"` : ''}` : describe(now)
+  }
   const why = await readProblem($)
   return why ? `${why}\nInstall it with: ${INSTALL}` : 'Nothing to show yet.'
 }
@@ -96,14 +103,14 @@ export async function findErrand($: Engine, id: Errand['id']): Promise<Errand | 
 
 export async function togglePause($: Engine): Promise<string> {
   if (await readIsDemo($)) return SAMPLE
-  const ran = await run($, ['garlic', 'ignore'])
+  const ran = await run($, EXTRAS.pause)
   await setNudge($, null)
   await look($)
   return ran?.stdout.trim() || 'Stockpot could not change that.'
 }
 
-export async function readOut($: Engine, title: string, argv: string[]): Promise<string> {
-  const ran = await run($, ['garlic', 'status', ...argv])
+export async function readOut($: Engine, title: string, span: '--week' | '--month'): Promise<string> {
+  const ran = await run($, EXTRAS.report(span))
   const text = ran?.exitCode === 0 ? ran.stdout.trimEnd() : 'The binary could not make this report.'
   await setReport($, { title, text })
   return text
@@ -111,7 +118,7 @@ export async function readOut($: Engine, title: string, argv: string[]): Promise
 
 export async function reset($: Engine): Promise<void> {
   if (await readIsDemo($)) return $.ui.toast(SAMPLE)
-  await run($, ['garlic', 'reset', '-y'])
+  await run($, EXTRAS.reset)
   await setNudge($, null)
   await track($, 'tick')
   await look($)
@@ -126,7 +133,7 @@ export async function setDemo($: Engine, to: boolean): Promise<void> {
 // ------------------------------------------------------------------ the views
 
 export const BANDS = ['line', 'tickets', 'gauges', 'alerts', 'off'] as const
-export const CORNERS = ['pot', 'meter', 'off'] as const
+export const CORNERS = ['sous', 'pot', 'meter', 'off'] as const
 
 /** What the options say, as one string: a choice made in the panel holds until these change. */
 const underOptions = () => JSON.stringify(wishes.views)

@@ -3,13 +3,15 @@
 import type { CommandRunInput } from 'claude-code'
 import { describe, expect, test, type Engine } from 'claude-code/testing'
 
+import { APPLY, BINARY, EXTRAS, FOOTER_COLUMNS, MOD_COUNTS, PLANS, RELIES_ON } from '../lib/binary.ts'
 import { chips, columnsOf, fitting, spark } from '../lib/chips.ts'
 import { errands } from '../lib/errands.ts'
 import { leavesOpen, onTopOf, readAgents, readLook } from '../lib/look.ts'
 import { potFrame, potSvg } from '../lib/pot.ts'
 import { sampleAgents, sampleLook } from '../lib/samples.ts'
+import { daysAway, poseAt, readSous, sampleSous, SOUS, sousFacts, sousRow, sousWords, stillFrame } from '../lib/sous.ts'
 import { describe as inWords, duration, shares } from '../lib/words.ts'
-import { BAND, CORNER, NOW, PANE, RED, status, world, type World } from './world.ts'
+import { BAND, CORNER, NOW, PANE, RED, sous, status, STATUS, world, type World } from './world.ts'
 
 const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
 
@@ -115,7 +117,7 @@ for (const surface of SURFACES) {
         else expect(text).not.toContain('CI')
         await ui.unmount()
       }
-      for (const [page, words] of [['', 'Next nudge at 2h 00m'], ['', '1 update waiting, 1 urgent (stockpot stove)'], ['', 'none yet (stockpot freeze)'], ['ci', 'expected 3 croissants'], ['agents', 'NIGHT HERON'], ['views', 'Above the prompt'], ['week', 'Mon 2h 00m'], ['reset', 'gone for good']] as const) {
+      for (const [page, words] of [['', 'Next nudge at 2h 00m'], ['', '1 update waiting, 1 urgent (stockpot stove --plan)'], ['', 'none yet (stockpot freeze --plan)'], ['ci', 'expected 3 croissants'], ['agents', 'NIGHT HERON'], ['kitchen', 'Biscuit, a common kettle, is steady: nothing needs you.'], ['kitchen', 'stockpot pantry'], ['views', 'Above the prompt'], ['week', 'Mon 2h 00m'], ['reset', 'gone for good']] as const) {
         await type($, page)
         await settle(it)
         const ui = await $.ui.mount({ ...PANE, surface })
@@ -296,7 +298,7 @@ describe('red CI', () => {
 
 describe('views', () => {
   test('a choice made in the panel holds in the next session, until the options change', async ($, on) => {
-    const it = world(on, { store: new Map([['views', { views: { band: 'gauges', corner: 'off', card: false, rows: true }, options: JSON.stringify({ band: 'line', corner: 'pot', card: false, rows: false }) }]]) as never })
+    const it = world(on, { store: new Map([['views', { views: { band: 'gauges', corner: 'off', card: false, rows: true }, options: JSON.stringify({ band: 'line', corner: 'sous', card: false, rows: false }) }]]) as never })
     await begin($)
     await settle(it)
     expect((await type($, 'band')) as object).toMatchObject({ text: expect.stringContaining('It is gauges.') as never })
@@ -334,5 +336,273 @@ describe('views', () => {
     await begin($)
     await settle(it)
     expect((await type($)) as object).toMatchObject({ text: expect.stringContaining('Today: 1h 35m of 4h 00m') as never })
+  })
+})
+
+describe('the sous', () => {
+  test('is read as far as it makes sense, and never wider than its cell', () => {
+    expect(readSous('no JSON')).toBe(null)
+    expect(readSous('{"name":"Biscuit"}')).toBe(null)
+    expect(readSous(JSON.stringify(sous({ name: '' })))).toBe(null)
+    expect(readSous(JSON.stringify(sous({ frames: { idle: ['one row'] } })))).toBe(null)
+    const read = readSous(JSON.stringify(sous()))!
+    expect(sousWords(read)).toBe('Biscuit, a common kettle, is steady: nothing needs you.')
+    expect(Object.values(read.frames).every(frame => frame.length === SOUS.rows && frame.every(row => [...row].length === SOUS.columns))).toBe(true)
+    const odd = readSous(JSON.stringify(sous({ name: '\u001b[31mBis\ncuit', colour: 'ultraviolet', mood: 'furious', line: 7, frames: { idle: ['\u001b[2Ja', ' b\u0007', 'far too wide for one cell', ''] } })))!
+    expect(odd.name).toBe('Bis cuit')
+    expect([odd.colour, odd.mood, odd.line]).toEqual(['cream', 'steady', ''])
+    expect(odd.frames.idle).toEqual(['a          ', ' b         ', 'far too wid', '           '])
+    // A drawing the binary left out is the idle one.
+    expect(odd.frames.snore).toEqual(odd.frames.idle)
+    expect(sousRow(5)).toBe(null)
+  })
+
+  test('is told the day in whole numbers, and only what the look knows', () => {
+    expect(sousFacts(null)).toEqual([])
+    expect(sousFacts(look())).toEqual(['--ci', 'passing', '--worked', '95', '--target', '240', '--updates', '0', '--away', '0'])
+    const full = look({ ci: RED, toolchain: { due: ['rust', 'go'], missing: 0 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
+    expect(sousFacts(full)).toEqual(['--ci', 'failing', '--worked', '95', '--target', '240', '--backup', 'stale', '--updates', '3', '--away', '0'])
+    const days = (...minutes: number[]) => minutes.map((worked, at) => ({ date: `2026-01-0${at + 1}`, minutes: worked }))
+    expect(daysAway(days(30, 0, 0, 0.4, 50))).toBe(3)
+    expect(daysAway(days(30, 20, 50))).toBe(0)
+    // A week with nothing in it says nothing: the sous is new here, not back.
+    expect(daysAway(days(0, 0, 0, 50))).toBe(0)
+    expect(daysAway([])).toBe(0)
+  })
+
+  test("moves as the binary's own does, in whole half seconds", () => {
+    expect(stillFrame('alarmed')).toBe('worried')
+    expect([0, 3999, 4000, 4499, 4500].map(ms => poseAt('steady', ms))).toEqual(['idle', 'idle', 'blink', 'blink', 'idle'])
+    expect([0, 2000, 4000].map(ms => poseAt('asleep', ms))).toEqual(['asleep', 'snore', 'asleep'])
+    expect([2400, 2500, 3000, 4500, 5500].map(ms => poseAt('proud', ms))).toEqual(['happy', 'blink', 'happy', 'idle', 'happy'])
+    expect(poseAt('steady', -5)).toBe('idle')
+    expect(sampleSous(sampleLook(NOW)).frames.idle.every(row => [...row].length === SOUS.columns)).toBe(true)
+  })
+
+  test('stands beside the prompt by default, in the room the pot had', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await settle(it)
+    expect(it.ran.map(one => one.argv)).toContain('sous show --json --ci passing --worked 95 --target 240 --updates 0 --away 0')
+    const ui = await $.ui.mount({ ...CORNER, surface: 'terminal' })
+    expect(await ui.find({ key: 'stockpot-sous' })).toBeTruthy()
+    expect(await ui.find({ key: 'stockpot-corner' })).toBe(undefined)
+    expect((await type($, 'status')) as object).toMatchObject({ text: expect.stringContaining('Biscuit, a common kettle, is steady: nothing needs you. "All quiet on the stove."') as never })
+    await type($, 'corner pot')
+    expect(await ui.find({ key: 'stockpot-sous' })).toBe(undefined)
+    expect(await ui.find({ key: 'stockpot-corner' })).toBeTruthy()
+  })
+
+  test('an older binary is asked once, and the pot stands in until someone looks again', async ($, on) => {
+    const it = world(on, { sous: null })
+    await begin($)
+    await settle(it)
+    for (let step = 0; step < 12; step++) await it.clock.advance(15_000)
+    const asked = () => it.ran.filter(one => one.argv.startsWith('sous')).length
+    expect(asked()).toBe(1)
+    expect(it.toasts).toEqual([])
+    const ui = await $.ui.mount({ ...CORNER, surface: 'terminal' })
+    expect(await ui.find({ key: 'stockpot-corner' })).toBeTruthy()
+    expect(await ui.find({ key: 'stockpot-sous' })).toBe(undefined)
+    await type($, 'kitchen')
+    await settle(it)
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect(await shown(pane)).toContain('No sous here yet.')
+    // The person gets a newer binary and opens the panel, which looks again.
+    it.sous = sous()
+    await type($)
+    await settle(it)
+    expect(asked()).toBe(3)
+    expect(await ui.find({ key: 'stockpot-sous' })).toBeTruthy()
+  })
+
+  test('hears at once when CI turns, and otherwise once a minute', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await settle(it)
+    const asked = () => it.ran.filter(one => one.argv.startsWith('sous'))
+    expect(asked()).toHaveLength(1)
+    await it.clock.advance(15_000)
+    await settle(it)
+    expect(asked()).toHaveLength(1)
+    it.near = it.far = status({ ci: RED })
+    it.sous = sous({ mood: 'alarmed', why: 'a check has failed' })
+    await it.clock.advance(15_000)
+    await settle(it)
+    expect(asked()).toHaveLength(2)
+    expect(asked()[1]!.argv).toContain('--ci failing')
+    expect((await type($, 'status')) as object).toMatchObject({ text: expect.stringContaining('is alarmed: a check has failed.') as never })
+    for (let step = 0; step < 4; step++) await it.clock.advance(15_000)
+    await settle(it)
+    expect(asked()).toHaveLength(3)
+  })
+
+  test('the sample day has one of its own, with no binary at all', async ($, on) => {
+    const it = world(on, { hasBinary: false })
+    await begin($)
+    await settle(it)
+    await type($, 'demo')
+    const ui = await $.ui.mount({ ...CORNER, surface: 'terminal' })
+    expect(await ui.find({ key: 'stockpot-sous' })).toBeTruthy()
+    expect(it.ran.filter(one => one.argv.startsWith('sous'))).toEqual([])
+  })
+})
+
+describe('time is counted once', () => {
+  test('the module says that it counts before it hands the binary anything', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await settle(it)
+    expect(it.env.get(MOD_COUNTS)).toBe('1')
+    expect(it.ran.length).toBeGreaterThan(0)
+    expect(it.ran.every(one => one.counted)).toBe(true)
+    // Once is enough for a session: the events that follow do not say it again.
+    await $.classic.UserPromptSubmit({ prompt: 'bake' } as never)
+    await $.classic.Stop({ stop_hook_active: false } as never)
+    expect(it.envSets.filter(one => one.name === MOD_COUNTS)).toEqual([{ name: MOD_COUNTS, value: '1' }])
+  })
+
+  test("a hook command that starts before the session does still hears it: the module sits above it on every event", async ($, on) => {
+    // No session.start has come yet. The engine refuses too, so each event has to ask for itself.
+    const it = world(on, { refusesEnv: true })
+    for (const raise of [
+      () => $.classic.SessionStart({ source: 'startup' } as never),
+      () => $.classic.UserPromptSubmit({ prompt: 'bake' } as never),
+      () => $.classic.Stop({ stop_hook_active: false } as never),
+      () => $.classic.SessionEnd({ reason: 'other' } as never),
+      () => $.classic.PostToolUse({ tool_name: 'Read', tool_input: {}, tool_response: {} } as never),
+    ]) {
+      const before = it.envSets.length
+      await raise()
+      expect(it.envSets.slice(before)).toEqual([{ name: MOD_COUNTS, value: '1' }])
+    }
+    expect(it.ran).toEqual([])
+    // Allowed at last, it says so once and is quiet after.
+    it.refusesEnv = false
+    await $.classic.Stop({ stop_hook_active: false } as never)
+    await $.classic.Stop({ stop_hook_active: false } as never)
+    expect(it.envSets).toHaveLength(6)
+    expect(it.env.get(MOD_COUNTS)).toBe('1')
+  })
+
+  test('unloaded, it stops saying so, and the hook commands count from there', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await settle(it)
+    await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    await settle(it)
+    expect([...it.env.keys()].sort()).toEqual([FOOTER_COLUMNS, MOD_COUNTS])
+    await $.session.end({ reason: 'unload', sessionId: 'window-1' } as never)
+    expect([...it.env.keys()]).toEqual([])
+  })
+})
+
+describe('the footer', () => {
+  test('the status line is told how wide it really is, once a width', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await settle(it)
+    const told = () => it.envSets.filter(one => one.name === FOOTER_COLUMNS).map(one => one.value)
+    await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    await settle(it)
+    expect(told()).toEqual(['103'])
+    // A buddy sat down beside the prompt, and the corner drawing with it.
+    await $.ui.mount({ ...STATUS, props: { ...STATUS.props, columns: 90.6 }, surface: 'terminal' })
+    await settle(it)
+    expect(told()).toEqual(['103', '90'])
+    // Narrower than the status line would believe: the variable goes, and its own guess stands.
+    await $.ui.mount({ ...STATUS, props: { ...STATUS.props, columns: 9 }, surface: 'terminal' })
+    await settle(it)
+    expect(told()).toEqual(['103', '90', undefined])
+    expect(it.env.has(FOOTER_COLUMNS)).toBe(false)
+  })
+
+  test('a refusal costs the status line nothing: the row is still drawn, and it is not asked again at that width', { options: { rows: true } }, async ($, on) => {
+    const it = world(on, { refusesEnv: true })
+    await begin($)
+    await settle(it)
+    const ui = await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    await $.ui.mount({ ...STATUS, surface: 'terminal' })
+    await settle(it)
+    expect(it.envSets.filter(one => one.name === FOOTER_COLUMNS)).toEqual([{ name: FOOTER_COLUMNS, value: '103' }])
+    expect(it.env.has(FOOTER_COLUMNS)).toBe(false)
+    expect(await shown(ui)).toContain('1h 35m')
+  })
+})
+
+describe('the panel reads, and the person runs', () => {
+  /** What the mod may ask the binary without a press: all of it only reads or books time. */
+  const QUIET = [/^status --json --dir \S+( --offline)?$/, /^garlic hook (session-start|prompt|stop|session-end|tick) --json$/, /^hook (watch|post-tool-use)$/, /^sous show --json( --[a-z]+ \S+)*$/, /^garlic status --(week|month)$/]
+
+  test('every page is opened and nothing that changes anything runs', async ($, on) => {
+    const day = status({ ci: RED, toolchain: { due: ['rust'], missing: 0 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
+    const it = world(on, { near: day, far: day, hasSpymaster: true })
+    await begin($)
+    for (const page of ['', 'ci', 'agents', 'kitchen', 'views', 'week', 'month', 'reset', 'status', 'help']) {
+      await type($, page)
+      await settle(it)
+      await (await $.ui.mount({ ...PANE, surface: 'terminal' })).unmount()
+    }
+    await it.clock.advance(120_000)
+    await settle(it)
+    const odd = it.ran.map(one => one.argv).filter(argv => !QUIET.some(known => known.test(argv)))
+    expect(odd).toEqual([])
+    expect(it.ran.some(one => one.argv.includes(APPLY))).toBe(false)
+  })
+
+  test('the kitchen names each tool by its plan, and a press copies it', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($, 'kitchen')
+    await settle(it)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const text = await shown(ui)
+    for (const plan of Object.values(PLANS)) expect(text).toContain(plan)
+    expect(text).toContain(`Adding ${APPLY} there runs it. This panel never does.`)
+    const before = it.ran.length
+    for (const id of Object.keys(PLANS)) await ui.press({ key: `copy-${id}` })
+    await settle(it)
+    expect(it.copied).toEqual(Object.values(PLANS))
+    expect(it.copied.some(command => command.includes(APPLY))).toBe(false)
+    expect(it.ran.length).toBe(before)
+  })
+
+  test('the two things it does change take a press each, and the reset asks first', async ($, on) => {
+    const it = world(on)
+    await begin($)
+    await type($)
+    await settle(it)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const changed = () => it.ran.map(one => one.argv).filter(argv => argv === EXTRAS.pause.join(' ') || argv === EXTRAS.reset.join(' '))
+    expect(changed()).toEqual([])
+    await ui.press({ key: 'pause' })
+    await settle(it)
+    expect(changed()).toEqual(['garlic ignore'])
+    await ui.press({ key: 'reset' })
+    await settle(it)
+    expect(await shown(ui)).toContain('gone for good')
+    expect(changed()).toEqual(['garlic ignore'])
+    await ui.press({ key: 'reset-yes' })
+    await settle(it)
+    expect(changed()).toEqual(['garlic ignore', 'garlic reset -y'])
+  })
+})
+
+describe('what the plugin relies on', () => {
+  // A test here may not read a file that is not code, so `tests/wiring.sh` holds
+  // `.mcp.json`, the two scripts, `hooks.json` and the skill to these words.
+  test('is four commands, named in one place', () => {
+    expect([BINARY, ...RELIES_ON.status].join(' ')).toBe('stockpot status --json')
+    expect([BINARY, ...RELIES_ON.hook('prompt')].join(' ')).toBe('stockpot garlic hook prompt --json')
+    expect([BINARY, ...RELIES_ON.monitor].join(' ')).toBe('stockpot shuck monitor stream')
+    expect([BINARY, ...RELIES_ON.mcp].join(' ')).toBe('stockpot mcp')
+    expect([MOD_COUNTS, FOOTER_COLUMNS]).toEqual(['STOCKPOT_MOD', 'GARNISH_FOOTER_COLUMNS'])
+  })
+
+  test('every plan it names is spelled as a plan, and none carries the flag that runs one', () => {
+    for (const plan of [PLANS.update, PLANS.disk, PLANS.backup, PLANS.restore, PLANS.firmware]) expect(plan.endsWith(' --plan')).toBe(true)
+    expect(Object.values(PLANS).some(plan => plan.includes(APPLY))).toBe(false)
+    expect([...EXTRAS.sous, ...EXTRAS.pause, ...EXTRAS.reset, ...EXTRAS.report('--week'), ...EXTRAS.follow('watch')]).not.toContain(APPLY)
   })
 })

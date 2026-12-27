@@ -6,19 +6,21 @@
 
 import { atom, read, update, type EngineInterface } from 'claude-code'
 
-import type { FieldAgent, StockpotLook, StockpotNudge, StockpotPage, StockpotViews } from '../types'
+import type { FieldAgent, StockpotLook, StockpotNudge, StockpotPage, StockpotSous, StockpotViews } from '../types'
 import { readAgents } from '../lib/look.ts'
 import { sampleAgents, sampleLook } from '../lib/samples.ts'
+import { sampleSous } from '../lib/sous.ts'
 
 export type Engine = EngineInterface
 
 /** The views in force. /clear empties the session's state and no session.start comes after it, so they are held here as well. */
-let kept: StockpotViews = { band: 'line', corner: 'pot', card: false, rows: false }
+let kept: StockpotViews = { band: 'line', corner: 'sous', card: false, rows: false }
 const TODAY: StockpotPage = 'today'
 
 // A `shape` tag changes with the fields of its value: it turns away what an
 // earlier version of the mod left behind in a session that is still open.
 const look = atom({ plugin: 'stockpot', key: 'look' } as const, null, { shape: 'look-1' })
+const sous = atom({ plugin: 'stockpot', key: 'sous' } as const, null, { shape: 'sous-1' })
 const views = atom({ plugin: 'stockpot', key: 'views' } as const, null, { shape: 'views-1' })
 const page = atom({ plugin: 'stockpot', key: 'page' } as const, TODAY)
 const nudge = atom({ plugin: 'stockpot', key: 'nudge' } as const, null, { shape: 'nudge-1' })
@@ -34,6 +36,13 @@ export async function readTaken($: Engine): Promise<StockpotLook | null> {
 }
 export async function editTaken($: Engine, edit: (now: StockpotLook | null) => StockpotLook | null): Promise<void> {
   await update($, look, edit)
+}
+
+export async function readSousTaken($: Engine): Promise<StockpotSous | null> {
+  return read($, sous)
+}
+export async function setSous($: Engine, to: StockpotSous | null): Promise<void> {
+  await update($, sous, () => to)
 }
 
 export async function readViews($: Engine): Promise<StockpotViews> {
@@ -102,6 +111,11 @@ export async function setHasSpymaster($: Engine, to: boolean): Promise<void> {
 /** What is on show: the last look, or the sample day. */
 export async function readLookNow($: Engine): Promise<StockpotLook | null> {
   return (await readIsDemo($)) ? sampleLook(await $.clock.now()) : readTaken($)
+}
+
+/** The companion on show: this machine's own, or the sample day's. Null when the binary has none. */
+export async function readSousNow($: Engine): Promise<StockpotSous | null> {
+  return (await readIsDemo($)) ? sampleSous(sampleLook(await $.clock.now())) : readSousTaken($)
 }
 
 /**

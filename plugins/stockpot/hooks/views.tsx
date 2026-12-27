@@ -5,10 +5,11 @@ import type { RenderInput, RenderNode } from 'claude-code'
 import { errands, redLine } from '../lib/errands.ts'
 import { agentChip } from '../lib/chips.ts'
 import { FIRE, POT, potOf } from '../lib/pot.ts'
+import { SOUS, sousProps } from '../lib/sous.ts'
 import { clip, duration, redKey } from '../lib/words.ts'
 import { handToClaude, sendAgent, show, spymaster, togglePause } from './actions.ts'
 import { bandLook, lineLook, type Shown } from './parts.tsx'
-import { readField, readHasSpymaster, readIsDemo, readLookNow, readNudgeNow, readViews, readWaved, setNudge, setWaved, type Engine } from './state.ts'
+import { readField, readHasSpymaster, readIsDemo, readLookNow, readNudgeNow, readSousNow, readViews, readWaved, setNudge, setWaved, type Engine } from './state.ts'
 
 /** A nudge leaves by itself after this long. */
 const NUDGE_SHOWN_MS = 15 * 60_000
@@ -97,24 +98,43 @@ async function nudgeRow($: Engine, ui: Shown['ui']) {
   )
 }
 
-/** Set when the moving pot could not be drawn here: the meter stands in for it. */
-export const corner = { isBroken: false }
+/**
+ * Set when a moving drawing could not be drawn here. The pot stands in for a
+ * sous that broke, and the meter for a pot that did.
+ */
+export const corner = { isBroken: false, isSousBroken: false }
 
 export const CORNER_POT = 'stockpot-corner'
+export const CORNER_SOUS = 'stockpot-sous'
 
+/**
+ * The corner: the sous, the pot or the meter. Each stands in for the one
+ * before it: the pot where the binary has no sous yet, the meter where no
+ * drawing can run or eleven columns are not to spare.
+ */
 export async function beside($: Engine, e: RenderInput<'BesidePrompt'>) {
   const { corner: chosen } = await readViews($)
   const look = chosen === 'off' ? null : await readLookNow($)
   if (!look) return null
   const ui = $.ui.resolve(e)
   const { Box, Text } = ui
-  if (chosen === 'pot' && 'Client' in ui && !corner.isBroken && e.props.maxColumns >= POT.columns) {
+  if (chosen !== 'meter' && 'Client' in ui && e.props.maxColumns >= POT.columns) {
     const { Client } = ui
-    return (
-      <Box mono width={POT.columns} height={POT.rows}>
-        <Client key={CORNER_POT} module="./pot.tsx" props={potOf(look, await readField($))} width={POT.columns} height={POT.rows} />
-      </Box>
-    )
+    const sous = chosen === 'sous' && !corner.isSousBroken ? await readSousNow($) : null
+    if (sous) {
+      return (
+        <Box mono width={SOUS.columns} height={SOUS.rows}>
+          <Client key={CORNER_SOUS} module="./sous.tsx" props={sousProps(sous)} width={SOUS.columns} height={SOUS.rows} />
+        </Box>
+      )
+    }
+    if (!corner.isBroken) {
+      return (
+        <Box mono width={POT.columns} height={POT.rows}>
+          <Client key={CORNER_POT} module="./pot.tsx" props={potOf(look, await readField($))} width={POT.columns} height={POT.rows} />
+        </Box>
+      )
+    }
   }
   const time = duration(look.minutes)
   if (e.props.maxColumns < time.length + 2) return null
