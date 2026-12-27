@@ -239,7 +239,7 @@ impl View for QueuePage {
         if seen.drops.is_empty() {
             return Vec::new();
         }
-        let mut hints = vec![hint("↑↓", "move"), hint("enter", "read it"), hint("c", "copy it")];
+        let mut hints = vec![hint("↑↓", "move"), hint("enter", "read it"), hint("y", "copy it")];
         if seen.dead() > 0 {
             hints.push(hint("a", "queue the dead again"));
         }
@@ -335,7 +335,7 @@ impl View for QueuePage {
         match key.code {
             KeyCode::Enter => self.open(),
             KeyCode::Char('a') => self.retry(),
-            KeyCode::Char('c') => self.picked().map_or(Act::Pass, |drop| Act::Copy(drop.text())),
+            KeyCode::Char('y') => self.picked().map_or(Act::Pass, |drop| Act::Copy(drop.text())),
             _ => Act::Pass,
         }
     }
@@ -403,6 +403,10 @@ impl View for QueuePage {
 
     fn command(&mut self, _index: usize, _cx: &Cx<'_>) -> Act {
         match self.retry() {
+            Act::Pass if self.watch.get().is_none() => Act::Say(
+                "Still looking in the queue: ask again in a moment".to_owned(),
+                Tone::Plain,
+            ),
             Act::Pass => Act::Say("There is no queue on this machine yet".to_owned(), Tone::Plain),
             act => act,
         }
@@ -486,7 +490,7 @@ impl View for Letter {
     fn hints(&self, _cx: &Cx<'_>) -> Vec<Hint> {
         let mut hints = self.pager.hints();
         if !self.pager.typing() {
-            hints.push(hint("c", "copy the message"));
+            hints.push(hint("y", "copy the message"));
         }
         hints
     }
@@ -505,7 +509,7 @@ impl View for Letter {
             return Act::Redraw;
         }
         match key.code {
-            KeyCode::Char('c') => Act::Copy(self.drop.text()),
+            KeyCode::Char('y') => Act::Copy(self.drop.text()),
             _ => Act::Pass,
         }
     }
@@ -607,12 +611,12 @@ mod tests {
     }
 
     #[test]
-    fn enter_opens_a_drop_to_read_and_c_copies_it() {
+    fn enter_opens_a_drop_to_read_and_y_copies_it() {
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
         let (_dir, source) = stocked();
         let mut page = QueuePage::looked(source);
-        let Act::Copy(text) = press(&mut page, KeyCode::Char('c')) else { panic!("it copies") };
+        let Act::Copy(text) = press(&mut page, KeyCode::Char('y')) else { panic!("it copies") };
         assert_eq!(text, "Meet me by the walk-in\nBring the good knife");
         let Act::Push(mut letter) = press(&mut page, KeyCode::Enter) else { panic!("it opens") };
         assert_eq!(letter.title(), "From anonymous");
@@ -623,7 +627,7 @@ mod tests {
         assert!(text.contains("Id     aaaa"), "{text}");
         assert!(text.contains("Meet me by the walk-in\n  Bring the good knife"), "{text}");
         assert!(text.contains("A drop carries no return address"), "{text}");
-        let Act::Copy(text) = press(letter.as_mut(), KeyCode::Char('c')) else { panic!("copies") };
+        let Act::Copy(text) = press(letter.as_mut(), KeyCode::Char('y')) else { panic!("copies") };
         assert!(text.ends_with("Bring the good knife"));
         // The pager's keys are its own; the rest goes back to the screen.
         assert!(matches!(press(letter.as_mut(), KeyCode::Down), Act::Redraw));
@@ -775,7 +779,12 @@ mod tests {
         assert_eq!(page.hints(&cx).len(), 1);
         assert!(matches!(press(&mut page, KeyCode::Char('a')), Act::Pass));
         assert!(matches!(press(&mut page, KeyCode::Enter), Act::Push(_)));
-        assert!(matches!(page.command(0, &cx), Act::Say(_, Tone::Plain)));
+        let Act::Say(why, Tone::Plain) = page.command(0, &cx) else { panic!("it says why not") };
+        assert_eq!(why, "There is no queue on this machine yet");
+        // Before the page has looked it does not claim to know that.
+        let (_dir, unread) = super::super::seen::testing::source();
+        let Act::Say(why, _) = QueuePage::new(unread).command(0, &cx) else { panic!("it says") };
+        assert_eq!(why, "Still looking in the queue: ask again in a moment");
     }
 
     #[test]
@@ -823,7 +832,7 @@ mod tests {
             assert!(text.contains("Mal[31mlory"), "{text}");
             assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
         }
-        let Act::Copy(text) = press(&mut page, KeyCode::Char('c')) else { panic!("it copies") };
+        let Act::Copy(text) = press(&mut page, KeyCode::Char('y')) else { panic!("it copies") };
         assert_eq!(text, "one[2J\ntwo31m");
     }
 
