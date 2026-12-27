@@ -63,6 +63,14 @@ pub enum Mood {
 /// How little work still counts as "hardly begun", in minutes.
 const BARELY: u32 = 30;
 
+/// The three-hour stretches of the day in which an old backup is brought up:
+/// from nine to noon, and from six to nine in the evening.
+const UNEASY_AT: [u8; 2] = [3, 6];
+
+/// The stretches in which waiting updates are brought up: from noon to three,
+/// and from nine in the evening.
+const PECKISH_AT: [u8; 2] = [4, 7];
+
 impl Mood {
     /// Every mood, the most pressing first.
     pub const ALL: [Self; 9] = [
@@ -78,19 +86,24 @@ impl Mood {
     ];
 
     /// The mood these facts make: the first of [`Mood::ALL`] that fits.
+    ///
+    /// A worry that stands all day (an old backup, updates that wait) is only
+    /// brought up in two stretches of the day each. The rest of the time the
+    /// sous lets it be, so that it never nags.
     pub fn of(facts: &Facts) -> Self {
         let worked = facts.worked.unwrap_or(0);
+        let stretch = facts.hour / 3;
         if facts.hour < 6 {
             Self::Asleep
         } else if facts.ci == Ci::Failing {
             Self::Alarmed
         } else if facts.target.is_some_and(|target| target > 0 && worked >= target) {
             Self::Spent
-        } else if facts.backup == Some(false) {
+        } else if facts.backup == Some(false) && UNEASY_AT.contains(&stretch) {
             Self::Uneasy
         } else if facts.away >= 2 && worked < BARELY {
             Self::Glad
-        } else if facts.updates > 0 {
+        } else if facts.updates > 0 && PECKISH_AT.contains(&stretch) {
             Self::Peckish
         } else if facts.ci == Ci::Passing && worked >= BARELY {
             Self::Proud
@@ -132,20 +145,22 @@ impl Mood {
     }
 
     /// The frames it goes through, and how long it holds each, in milliseconds.
+    /// Every hold is a whole number of half seconds: a screen that redraws
+    /// twice a second then shows each frame, and a blink is never missed.
     const fn frames(self) -> &'static [(Frame, u64)] {
         match self {
-            Self::Asleep => &[(Frame::Asleep, 1600), (Frame::Snore, 1600)],
+            Self::Asleep => &[(Frame::Asleep, 2000), (Frame::Snore, 2000)],
             Self::Alarmed | Self::Spent | Self::Uneasy => {
-                &[(Frame::Worried, 2600), (Frame::Blink, 180)]
+                &[(Frame::Worried, 3000), (Frame::Blink, 500)]
             }
             Self::Glad | Self::Proud => &[
-                (Frame::Happy, 2200),
-                (Frame::Blink, 160),
-                (Frame::Happy, 1400),
-                (Frame::Idle, 600),
+                (Frame::Happy, 2500),
+                (Frame::Blink, 500),
+                (Frame::Happy, 1500),
+                (Frame::Idle, 1000),
             ],
             Self::Peckish | Self::Fresh | Self::Steady => {
-                &[(Frame::Idle, 3800), (Frame::Blink, 180)]
+                &[(Frame::Idle, 4000), (Frame::Blink, 500)]
             }
         }
     }
@@ -224,20 +239,36 @@ mod tests {
         assert_eq!(Mood::of(&Facts { worked: Some(45), ..at(9) }), Mood::Steady);
         assert_eq!(Mood::of(&Facts { ci: Ci::Passing, worked: Some(45), ..noon }), Mood::Proud);
         assert_eq!(Mood::of(&Facts { ci: Ci::Passing, ..noon }), Mood::Steady);
-        assert_eq!(
-            Mood::of(&Facts { updates: 3, ci: Ci::Passing, worked: Some(45), ..noon }),
-            Mood::Peckish
-        );
+        let due = Facts { updates: 3, ci: Ci::Passing, worked: Some(45), ..noon };
+        assert_eq!(Mood::of(&due), Mood::Peckish);
         assert_eq!(Mood::of(&Facts { away: 3, updates: 3, ..noon }), Mood::Glad);
         assert_eq!(Mood::of(&Facts { away: 3, worked: Some(90), ..noon }), Mood::Steady);
-        assert_eq!(Mood::of(&Facts { backup: Some(false), away: 3, ..noon }), Mood::Uneasy);
-        assert_eq!(Mood::of(&Facts { backup: Some(true), ..noon }), Mood::Steady);
-        let done = Facts { worked: Some(240), target: Some(240), backup: Some(false), ..noon };
+        let stale = Facts { backup: Some(false), away: 3, ..at(10) };
+        assert_eq!(Mood::of(&stale), Mood::Uneasy);
+        assert_eq!(Mood::of(&Facts { backup: Some(true), ..at(10) }), Mood::Fresh);
+        let done = Facts { worked: Some(240), target: Some(240), backup: Some(false), ..at(10) };
         assert_eq!(Mood::of(&done), Mood::Spent);
         assert_eq!(Mood::of(&Facts { target: Some(0), ..noon }), Mood::Steady);
         assert_eq!(Mood::of(&Facts { ci: Ci::Failing, ..done }), Mood::Alarmed);
         assert_eq!(Mood::of(&Facts { ci: Ci::Failing, hour: 3, ..done }), Mood::Asleep);
         assert_eq!(Mood::of(&Facts { ci: Ci::Running, ..noon }), Mood::Steady);
+    }
+
+    #[test]
+    fn a_standing_worry_is_brought_up_twice_a_day_and_otherwise_left_alone() {
+        let through = |facts: Facts, mood: Mood| -> Vec<u8> {
+            (6..24).filter(|hour| Mood::of(&Facts { hour: *hour, ..facts }) == mood).collect()
+        };
+        let stale = Facts { backup: Some(false), worked: Some(60), ..Facts::default() };
+        assert_eq!(through(stale, Mood::Uneasy), [9, 10, 11, 18, 19, 20]);
+        let due = Facts { updates: 2, worked: Some(60), ..Facts::default() };
+        assert_eq!(through(due, Mood::Peckish), [12, 13, 14, 21, 22, 23]);
+        // Both at once take turns, and most of the day belongs to neither.
+        let both = Facts { updates: 2, ..stale };
+        assert_eq!(through(both, Mood::Steady).len(), 6);
+        // What cannot wait is said whatever the hour.
+        let red = Facts { ci: Ci::Failing, ..both };
+        assert_eq!(through(red, Mood::Alarmed).len(), 18);
     }
 
     #[test]
@@ -252,18 +283,20 @@ mod tests {
     fn a_pose_holds_then_blinks_then_comes_round_again() {
         let ms = Duration::from_millis;
         assert_eq!(Mood::Steady.pose(ms(0)), Frame::Idle);
-        assert_eq!(Mood::Steady.pose(ms(3799)), Frame::Idle);
-        assert_eq!(Mood::Steady.pose(ms(3800)), Frame::Blink);
-        assert_eq!(Mood::Steady.pose(ms(3979)), Frame::Blink);
-        assert_eq!(Mood::Steady.pose(ms(3980)), Frame::Idle);
+        assert_eq!(Mood::Steady.pose(ms(3999)), Frame::Idle);
+        assert_eq!(Mood::Steady.pose(ms(4000)), Frame::Blink);
+        assert_eq!(Mood::Steady.pose(ms(4499)), Frame::Blink);
+        assert_eq!(Mood::Steady.pose(ms(4500)), Frame::Idle);
         assert_eq!(Mood::Asleep.pose(ms(100)), Frame::Asleep);
-        assert_eq!(Mood::Asleep.pose(ms(1700)), Frame::Snore);
+        assert_eq!(Mood::Asleep.pose(ms(2100)), Frame::Snore);
         assert_eq!(Mood::Alarmed.pose(ms(10)), Frame::Worried);
         assert_eq!(Mood::Proud.pose(ms(10)), Frame::Happy);
         // However long the clock has run, there is a frame.
         assert_eq!(Mood::Glad.pose(Duration::MAX), Mood::Glad.pose(Duration::MAX));
         for mood in Mood::ALL {
             assert_eq!(mood.pose(Duration::ZERO), mood.frame());
+            // Looked at twice a second, from any start, a round shows every frame.
+            assert!(mood.frames().iter().all(|(_, held)| held % 500 == 0 && *held > 0));
         }
     }
 }

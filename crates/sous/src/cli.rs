@@ -750,7 +750,7 @@ mod tests {
         assert!(lines::pool(Manner::Warm, Mood::Asleep).contains(&night.trim_end()), "{night}");
         let done = kitchen.ok(&["say", "--worked", "250", "--target", "240"]);
         assert!(lines::pool(Manner::Warm, Mood::Spent).contains(&done.trim_end()), "{done}");
-        let stale = kitchen.ok(&["say", "--backup", "stale"]);
+        let stale = kitchen.ok(&["say", "--backup", "stale", "--hour", "10"]);
         assert!(lines::pool(Manner::Warm, Mood::Uneasy).contains(&stale.trim_end()), "{stale}");
         let back = kitchen.ok(&["say", "--away", "4"]);
         assert!(lines::pool(Manner::Warm, Mood::Glad).contains(&back.trim_end()), "{back}");
