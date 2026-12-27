@@ -51,6 +51,6 @@ pub use self::{
         McpServer, McpState, MemoryFile, Origin, Plugin, Problem, Scope, Setting, Settings, Source,
         StatusLine, Switch,
     },
-    plan::{How, Plan, Risk, Step, plan},
+    plan::{Drafts, How, Plan, Risk, Step, claude_step, plan},
     roots::{CONFIG_DIR_ENV, Env, REPO_DEPTH, Roots, find_program, repo_root, repos_under},
 };

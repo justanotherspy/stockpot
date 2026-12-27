@@ -322,6 +322,66 @@ impl Sim<'_> {
     }
 }
 
+/// Steps a caller plans for itself, for a change the pantry has no
+/// [`Change`] for (stockpot's own wiring is one). They are planned the way
+/// the pantry's own are: against the file as it is on disk, one after the
+/// other on a copy in memory, refused when the file does not parse or is
+/// not the pantry's to write. Put them in a [`Plan`] and [`crate::apply`]
+/// carries them out with the same care.
+pub struct Drafts<'a> {
+    sim: Sim<'a>,
+}
+
+impl<'a> Drafts<'a> {
+    /// Nothing planned yet.
+    #[must_use]
+    pub fn new(roots: &'a Roots) -> Self {
+        Self { sim: Sim { roots, files: HashMap::new() } }
+    }
+
+    /// What a file holds once the steps planned so far are done. `None`:
+    /// there is no such file.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that says why the file cannot be changed.
+    pub fn doc(&mut self, file: &Path) -> Result<Option<Value>, String> {
+        self.sim.doc(file)
+    }
+
+    /// The pantry's own steps for one change, planned on the same copies:
+    /// a step that follows sees what these leave behind. `inventory` is
+    /// the stock taken under the roots these drafts were made for.
+    pub fn change(&mut self, change: &Change, inventory: &Inventory) -> Vec<Step> {
+        steps(change, inventory, &mut self.sim)
+    }
+
+    /// The step that makes `file` hold `after`. Only the keys that differ
+    /// are named and changed (a map under a top-level key is compared key
+    /// by key), so what else the file holds stays as it is written.
+    pub fn step(&mut self, title: impl Into<String>, file: &Path, after: &Value) -> Step {
+        let title = title.into();
+        let before = match self.sim.doc(file) {
+            Ok(before) => before,
+            Err(why) => return Step::new(title, How::Refused { why }),
+        };
+        let ops = edit::diff(before.as_ref(), after);
+        if ops.is_empty() {
+            return Step::nothing(title, "It is so already.");
+        }
+        let made = before.is_none();
+        let step = Step::new(title, self.sim.edit(file, ops));
+        if made { step.undo(format!("Delete {}.", shown(file))) } else { step.undo(BACKUP) }
+    }
+}
+
+/// A step that runs the `claude` program in the main project with these
+/// arguments, or a refused one when there is no `claude` to run.
+#[must_use]
+pub fn claude_step(title: impl Into<String>, args: &[&str], roots: &Roots) -> Step {
+    command(title.into(), args, roots)
+}
+
 /// A file that is there and cannot be rewritten.
 fn broken(file: &Path, why: &str) -> String {
     format!("{} {why}. Mend it first: nothing is rewritten until it parses.", shown(file))
