@@ -1287,6 +1287,17 @@ fn look_fields(draft: &Draft, config: &Config) -> Vec<Field> {
             Some(Value::Integer(i64::try_from(config.padding).unwrap_or(0))),
             "0",
         ),
+        Field::new(
+            "reserve_right",
+            "Cells kept free on the right for what stands beside the prompt: 14 for /buddy, 12 for stockpot's pot, 26 for both.",
+            SlotKind::Int { min: 0, max: i64::try_from(config::MAX_CELLS).ok() },
+            s("reserve_right"),
+        )
+        .valued(
+            draft,
+            Some(Value::Integer(i64::try_from(config.reserve_right).unwrap_or(0))),
+            "0",
+        ),
     ]
 }
 

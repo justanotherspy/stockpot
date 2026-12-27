@@ -99,6 +99,7 @@ animation, ASCII-only terminals and more. `setup` previews them all.
 | session | `session` `api` `cache` `clock` |
 | identity | `session_name` `vim` `agent` `lines` |
 | harness | `version` `sandbox` `voice` `account` |
+| company | `sous` |
 
 Plus any number of `text.<name>` boxes of your own.
 

@@ -2598,15 +2598,35 @@ mod tests {
         assert_eq!(is_dirty(&work, t), Ok(true));
         assert!(!marker.exists(), "a racily clean entry ran the filter");
         // Without the pinned stat rule, git really would have run it: the
-        // case above is not vacuous.
-        let _ = Command::new("git")
-            .args(["diff-files", "--quiet"])
-            .current_dir(&work)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .output()
-            .unwrap();
-        assert!(marker.exists(), "the relaxed rule hashes the file");
+        // case above is not vacuous. The control runs git's own binary
+        // (`<git --exec-path>/git`), since PATH's `git` may be a wrapper
+        // that will not run a filter program, and a marker it never makes
+        // would say nothing about the crafted case.
+        let unpinned = |program: &Path| {
+            let _ = std::fs::remove_file(&marker);
+            let _ = Command::new(program)
+                .args(["diff-files", "--quiet"])
+                .current_dir(&work)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output()
+                .unwrap();
+            marker.exists()
+        };
+        let on_path = git_program().unwrap();
+        let exec_path = Command::new(on_path).arg("--exec-path").output().unwrap();
+        let real = PathBuf::from(String::from_utf8(exec_path.stdout).unwrap().trim()).join("git");
+        assert!(real.is_file(), "{}: git's own binary", real.display());
+        assert!(unpinned(&real), "the relaxed rule hashes the file");
+        // The pinned half above ran PATH's `git`. Where that one refuses
+        // filter programs whatever it is asked, say so: it then proved
+        // nothing on this machine, and only the control above did.
+        if !unpinned(on_path) {
+            crate::debug::stderr_line(&format!(
+                "note: {} runs no filter program even unpinned, so the pinned check proved nothing here",
+                on_path.display()
+            ));
+        }
     }
 
     /// The dirty check keeps the repository's own `core.trustctime`: git's

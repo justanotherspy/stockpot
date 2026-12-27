@@ -21,6 +21,7 @@ pub mod identity;
 pub mod model;
 pub mod repo;
 pub mod session;
+pub mod sous;
 pub mod text;
 pub mod usage;
 pub mod util;
@@ -259,9 +260,23 @@ pub struct Ctx<'a> {
     /// The config file the tick loaded (absolute), passed to every worker
     /// it spawns so both read the same options (`Clock.config_file`).
     pub config_file: Option<std::path::PathBuf>,
+    /// Whose sous the `sous` module draws (`Clock.sous`, SPEC § 3.9): the
+    /// machine's for a real tick, a sample for a pinned render.
+    pub whose: sous::Whose,
+    /// That sous, found at most once per tick and only when asked for.
+    pub sous: std::cell::OnceCell<Option<::sous::Sous>>,
 }
 
 impl Ctx<'_> {
+    /// The sous this tick draws, found on first use: for a real tick the
+    /// machine's id and its person's choices, two small reads however many
+    /// rows place the module. `None` where it cannot be had by reading
+    /// alone (SPEC § 3.9).
+    #[must_use]
+    pub fn sous(&self) -> Option<&::sous::Sous> {
+        self.sous.get_or_init(|| self.whose.find()).as_ref()
+    }
+
     /// The keys of the settings chain, read on first use and shared by
     /// every reader on the tick (the autocompact marker, reduced motion,
     /// the `sandbox` and `voice` badges).
@@ -503,7 +518,8 @@ pub trait Module: Send + Sync {
     fn schema(&self) -> ModuleSchema;
     /// Render for one tick. Must be cheap: never a process, and no I/O
     /// beyond small reads (a cache entry, the `.git` files the repo group
-    /// reads, the settings chain through [`Ctx::settings`], once a tick).
+    /// reads, the settings chain through [`Ctx::settings`] and the sous
+    /// through [`Ctx::sous`], each once a tick).
     fn render(&self, ctx: &Ctx<'_>, cfg: &ModuleCfg) -> Rendered;
     /// Cache scope for this module given a session and working directory.
     /// Payload-only modules never call this.
@@ -604,6 +620,7 @@ fn builtin() -> Vec<Box<dyn Module>> {
         Box::new(badges::SandboxModule),
         Box::new(badges::VoiceModule),
         Box::new(badges::AccountModule),
+        Box::new(sous::SousModule),
     ]
 }
 
@@ -1003,6 +1020,7 @@ mod tests {
         ("session.rs", &["session", "api", "cache", "clock"]),
         ("identity.rs", &["session_name", "vim", "agent", "lines", "version"]),
         ("badges.rs", &["sandbox", "voice", "account"]),
+        ("sous.rs", &["sous"]),
         ("text.rs", &["text"]),
     ];
 

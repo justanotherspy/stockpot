@@ -15,8 +15,10 @@ doctest = false
 [dependencies]
 clap.workspace = true
 color-eyre.workspace = true
-serde.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -59,6 +59,7 @@ pub struct Entry {
     pub confirm: Option<Confirm>,
 }
 
+const HOME: &str = "home";
 const SOFTWARE: &str = "software";
 const HARDWARE: &str = "hardware";
 const BACKUPS: &str = "backups";
@@ -621,6 +622,21 @@ pub const ENTRIES: &[Entry] = &[
             field("width", Kind::Text("--width"), "terminal width to lay out for"),
         ],
     ),
+    asking(
+        show(
+            CLAUDE,
+            "Make room",
+            &["garnish", "reserve"],
+            "Keep the right end of the status line clear for /buddy or the pot.",
+            &[needed(
+                "for",
+                Kind::Message,
+                "buddy (14 cells), pot (12), both (26), off, or a number of cells",
+            )],
+        ),
+        "Write reserve_right in the status line's config? A backup is kept.",
+        &[],
+    ),
     show(
         CLAUDE,
         "Check config",
@@ -999,7 +1015,77 @@ pub const ENTRIES: &[Entry] = &[
         "Take the status line out of that file?",
         &["--plan"],
     ),
-    show(CLAUDE, "Your sous", &["sous", "show"], "Meet the companion this machine got.", &[JSON]),
+    show(
+        HOME,
+        "Your sous",
+        &["sous", "show"],
+        "Meet the sous this machine got, and hear its line.",
+        &[JSON],
+    ),
+    show(
+        HOME,
+        "The sous's card",
+        &["sous", "card"],
+        "How rare it is, when it was born, what it wears.",
+        &[],
+    ),
+    show(
+        HOME,
+        "Taste the pot",
+        &["sous", "taste"],
+        "Hand it a spoon of today's pot and hear the verdict.",
+        &[],
+    ),
+    show(
+        HOME,
+        "Name your sous",
+        &["sous", "name"],
+        "Call it something else, or give back its first name.",
+        &[
+            field(
+                "name",
+                Kind::Message,
+                "one line, sixteen columns at most; empty prints the name it has",
+            ),
+            field("reset", Kind::Switch("--reset"), "give back the name it was born with"),
+        ],
+    ),
+    show(
+        HOME,
+        "Give it a hat",
+        &["sous", "wear"],
+        "Put a hat on your sous, or take it off.",
+        &[field(
+            "hat",
+            Kind::Words,
+            "none, toque, bandana, lid, colander, paper, sprig or cherry; empty lists them",
+        )],
+    ),
+    show(
+        HOME,
+        "Give it a colour",
+        &["sous", "colour"],
+        "The colour your sous is drawn in.",
+        &[field(
+            "colour",
+            Kind::Words,
+            "paprika, saffron, basil, mint, blueberry, plum, rhubarb or cream; empty lists them",
+        )],
+    ),
+    show(
+        HOME,
+        "Give it other eyes",
+        &["sous", "eyes"],
+        "What your sous's eyes look like.",
+        &[field("eyes", Kind::Words, "round, wide, dot, bead, spark or button; empty lists them")],
+    ),
+    show(
+        HOME,
+        "Change its manner",
+        &["sous", "manner"],
+        "How your sous talks to you, or whether it talks at all.",
+        &[field("manner", Kind::Words, "warm, dry, brisk or quiet; empty lists them")],
+    ),
     show(
         REPOS,
         "Repositories",

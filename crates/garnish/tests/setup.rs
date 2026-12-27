@@ -176,7 +176,8 @@ fn home_picker_and_builder_screens_match_their_goldens() {
     // Enter on a boolean toggles it and writes exactly that key; d unsets
     // it again, and d on a key that is not set is a no-op that does not
     // dirty the draft.
-    keys(&mut app, "<down><down><down><down><down><down><down><down><enter>");
+    // `align` is the tenth row of the top-level form, under `reserve_right`.
+    keys(&mut app, "<down><down><down><down><down><down><down><down><down><enter>");
     assert_eq!(app.draft().get(&["align"]).and_then(toml::Value::as_bool), Some(true));
     keys(&mut app, "d");
     assert!(app.draft().get(&["align"]).is_none());
@@ -857,7 +858,8 @@ fn undo_takes_an_edit_back_and_redo_puts_it_again() {
     assert!(!app.draft().is_dirty());
     // Inside a form, ctrl-z undoes and the form shows the value put back.
     keys(&mut app, "1");
-    keys(&mut app, "<down><down><down><down><down><down><down><down><enter>");
+    // `align` is the tenth row of the top-level form, under `reserve_right`.
+    keys(&mut app, "<down><down><down><down><down><down><down><down><down><enter>");
     assert_eq!(app.draft().get(&["align"]).and_then(toml::Value::as_bool), Some(true));
     app.input(Input::Key(Key::Ctrl('z')));
     assert!(app.draft().get(&["align"]).is_none());

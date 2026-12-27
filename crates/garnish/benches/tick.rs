@@ -116,7 +116,7 @@ fn render_modules(c: &mut Criterion) {
     // Git and workers on: the cached modules read the seeded cache, never the
     // machine's.
     let clock = Clock { git: true, workers: true, ..Clock::fixed() };
-    let ctx = garnish::render::context(&payload, &cfg, &clock, &cache, cfg.width(Some(120)));
+    let ctx = garnish::render::context(&payload, &cfg, &clock, &cache, cfg.width(Some(120), None));
     let mut group = c.benchmark_group("render_module");
     for entry in garnish::modules::REGISTRY.iter() {
         let Some(mcfg) = cfg.modules.get(entry.schema.id) else { continue };

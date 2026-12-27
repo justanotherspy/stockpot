@@ -21,6 +21,10 @@ pub struct Request<'a> {
     pub overlay: Overlay,
     /// Terminal width (`COLUMNS`), when known.
     pub columns: Option<usize>,
+    /// The footer row's measured width (`GARNISH_FOOTER_COLUMNS`, SPEC
+    /// § 2.1), when a plugin reported one: the tick and a `preview` without
+    /// `--width` pass the variable, everything else `None`.
+    pub footer: Option<usize>,
     /// `NO_COLOR` is set and not empty ([`config::no_color_env`]).
     pub no_color: bool,
     /// Draw every row faint, as Claude Code draws the status line on screen
@@ -34,12 +38,38 @@ pub struct Request<'a> {
     pub workers: bool,
 }
 
+/// A finished tick, with what a caller that draws a row of its own under
+/// it needs for the two to agree (`stockpot line`): the config was loaded
+/// once, by the tick's rules, and this is what came of it.
+#[derive(Debug, Clone)]
+pub struct Tick {
+    /// What goes to stdout: every row, each ending in a newline.
+    pub text: String,
+    /// The box the rows were rendered to ([`Config::room`]).
+    pub width: usize,
+    /// Whether the rows carry colour, as the config and `NO_COLOR` decide.
+    pub color: bool,
+    /// The payload, when it parsed.
+    pub payload: Option<Payload>,
+    /// What `[modules.sous]` asks for, when the caller's row may show the
+    /// sous (SPEC § 3.9): `None` when the module is switched off, when a row
+    /// of the config already shows it, and when the payload did not parse.
+    /// Nothing was read for it.
+    pub sous: Option<crate::modules::sous::Aside>,
+}
+
 /// Render a full tick. Never fails (SPEC § 5).
 ///
 /// The one render that reads the process environment: the tick and
 /// `preview` come through here, everything else names its [`Clock`].
 #[must_use]
 pub fn render(req: &Request<'_>) -> String {
+    tick(req).text
+}
+
+/// [`render`], with the width it rendered to and the payload it read.
+#[must_use]
+pub fn tick(req: &Request<'_>) -> Tick {
     let payload = match Payload::parse(req.payload_json) {
         Ok(payload) => payload,
         Err(e) => {
@@ -49,7 +79,16 @@ pub fn render(req: &Request<'_>) -> String {
             let note = format!("garnish: bad payload: {e}");
             crate::debug::stderr_line(&note);
             crate::debug::log(&note);
-            return "⚠ garnish: bad payload\n".to_owned();
+            // No config was read for a payload nothing can be drawn from:
+            // the width is the one a config without the two keys gives.
+            let room = config::Room::plain(req.columns, req.footer);
+            return Tick {
+                text: "⚠ garnish: bad payload\n".to_owned(),
+                width: room.width,
+                color: !req.no_color,
+                payload: None,
+                sous: None,
+            };
         }
     };
     // A relative `--config` on the tick names a file in whatever directory
@@ -69,8 +108,16 @@ pub fn render(req: &Request<'_>) -> String {
         loaded.errors.insert(0, error);
     }
     let config_file = loaded.path.as_deref().and_then(|p| std::path::absolute(p).ok());
-    let clock = Clock { workers: req.workers, config_file, ..Clock::from_env() };
-    render_loaded(&payload, &loaded, req.columns, req.no_color, req.dim, &clock)
+    let clock =
+        Clock { workers: req.workers, config_file, footer: req.footer, ..Clock::from_env() };
+    let text = render_loaded(&payload, &loaded, req.columns, req.no_color, req.dim, &clock);
+    Tick {
+        text,
+        width: loaded.config.width(req.columns, req.footer),
+        color: loaded.config.color.mode(req.no_color) != ColorMode::Never,
+        sous: crate::modules::sous::Aside::of(&loaded.config, &clock),
+        payload: Some(payload),
+    }
 }
 
 /// Render with an already loaded config on `clock`: every row painted, then
@@ -90,7 +137,7 @@ pub fn render_loaded(
     let painter = Painter { mode, links: mode != ColorMode::Never, dim };
     let mut lines = render_lines_at(payload, config, columns, clock);
     if !loaded.errors.is_empty() {
-        lines.push(config_warning(loaded, config.width(columns)));
+        lines.push(config_warning(loaded, config.width(columns, clock.footer)));
     }
     let mut out = String::new();
     for line in &lines {
@@ -228,6 +275,16 @@ pub struct Clock {
     /// The config file this render loaded, absolute, handed to the workers
     /// it spawns (SPEC § 6); `None` when it loaded none.
     pub config_file: Option<std::path::PathBuf>,
+    /// The footer row's measured width, which replaces `reserve_right` in
+    /// [`Config::room`] (SPEC § 2.1). `None` for every pinned render and
+    /// from [`Clock::from_env`]: [`render`] takes it from its [`Request`],
+    /// so a caller that names a width of its own names this too.
+    pub footer: Option<usize>,
+    /// Whose sous the `sous` module draws (SPEC § 3.9): the machine's from
+    /// [`Clock::from_env`], whose id and choices are read only when the
+    /// module is placed; a sample under the pinned clock, which reads
+    /// nothing.
+    pub sous: crate::modules::sous::Whose,
 }
 
 impl Clock {
@@ -249,6 +306,8 @@ impl Clock {
             workers: true,
             settings_keys: None,
             config_file: None,
+            footer: None,
+            sous: crate::modules::sous::Whose::Machine,
         }
     }
 
@@ -272,6 +331,8 @@ impl Clock {
             workers: false,
             settings_keys: None,
             config_file: None,
+            footer: None,
+            sous: crate::modules::sous::Whose::Sample,
         }
     }
 
@@ -323,7 +384,7 @@ pub fn render_tree_at(
     columns: Option<usize>,
     clock: &Clock,
 ) -> Vec<(usize, Vec<crate::layout::Line>)> {
-    let width = config.width(columns);
+    let width = config.width(columns, clock.footer);
     let cache =
         clock.cache.clone().map_or_else(crate::cache::Cache::from_env, crate::cache::Cache::at);
     let ctx = context(payload, config, clock, &cache, width);
@@ -416,6 +477,8 @@ pub fn context<'a>(
         // tick does, never spawning a worker that could not write.
         workers: clock.workers && cache.refused().is_none(),
         config_file: clock.config_file.clone(),
+        whose: clock.sous,
+        sous: std::cell::OnceCell::new(),
     };
     // SPEC § 4.2, strongest first: `GARNISH_ANIMATE=0` freezes, an explicit
     // `animate` decides, else Claude Code's prefersReducedMotion freezes,
@@ -939,8 +1002,10 @@ mod tests {
         assert_eq!(errs.len(), 3, "{errs:?}");
         let out = render_plain_at(&payload, &config, Some(80), &Clock::fixed());
         assert!(out.lines().all(|row| display_width(row) <= 76), "{out}");
-        assert_eq!(config::Config::defaults(&SCHEMAS).width(Some(usize::MAX)), config::MAX_WIDTH);
-        assert_eq!(config::Config::defaults(&SCHEMAS).width(Some(4100)), config::MAX_WIDTH);
+        let defaults = config::Config::defaults(&SCHEMAS);
+        assert_eq!(defaults.width(Some(usize::MAX), None), config::MAX_WIDTH);
+        assert_eq!(defaults.width(Some(4100), None), config::MAX_WIDTH);
+        assert_eq!(defaults.width(Some(usize::MAX), Some(usize::MAX)), config::MAX_WIDTH);
     }
 
     #[test]
@@ -1767,7 +1832,7 @@ mod tests {
         let out = render_plain(&payload, &loaded(&all_on_one), Some(120));
         assert_eq!(out.lines().count(), 1, "{out}");
         assert_eq!(display_width(out.trim_end()), 116, "{out}");
-        assert!(out.contains('…'), "twenty-five modules do not fit in 116 cells: {out}");
+        assert!(out.contains('…'), "twenty-six modules do not fit in 116 cells: {out}");
     }
 
     #[test]
