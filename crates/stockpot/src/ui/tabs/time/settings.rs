@@ -219,7 +219,11 @@ impl Settings {
         };
         let new = match setting.checked(typed) {
             Ok(new) => new,
-            Err(why) => return Act::Say(format!("Not changed: {}", plain(&why)), Tone::Warn),
+            // garlic names the setting by its key; the page calls it by its row.
+            Err(why) => {
+                let why = plain(&why).replace(setting.key, setting.name);
+                return Act::Say(format!("Not changed: {why}"), Tone::Warn);
+            }
         };
         let now = setting.raw(&seen.config);
         if new == now {
@@ -276,8 +280,7 @@ impl Settings {
                 Tone::Warn,
             ),
             Backend::Unset => Act::Say(
-                "No shared backend: set GARLIC_URL and GARLIC_TOKEN, then start stockpot again"
-                    .to_owned(),
+                "No shared backend: GARLIC_URL and GARLIC_TOKEN are not set".to_owned(),
                 Tone::Plain,
             ),
         }
@@ -638,7 +641,7 @@ mod tests {
         else {
             panic!("it says why");
         };
-        assert_eq!(why, "Not changed: max_prompt_gap_minutes must be an integer");
+        assert_eq!(why, "Not changed: Longest pause must be an integer");
         assert!(matches!(reply(&mut page, &Reply::Yes(SET)), Act::None), "nothing is pending");
         // The value it has already is no change.
         assert!(matches!(
@@ -709,7 +712,7 @@ mod tests {
         let Act::Say(why, _) = reply(&mut page, &Reply::Text(HOUR, "24".into())) else {
             panic!("it says why");
         };
-        assert_eq!(why, "Not changed: reset_hour must be between 0 and 23");
+        assert_eq!(why, "Not changed: New day at must be between 0 and 23");
     }
 
     #[test]

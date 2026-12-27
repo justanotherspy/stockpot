@@ -128,7 +128,8 @@ fn reset_ask(day: &Day, backend: &Backend) -> Ask {
     if day.agents_running > 0 {
         lines.push("A turn that is running counts from now on.".to_owned());
     }
-    if let Backend::Set { host, .. } = backend {
+    // Only a backend garlic will contact: one it refuses is left alone.
+    if let Backend::Set { host, refused: None } = backend {
         lines.push(format!("Zeroed too: the backend at {}.", clip(host, 28)));
     }
     lines.push("Runs: stockpot garlic reset --yes".to_owned());
@@ -432,7 +433,10 @@ impl View for Today {
     fn command(&mut self, index: usize, _cx: &Cx<'_>) -> Act {
         let act = if index == 0 { self.pause() } else { self.reset() };
         match act {
-            // Not read yet, or nothing tracked: there is nothing to act on.
+            Act::Pass if self.watch.seen().is_none() => {
+                Act::Say("Still reading the clock: ask again in a moment".to_owned(), Tone::Plain)
+            }
+            // Nothing tracked: there is nothing to act on.
             Act::Pass => {
                 Act::Say("garlic has not counted anything here yet".to_owned(), Tone::Plain)
             }
@@ -629,6 +633,10 @@ mod tests {
         let ask = reset_ask(&day, &backend);
         assert!(fits(&ask.lines), "{:?}", ask.lines);
         assert!(ask.lines.iter().any(|line| line.starts_with("Zeroed too: the backend at a-very")));
+        // A backend garlic refuses to contact is not said to be zeroed.
+        let refused =
+            Backend::Set { host: "far.example.com".to_owned(), refused: Some("no".into()) };
+        assert!(!reset_ask(&day, &refused).lines.iter().any(|line| line.contains("Zeroed")));
         assert!(fits(&pause_ask(&day, 2).lines));
         // Paused, with each thing the next nudge can be.
         day.paused = true;
@@ -669,7 +677,12 @@ mod tests {
         assert!(matches!(press(&mut page, KeyCode::Char('p'), &cx), Act::Pass));
         assert!(matches!(press(&mut page, KeyCode::Char('z'), &cx), Act::Pass));
         assert_eq!(page.badge(&cx), None);
-        assert!(matches!(page.command(1, &cx), Act::Say(..)));
+        let Act::Say(why, _) = page.command(1, &cx) else { panic!("it says why not") };
+        assert_eq!(why, "garlic has not counted anything here yet");
+        // Before the page has looked it does not claim to know that.
+        let (_dir, unread) = super::super::seen::testing::source();
+        let Act::Say(why, _) = Today::new(unread).command(0, &cx) else { panic!("it says") };
+        assert_eq!(why, "Still reading the clock: ask again in a moment");
     }
 
     #[test]
