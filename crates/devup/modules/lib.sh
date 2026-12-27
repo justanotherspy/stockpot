@@ -18,6 +18,20 @@ intel_only() { # intel_only <module>
     return 1
 }
 
+# Whether a tool is the one apt or snap installed, which they keep up to date.
+# For a module that would unpack its own beside it and still find the old one
+# first. A snap's command is a link to /usr/bin/snap. Says so, because the
+# summary can only call the module skipped.
+from_packages() { # from_packages <tool>
+    case "$(readlink -f "$(command -v "$1")")" in
+        /usr/bin/* | /usr/lib/* | /usr/share/*)
+            echo "$1 came from apt or snap, which keeps it up to date"
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 # Latest release tag of a GitHub repo, read from the /releases/latest
 # redirect (no API rate limit). Prints the part after /releases/tag/, which
 # may itself contain a slash (kustomize tags as kustomize/v5.8.1).

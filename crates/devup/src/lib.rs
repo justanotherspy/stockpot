@@ -1,4 +1,4 @@
-//! `restock`: keeps one Pop!_OS laptop's dev toolchain up to date from a module
+//! `restock`: keeps a Pop!_OS or Ubuntu machine's dev toolchain up to date from a module
 //! manifest. The crate, its variables and its state keep the name of the bash
 //! original, devup, whose stamps and lock it shares.
 //!
@@ -20,6 +20,7 @@ mod interrupt;
 pub mod manifest;
 mod plan;
 mod selfupdate;
+mod system;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -30,6 +31,7 @@ use std::{
 #[cfg(unix)]
 pub use clean::{NAMES as CLEANABLE, Space, comes_back, human, space};
 pub use plan::{PlanItem, PlanState};
+pub use system::{ELSEWHERE, linux_path, on_windows_disk, supported, wsl, wsl_kernel};
 
 /// The name this process was called by, see [`me`].
 static NAME: OnceLock<&'static str> = OnceLock::new();
@@ -60,20 +62,6 @@ fn typed_as(program: Option<&OsStr>, name: &str) -> String {
     } else {
         format!("{stem} {name}")
     }
-}
-
-/// Whether this is the system the modules are written for. They install apt
-/// packages and Linux builds, so anywhere else a run would do harm.
-/// `RESTOCK_ANY_OS=1` skips the question, for the tests.
-#[must_use]
-pub fn supported() -> bool {
-    std::env::var_os("RESTOCK_ANY_OS").is_some_and(|value| value == "1")
-        || std::fs::read_to_string("/etc/os-release").is_ok_and(|text| is_pop(&text))
-}
-
-/// Whether an `os-release` file is Pop!_OS's.
-fn is_pop(os_release: &str) -> bool {
-    os_release.lines().any(|line| matches!(line.trim(), "ID=pop" | "ID=\"pop\""))
 }
 
 /// `text` for a terminal: lines and tabs stay, but nothing that colours, moves
@@ -167,14 +155,5 @@ mod tests {
         assert_eq!(typed("/opt/my tools/stock pot", "restock"), "restock");
         assert_eq!(typed("/opt/\u{1b}[31mpot", "restock"), "[31mpot restock");
         assert_eq!(typed_as(None, "restock"), "restock");
-    }
-
-    #[test]
-    fn only_pop_os_is_supported() {
-        assert!(is_pop("NAME=\"Pop!_OS\"\nID=pop\nID_LIKE=\"ubuntu debian\"\n"));
-        assert!(is_pop("ID=\"pop\"\n"));
-        assert!(!is_pop("NAME=\"Ubuntu\"\nID=ubuntu\n"));
-        assert!(!is_pop("ID=arch\nVARIANT_ID=pop\n"));
-        assert!(!is_pop(""));
     }
 }

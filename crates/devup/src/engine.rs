@@ -158,6 +158,9 @@ impl<'a> Engine<'a> {
     /// happens to stand in can name the cargo, and more, that would run there.
     fn start(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
+        if let Some(path) = &self.env.path {
+            command.env("PATH", path);
+        }
         if let Some(home) = self.env.home.as_ref().filter(|home| home.is_dir()) {
             command.current_dir(home);
         }

@@ -37,7 +37,7 @@ Tools (each takes its own --help):
   garlic    time spent in Claude Code today, and break nudges
   garnish   the status line, its themes, presets and setup screen
   shuck     failing CI step logs, reviews, action pins, the background monitor
-  restock   keep a Pop!_OS laptop's dev toolchain up to date (devup works too)
+  restock   keep the dev toolchain of Pop!_OS or Ubuntu up to date (devup works too)
   serve     the self-hosted half: dead-drop ingest and garlic's shared state
   drop      send a dead drop, or look at the queue
 

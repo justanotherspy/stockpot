@@ -142,6 +142,24 @@ fn flatpak_offers_nothing_where_nobody_can_answer() {
     assert_eq!(text, "+ flatpak update\nran update\n");
 }
 
+/// A Go or a Neovim from apt stays apt's: the module's own copy would come
+/// after it on the PATH and never be the one that runs.
+#[test]
+fn what_apt_installed_is_left_to_apt() {
+    for (module, tool) in [("go.sh", "go"), ("nvim.sh", "nvim")] {
+        let home = home("");
+        let bin = home.path().join("bin");
+        // Any program in /usr/bin will do for the one apt put there.
+        std::os::unix::fs::symlink("/usr/bin/env", bin.join(tool)).unwrap();
+        for asks in ["curl", "gh", "sudo"] {
+            write_script(&bin.join(asks), "#!/bin/sh\necho asked >> \"$HOME/installs\"\nexit 1\n");
+        }
+        let (code, text, asked) = run(home.path(), module);
+        assert_eq!((code, asked.as_str()), (Some(90), ""), "{module}: {text}");
+        assert!(text.contains("came from apt or snap"), "{module}: {text}");
+    }
+}
+
 /// The builds these modules fetch are made for Intel and AMD processors. On
 /// another one each stops before it asks the network or sudo for anything, so
 /// the tool that works is left as it is.

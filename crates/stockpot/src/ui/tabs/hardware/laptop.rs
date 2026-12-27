@@ -120,7 +120,7 @@ fn lines(facts: &[Fact], width: usize) -> Vec<Line<'static>> {
 
 impl View for Facts {
     fn title(&self) -> String {
-        "This laptop".to_owned()
+        "This machine".to_owned()
     }
 
     fn hints(&self, _cx: &Cx<'_>) -> Vec<Hint> {
@@ -134,7 +134,7 @@ impl View for Facts {
 
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) {
         let Some(facts) = self.found.get() else {
-            return waiting(f, area, "Reading what this laptop is", cx.clock);
+            return waiting(f, area, "Reading what this machine is", cx.clock);
         };
         if facts.is_empty() {
             let why = "This machine says nothing about itself: there is no /sys or /proc to \
@@ -262,7 +262,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let mut page = Facts::new(Arc::clone(&fake) as Arc<dyn Machine>);
         let text = drawn(&mut page, &cx, 80, 20);
-        assert!(text.contains("Reading what this laptop is"), "{text}");
+        assert!(text.contains("Reading what this machine is"), "{text}");
         page.shown(&cx);
         settle(&mut page, &cx);
         let text = drawn(&mut page, &cx, 80, 20);

@@ -55,7 +55,7 @@ pub fn checks() -> Vec<Check> {
         format!("stockpot {} at {}", env!("CARGO_PKG_VERSION"), exe.display()),
     )];
 
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = devup::linux_path(&std::env::var_os("PATH").unwrap_or_default());
     let first = |name: &str| -> Option<PathBuf> {
         std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
     };
@@ -88,7 +88,7 @@ pub fn checks() -> Vec<Check> {
     let backup = freezer::backup();
     all.push((if backup.recent { Mark::Good } else { Mark::Note }, "backup", backup.detail));
     all.push(match devup::plan() {
-        _ if !devup::supported() => (Mark::Note, "toolchain", "restock is only for Pop!_OS".into()),
+        _ if !devup::supported() => (Mark::Note, "toolchain", devup::ELSEWHERE.into()),
         Ok(items) => (Mark::Good, "toolchain", format!("{} modules in the manifest", items.len())),
         Err(e) => (Mark::Bad, "toolchain", format!("{e:#}")),
     });

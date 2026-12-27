@@ -119,6 +119,10 @@ impl Roots {
             .as_ref()
             .map(|path| std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect())
             .unwrap_or_default();
+        // In WSL a `claude` in a folder of Windows is the one of Windows.
+        let linux = env.path.as_ref().map(|path| devup::linux_path(path)).unwrap_or_default();
+        let linux: Vec<PathBuf> =
+            std::env::split_paths(&linux).filter(|dir| dir.is_absolute()).collect();
         let dir = dir.map_or_else(|| env.cwd.clone(), |dir| env.cwd.join(dir));
         Ok(Self {
             config,
@@ -126,7 +130,7 @@ impl Roots {
             managed: managed_dir(),
             project: repo_root(&dir),
             repos: Vec::new(),
-            claude: find_program("claude", &path),
+            claude: find_program("claude", &linux),
             path,
             home: env.home.clone(),
             config_from_env: env.config_dir.is_some(),

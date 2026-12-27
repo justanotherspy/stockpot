@@ -2,7 +2,7 @@
 
 Your day, your CI, your cloud agents and your sous on one stove, inside Claude Code.
 
-This is the Claude Code side of [stockpot](https://github.com/justanotherspy/stockpot), the one binary that holds garlic, garnish, shuck, dead-drop, and a Pop!_OS laptop's updates (`restock`), backups (`freeze`) and firmware (`stove`). It is a mod, so it draws its own panel and its own status views. They need no `statusLine` setting, and they show in the desktop app as well as in the terminal.
+This is the Claude Code side of [stockpot](https://github.com/justanotherspy/stockpot), the one binary that holds garlic, garnish, shuck, dead-drop, and a Pop!_OS or Ubuntu machine's updates (`restock`), backups (`freeze`) and firmware (`stove`). It is a mod, so it draws its own panel and its own status views. They need no `statusLine` setting, and they show in the desktop app as well as in the terminal.
 
 ![The panel beside a conversation, with the sample day: the pot, the time bar, the week, and the tickets band saying that CI is red](docs/panel.png)
 

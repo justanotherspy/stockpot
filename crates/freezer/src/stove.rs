@@ -109,8 +109,12 @@ struct Row<'a> {
 /// and says why when nothing can be known.
 pub(crate) fn firmware(home: &Home, limit: Duration) -> Firmware {
     let command = command(&[]);
-    if on_path(FWUPD).is_none() {
-        let note = "fwupd is not installed here, and it is what updates firmware on Linux.";
+    if devup::wsl() || on_path(FWUPD).is_none() {
+        let note = if devup::wsl() {
+            "This Linux runs inside Windows, and Windows updates the firmware."
+        } else {
+            "fwupd is not installed here, and it is what updates firmware on Linux."
+        };
         return Firmware {
             note: Some(note.into()),
             word: WORD.into(),
@@ -156,10 +160,13 @@ fn command(devices: &[String]) -> String {
 }
 
 pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
-    let Some(fwupd) = on_path(FWUPD) else {
+    let Some(fwupd) = on_path(FWUPD).filter(|_| !devup::wsl()) else {
         if args.json {
             say(serde_json::to_string_pretty(&firmware(home, Duration::ZERO))?);
             return Ok(());
+        }
+        if devup::wsl() {
+            bail!("this Linux runs inside Windows, and Windows updates the firmware");
         }
         bail!("fwupdmgr is not installed, and it is what updates firmware on Linux");
     };
@@ -319,6 +326,9 @@ fn fwupdmgr(program: &Path, args: &[&str]) -> Command {
 /// fwupd is one where nothing is known, which is not the same as nothing
 /// waiting.
 pub(crate) fn waiting(limit: Duration) -> Result<Vec<Update>> {
+    if devup::wsl() {
+        bail!("Windows looks after it");
+    }
     waiting_by(on_path(FWUPD), limit)
 }
 

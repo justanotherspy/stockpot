@@ -12,6 +12,7 @@ section_nvim() {
     # Download and verify the tarball first, replace the tree second.
     restore_tree /opt/nvim || return 1
     command -v nvim >/dev/null || return 90
+    ! from_packages nvim || return 90   # apt's or snap's copy
     intel_only nvim || return 1
     local current latest tmp rc=0
     current="$(nvim_version)"   # v0.12.4

@@ -302,7 +302,7 @@ fn pins(dir: &Path) -> Pins {
 
 fn toolchain() -> Toolchain {
     if !devup::supported() {
-        let note = Some("restock is only for Pop!_OS".to_owned());
+        let note = Some(devup::ELSEWHERE.to_owned());
         return Toolchain { note, ..Toolchain::default() };
     }
     match devup::plan() {

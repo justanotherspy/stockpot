@@ -18,7 +18,8 @@ pub struct Env {
     pub state_home: Option<PathBuf>,
     /// `XDG_CONFIG_HOME`.
     pub config_home: Option<PathBuf>,
-    /// `PATH`, searched for the tools a module requires.
+    /// `PATH`, searched for the tools a module requires and handed to what is
+    /// run. In WSL without the folders of Windows.
     pub path: Option<OsString>,
     /// `DEVUP_MANIFEST`: a manifest file that wins over every other.
     pub manifest: Option<PathBuf>,
@@ -38,7 +39,7 @@ impl Env {
             home: path("HOME"),
             state_home: path("XDG_STATE_HOME"),
             config_home: path("XDG_CONFIG_HOME"),
-            path: var("PATH"),
+            path: var("PATH").map(|path| crate::system::linux_path(&path)),
             manifest: path("DEVUP_MANIFEST"),
             dir: path("DEVUP_DIR"),
             self_updated: var("DEVUP_SELF_UPDATED").is_some_and(|value| value == "1"),
