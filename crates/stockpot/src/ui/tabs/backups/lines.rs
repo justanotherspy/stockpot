@@ -20,7 +20,8 @@ pub const NAME: usize = 11;
 const ASKED: usize = 56;
 
 /// `text` in rows of at most `width` cells, broken at spaces, and inside a
-/// word only when the word alone is too long (a path has no spaces).
+/// word only when the word alone is too long (a path has no spaces). Such a
+/// word is broken after a `/` when one is far enough along the row.
 fn rows(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
@@ -29,13 +30,26 @@ fn rows(text: &str, width: usize) -> Vec<String> {
         for letter in row.chars() {
             let mut buffer = [0; 4];
             if !piece.is_empty() && cells(&piece) + cells(letter.encode_utf8(&mut buffer)) > width {
-                rows.push(std::mem::take(&mut piece));
+                let (full, rest) = broken(&piece, width);
+                rows.push(full);
+                piece = rest;
             }
             piece.push(letter);
         }
         rows.push(piece);
     }
     rows
+}
+
+/// A full row and what of it moves to the next: everything after its last
+/// `/`, when that leaves at least half the row filled, and nothing otherwise.
+fn broken(piece: &str, width: usize) -> (String, String) {
+    match piece.rsplit_once('/') {
+        Some((head, tail)) if !tail.is_empty() && (cells(head) + 1) * 2 >= width => {
+            (format!("{head}/"), tail.to_owned())
+        }
+        _ => (piece.to_owned(), String::new()),
+    }
 }
 
 /// `  name   value`, the value in the tone's colour and folded under itself
@@ -171,6 +185,15 @@ mod tests {
         assert!(lines.iter().all(|line| cells(line) <= 40), "{lines:?}");
         let whole: String = lines.iter().map(|line| line.get(15..).unwrap_or("")).collect();
         assert_eq!(whole, path);
+        // It is broken after a slash when that still fills half the row.
+        assert_eq!(
+            rows("~/thawed/.local/state/stockpot/packages/apt-mark.txt", 44),
+            ["~/thawed/.local/state/stockpot/packages/", "apt-mark.txt"]
+        );
+        assert_eq!(
+            rows("~/a-name-that-goes-on-and-on-without-any-slash.ods", 30),
+            ["~/a-name-that-goes-on-and-on-w", "ithout-any-slash.ods"]
+        );
         // No room at all is no panic.
         let _ = told("Where", "x", Tone::Plain, 0, 1);
         assert!(told("Where", "x", Tone::Plain, 40, 0).is_empty());
