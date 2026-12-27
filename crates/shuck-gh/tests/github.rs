@@ -390,6 +390,25 @@ fn reviews_come_from_graphql_with_resolution() {
 }
 
 #[test]
+fn reviews_that_never_end_are_an_error_and_never_a_shorter_answer() {
+    // GraphQL pages by cursor, and a server that always has another page held
+    // the report for ever. The part not read could hold the review that asks
+    // for changes, so a cut listing is not answered, from REST either.
+    let m = serve(|_, _, _| {
+        json(
+            r#"{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":true,"endCursor":"more"},"nodes":[
+            {"id":"R1","state":"APPROVED","body":"fine","submittedAt":"2026-01-02T03:04:05Z","author":{"login":"bob"}}]}}}}}"#,
+        )
+    });
+    let e = Client::with_base("t", &m.base).pr_reviews("o", "r", 1, 5).unwrap_err();
+    let said = format!("{e:#}");
+    assert!(said.starts_with("graphql: the reviews of o/r#1 go on past 100 pages"), "{said}");
+    let seen = m.seen.lock().unwrap();
+    assert_eq!(seen.len(), 100);
+    assert!(seen.iter().all(|s| s.line == "POST /graphql"), "REST is not asked");
+}
+
+#[test]
 fn a_graphql_error_is_an_error_and_not_a_refusal() {
     let m = serve(|_, _, _| json(r#"{"data":null,"errors":[{"message":"Could not resolve"}]}"#));
     let e = Client::with_base("t", &m.base).pr_reviews("o", "r", 1, 5).unwrap_err();

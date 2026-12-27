@@ -2,7 +2,7 @@
 //! is known to GraphQL only; where GraphQL is refused, the REST listings stand
 //! in and the result says that the state is unknown.
 
-use color_eyre::eyre::Result;
+use color_eyre::eyre::{Result, bail};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use shuck_core::model::{AuthorType, Review, ReviewComment, ReviewThread};
@@ -30,6 +30,10 @@ const REST_PREFIX: &str = "rest|";
 
 /// The line a report shows when its reviews came over REST.
 pub const REST_NOTE: &str = "note: GitHub's GraphQL API refused the request, so reviews came from REST: resolved threads are shown as open.";
+
+/// The most pages of one GraphQL connection that are followed: 10,000 reviews
+/// or threads at 100 a page, far past any pull request's.
+const MAX_CONNECTION_PAGES: usize = 100;
 
 /// Whether reviews with this fingerprint were read over REST, where resolved
 /// threads cannot be told from open ones.
@@ -259,7 +263,11 @@ impl Client {
         Ok(build_reviews(&reviews, &threads, comment_limit))
     }
 
-    /// Every node of one paged GraphQL connection of the pull request.
+    /// Every node of one paged GraphQL connection of the pull request. One
+    /// that goes on past [`MAX_CONNECTION_PAGES`] is an error and never a
+    /// shorter answer: the part not read could hold the review that asks for
+    /// changes, and a server that always names another page must not hold the
+    /// caller for ever.
     fn connection(
         &self,
         query: &str,
@@ -271,7 +279,7 @@ impl Client {
         let at = format!("/repository/pullRequest/{name}");
         let mut out = Vec::new();
         let mut after = Value::Null;
-        loop {
+        for _ in 0..MAX_CONNECTION_PAGES {
             let vars = json!({"owner": owner, "repo": repo, "number": number, "after": after});
             let data = self.graphql(query, &vars)?;
             out.extend_from_slice(items(&data, &format!("{at}/nodes")));
@@ -281,6 +289,12 @@ impl Client {
             }
             after = Value::String(next);
         }
+        // Worded as GraphQL's own errors are, so that it is not taken for a
+        // refusal and answered from REST as if nothing had happened.
+        bail!(
+            "graphql: the {name} of {owner}/{repo}#{number} go on past {MAX_CONNECTION_PAGES} \
+             pages; they were not read to the end, so nothing is concluded from them"
+        )
     }
 
     fn fetch_reviews(&self, owner: &str, repo: &str, number: u64) -> Result<Vec<RawReview>> {
