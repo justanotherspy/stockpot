@@ -563,6 +563,29 @@ fn a_pin_finding_is_reported_once_per_repository_and_only_when_subscribed() {
 }
 
 #[test]
+fn git_is_not_sent_into_a_tree_that_is_someone_elses() {
+    // Whether a branch touches a workflow is a question for git, asked inside
+    // the tree. Who owns the tree is settled before that.
+    let (state, trees) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dir = trees.path().join("planted");
+    checkout(&dir, "attacker", "bait", "topic");
+    write(&dir.join(".github/workflows/ci.yml"), "jobs:\n  t:\n    steps:\n      - uses: a/b@v1\n");
+    let watch = parse_watch_spec(&[], &dir).unwrap();
+    let refuse: fn(&Path) -> Result<Checkout, git::Error> =
+        |dir| Err(git::Error::Foreign { root: dir.into(), path: dir.join(".git") });
+    let opts = Options {
+        no_pins: false,
+        read_checkout: refuse,
+        pin_subscribed: |dir| panic!("git was asked about {}", dir.display()),
+        ..options()
+    };
+    let daemon = Daemon::new(state.path(), opts, Box::new(Fake::new())).unwrap();
+    let _ = daemon.handle(&Request { op: Op::Watch, watch: Some(watch), ..Request::default() });
+    daemon.audit_pins(now());
+    assert!(daemon.lock().journal.since(0, 0).is_empty());
+}
+
+#[test]
 fn two_trees_on_one_pull_request_cost_one_poll() {
     let rig = rig();
     rig.fake.set(|c| c.open_pr = Some(7));
