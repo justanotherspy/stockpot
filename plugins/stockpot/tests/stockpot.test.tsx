@@ -427,21 +427,30 @@ describe('the sous', () => {
     expect(await ui.find({ key: 'stockpot-corner' })).toBeTruthy()
   })
 
-  test('an older binary is asked once, and the pot stands in until someone looks again', async ($, on) => {
+  test('an older binary is asked once, and the pot stands in', async ($, on) => {
     const it = world(on, { sous: null })
     await begin($)
     await settle(it)
     for (let step = 0; step < 12; step++) await it.clock.advance(15_000)
-    const asked = () => it.ran.filter(one => one.argv.startsWith('sous')).length
-    expect(asked()).toBe(1)
+    expect(it.ran.filter(one => one.argv.startsWith('sous')).length).toBe(1)
     expect(it.toasts).toEqual([])
     const ui = await $.ui.mount({ ...CORNER, surface: 'terminal' })
     expect(await ui.find({ key: 'stockpot-corner' })).toBeTruthy()
     expect(await ui.find({ key: 'stockpot-sous' })).toBe(undefined)
+  })
+
+  test('the kitchen says there is no sous yet, and each opening of the panel looks again', async ($, on) => {
+    const it = world(on, { sous: null })
+    await begin($)
+    await settle(it)
+    const asked = () => it.ran.filter(one => one.argv.startsWith('sous')).length
+    const ui = await $.ui.mount({ ...CORNER, surface: 'terminal' })
     await type($, 'kitchen')
     await settle(it)
     const pane = await $.ui.mount({ ...PANE, surface: 'terminal' })
     expect(await shown(pane)).toContain('No sous here yet.')
+    expect(asked()).toBe(2)
+    expect(await ui.find({ key: 'stockpot-sous' })).toBe(undefined)
     // The person gets a newer binary and opens the panel, which looks again.
     it.sous = sous()
     await type($)
@@ -569,20 +578,41 @@ describe('the panel reads, and the person runs', () => {
   /** What the mod may ask the binary without a press: all of it only reads or books time. */
   const QUIET = [/^status --json --dir \S+( --offline)?$/, /^garlic hook (session-start|prompt|stop|session-end|tick) --json$/, /^hook (watch|post-tool-use)$/, /^sous show --json( --[a-z]+ \S+)*$/, /^garlic status --(week|month)$/]
 
-  test('every page is opened and nothing that changes anything runs', async ($, on) => {
+  /** A day on which every page has something to offer. */
+  const fullDay = (on: Parameters<typeof world>[0]) => {
     const day = status({ ci: RED, toolchain: { due: ['rust'], missing: 0 }, laptop: { backup: { recent: false, brief: 'none yet' }, firmware: [{ name: 'BIOS', urgency: 'High' }] } })
-    const it = world(on, { near: day, far: day, hasSpymaster: true })
-    await begin($)
-    for (const page of ['', 'ci', 'agents', 'kitchen', 'views', 'week', 'month', 'reset', 'status', 'help']) {
-      await type($, page)
+    return world(on, { near: day, far: day, hasSpymaster: true })
+  }
+  const onlyQuiet = (it: World) => {
+    expect(it.ran.map(one => one.argv).filter(argv => !QUIET.some(known => known.test(argv)))).toEqual([])
+    expect(it.ran.some(one => one.argv.includes(APPLY))).toBe(false)
+  }
+
+  // The pages a few at a time, so that no test comes near the runner's five seconds on a busy machine.
+  for (const pages of [['', 'ci', 'agents'], ['kitchen', 'views', 'week'], ['month', 'reset', 'status', 'help']]) {
+    test(`nothing that changes anything runs when these are opened: ${pages.map(page => page || 'today').join(', ')}`, async ($, on) => {
+      const it = fullDay(on)
+      await begin($)
+      for (const page of pages) {
+        await type($, page)
+        await settle(it)
+        await (await $.ui.mount({ ...PANE, surface: 'terminal' })).unmount()
+      }
       await settle(it)
-      await (await $.ui.mount({ ...PANE, surface: 'terminal' })).unmount()
-    }
+      onlyQuiet(it)
+    })
+  }
+
+  test('left open for two minutes, it still only reads', async ($, on) => {
+    const it = fullDay(on)
+    await begin($)
+    await type($)
+    await settle(it)
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
     await it.clock.advance(120_000)
     await settle(it)
-    const odd = it.ran.map(one => one.argv).filter(argv => !QUIET.some(known => known.test(argv)))
-    expect(odd).toEqual([])
-    expect(it.ran.some(one => one.argv.includes(APPLY))).toBe(false)
+    expect(await shown(ui)).toContain('Next nudge')
+    onlyQuiet(it)
   })
 
   test('the kitchen names each tool by its plan, and a press copies it', async ($, on) => {
