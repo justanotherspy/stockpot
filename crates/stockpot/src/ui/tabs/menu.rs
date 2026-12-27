@@ -19,11 +19,8 @@ use crate::ui::{
         rows::Rows,
         text::fold,
     },
-    view::{Act, Cx, Hint, Tone, View, hint},
+    view::{Act, Cx, Hint, View, hint},
 };
-
-/// What a tab's mark is worked out from.
-pub type Badge = fn(&Cx<'_>) -> Option<(String, Tone)>;
 
 /// The list of a tab's commands.
 pub struct Menu {
@@ -33,7 +30,6 @@ pub struct Menu {
     entries: Vec<&'static Entry>,
     rows: Rows,
     list: Rect,
-    badge: Option<Badge>,
 }
 
 impl Menu {
@@ -43,14 +39,7 @@ impl Menu {
         let entries: Vec<_> = ENTRIES.iter().filter(|entry| entry.tab == tab).collect();
         let mut rows = Rows::default();
         rows.fit(entries.len());
-        Self { title: "Commands", about, scene, entries, rows, list: Rect::ZERO, badge: None }
-    }
-
-    /// With a mark for the tab, for as long as the tab has no page that
-    /// knows better.
-    pub const fn with_badge(mut self, badge: Badge) -> Self {
-        self.badge = Some(badge);
-        self
+        Self { title: "Commands", about, scene, entries, rows, list: Rect::ZERO }
     }
 
     fn open(&self) -> Act {
@@ -154,10 +143,6 @@ impl View for Menu {
 
     fn busy(&self) -> bool {
         false
-    }
-
-    fn badge(&self, cx: &Cx<'_>) -> Option<(String, Tone)> {
-        self.badge.and_then(|badge| badge(cx))
     }
 }
 
