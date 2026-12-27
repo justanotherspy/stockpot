@@ -1,12 +1,17 @@
 //! Shapes the kit does not have yet: a bar in several colours, a row of
-//! marks under it, and a line with something at each end.
+//! marks under it, a line with something at each end, a count with its
+//! plural, and the command at the end of a question, kept as wide as the
+//! question's sheet.
 
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
 
-use crate::{theme, ui::kit::text::cells};
+use crate::{
+    theme,
+    ui::kit::text::{cells, clip, quoted},
+};
 
 /// The cell a share of `width` ends at.
 #[allow(
@@ -59,6 +64,40 @@ pub fn marks(width: usize, marks: &[(f64, &'static str, Color)]) -> Line<'static
             })
             .collect::<Vec<_>>(),
     )
+}
+
+/// `count` of a thing, with its plural: `1 day`, `3 days`.
+pub fn count(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+/// How wide a line of a question may be: the sheet that asks cuts a longer
+/// one short instead of folding it.
+pub const ASK_WIDTH: usize = 56;
+
+/// `Runs: stockpot <words>` as the last lines of a question. A command too
+/// long for one line goes on, indented, on the next: broken between its
+/// words, never inside one.
+pub fn runs(words: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = "Runs: stockpot".to_owned();
+    for word in words {
+        let word = quoted(std::slice::from_ref(word));
+        // A line that has a word on it is full when the next does not fit.
+        if !line.trim().is_empty() && cells(&line) + 1 + cells(&word) > ASK_WIDTH {
+            lines.push(std::mem::replace(&mut line, " ".to_owned()));
+        }
+        line.push(' ');
+        line.push_str(&word);
+    }
+    lines.push(line);
+    lines.iter().map(|line| clip(line, ASK_WIDTH)).collect()
+}
+
+/// Whether every line of a question fits its sheet, for the pages' tests.
+#[cfg(test)]
+pub fn fits(lines: &[String]) -> bool {
+    lines.iter().all(|line| cells(line) <= ASK_WIDTH)
 }
 
 /// How many cells some spans take.
@@ -122,6 +161,35 @@ mod tests {
             ]
         );
         assert_eq!(text(&bar), format!("{}{}", "█".repeat(10), "░".repeat(10)));
+    }
+
+    #[test]
+    fn a_command_in_a_question_breaks_between_its_words_and_stays_in_the_sheet() {
+        let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(runs(&words(&["garlic", "ignore"])), ["Runs: stockpot garlic ignore"]);
+        assert_eq!(runs(&[]), ["Runs: stockpot"]);
+        let long = "nudge_thresholds_minutes=30,60,90,120,150,180,210,240";
+        assert_eq!(
+            runs(&words(&["garlic", "set", long])),
+            ["Runs: stockpot garlic set".to_owned(), format!("  {long}")]
+        );
+        // A word with a space in it stays one word, in its quotes.
+        assert_eq!(
+            runs(&words(&[
+                "drop",
+                "--alias",
+                "Ada Lovelace",
+                "--",
+                "Meet me by the walk-in at four"
+            ])),
+            ["Runs: stockpot drop --alias 'Ada Lovelace' --", "  'Meet me by the walk-in at four'"]
+        );
+        // Whatever comes, no line is wider than the sheet shows.
+        let endless = "x".repeat(200);
+        for line in runs(&words(&[&endless, "a", &endless, &endless])) {
+            assert!(cells(&line) <= ASK_WIDTH, "{line}");
+        }
+        assert_eq!(runs(&words(&[&endless])).len(), 2);
     }
 
     #[test]

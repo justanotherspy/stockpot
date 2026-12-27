@@ -20,7 +20,7 @@ use ratatui::{
 use super::{
     address::short,
     seen::{Backend, Source, Watch},
-    shapes::{spread, width_of},
+    shapes::{ASK_WIDTH, runs, spread, width_of},
     today::hour,
 };
 use crate::{
@@ -226,19 +226,22 @@ impl Settings {
             let shown = setting.shown(&now);
             return Act::Say(format!("{} is {shown} already", setting.name), Tone::Plain);
         }
-        let file = short(&self.watch.paths().config(), 60);
+        // Each line is short enough for the sheet that asks: a change too
+        // long for one line takes two.
+        let (was, will) = (setting.shown(&now), setting.shown(&new));
+        let change = format!("{}: {was} becomes {will}", setting.name);
+        let mut lines = if cells(&change) <= ASK_WIDTH {
+            vec![change]
+        } else {
+            vec![format!("{} now: {was}", setting.name), format!("and then: {will}")]
+        };
+        let file = short(&self.watch.paths().config(), ASK_WIDTH.saturating_sub(11));
+        lines.push(format!("Written to {file}"));
+        let set = format!("{}={new}", setting.key);
+        lines.extend(runs(&["garlic".to_owned(), "set".to_owned(), set]));
         let ask = Ask {
             title: format!("Change {}?", setting.name.to_lowercase()),
-            lines: vec![
-                format!(
-                    "{}: {} becomes {}",
-                    setting.name,
-                    setting.shown(&now),
-                    setting.shown(&new)
-                ),
-                format!("Written to {file}"),
-                format!("Runs: stockpot garlic set {}={new}", setting.key),
-            ],
+            lines,
             risk: Risk::Changes,
             yes: "Change".to_owned(),
             word: None,
@@ -254,7 +257,7 @@ impl Settings {
             Backend::Set { host, refused: None } => Act::Ask(Ask {
                 title: "Sync with the shared backend?".to_owned(),
                 lines: vec![
-                    format!("Sends today's tracked time to {host}."),
+                    format!("Sends today's tracked time to {}.", clip(host, 25)),
                     "Reads back the total every machine shares.".to_owned(),
                     "Runs: stockpot garlic sync".to_owned(),
                 ],
@@ -549,7 +552,10 @@ mod tests {
     use garlic::config::CONFIG_KEYS;
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
 
-    use super::{super::seen::testing::source, *};
+    use super::{
+        super::{seen::testing::source, shapes::fits},
+        *,
+    };
     use crate::{snapshot::Snapshot, ui::tabs};
 
     fn drawn(page: &mut Settings, width: u16, height: u16) -> String {
@@ -645,6 +651,7 @@ mod tests {
         assert_eq!(ask.lines[0], "Longest pause: 40 min becomes 55 min");
         assert!(ask.lines[1].starts_with("Written to ") && ask.lines[1].ends_with("config.toml"));
         assert_eq!(ask.lines[2], "Runs: stockpot garlic set max_prompt_gap_minutes=55");
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Run(run) = reply(&mut page, &Reply::Yes(ask.tag)) else { panic!("it runs") };
         assert_eq!(run.args, ["garlic", "set", "max_prompt_gap_minutes=55"]);
         assert!(run.quiet && run.program.is_none());
@@ -680,7 +687,18 @@ mod tests {
         let Act::Ask(ask) = reply(&mut page, &Reply::Text(NUDGES, "45 90, 180".into())) else {
             panic!("a plan");
         };
-        assert_eq!(ask.lines[2], "Runs: stockpot garlic set nudge_thresholds_minutes=45,90,180");
+        // Too long for one line of the sheet: the change and the command take two each.
+        assert_eq!(
+            ask.lines,
+            [
+                "Nudges at now: 30 60 90 120 150 180 210 240 min",
+                "and then: 45 90 180 min",
+                ask.lines[2].as_str(),
+                "Runs: stockpot garlic set",
+                "  nudge_thresholds_minutes=45,90,180",
+            ]
+        );
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Say(why, _) = reply(&mut page, &Reply::Text(NUDGES, "90 45".into())) else {
             panic!("it says why");
         };
@@ -735,6 +753,7 @@ mod tests {
         let Act::Ask(ask) = press(&mut page, KeyCode::Enter) else { panic!("it asks") };
         assert_eq!(ask.lines[0], "Sends today's tracked time to garlic.example.com.");
         assert_eq!(ask.lines.last().unwrap(), "Runs: stockpot garlic sync");
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Run(run) = reply(&mut page, &Reply::Yes(ask.tag)) else { panic!("it runs") };
         assert_eq!(run.args, ["garlic", "sync"]);
         assert!(run.quiet);

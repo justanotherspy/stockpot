@@ -24,7 +24,7 @@ use crate::{
                 self, accent, fact, faint, heading, inset, muted, plain, spinner, strong, top,
                 waiting,
             },
-            text::minutes,
+            text::{clip, minutes},
         },
         tabs,
         view::{Act, Ask, Cx, Hint, Reply, Risk, Tone, View, hint},
@@ -86,8 +86,10 @@ fn pause_ask(day: &Day, reset_hour: i64) -> Ask {
             vec![
                 "Nudges are paused for today. This turns them on again.".to_owned(),
                 format!(
-                    "The next one: {}.",
-                    next_words(&Day { paused: false, ..day.clone() }).trim_start_matches("▲ ")
+                    "Next: {}.",
+                    next_words(&Day { paused: false, ..day.clone() })
+                        .trim_start_matches("▲ ")
+                        .trim_end_matches('.')
                 ),
             ],
             "Resume",
@@ -116,18 +118,17 @@ fn pause_ask(day: &Day, reset_hour: i64) -> Ask {
 
 /// The question before `garlic reset`, which cannot be undone.
 fn reset_ask(day: &Day, backend: &Backend) -> Ask {
+    // Each line is short enough for the sheet that asks: see `ASK_WIDTH`.
     let mut lines = vec![
-        format!(
-            "Today's {} are forgotten: the total, who put it in, and the nudges given.",
-            minutes(whole(day.total))
-        ),
+        format!("Today's {} is forgotten, and who put it in.", minutes(whole(day.total))),
+        "So are the nudges already given today.".to_owned(),
         "The days before today stay in the history.".to_owned(),
     ];
     if day.agents_running > 0 {
         lines.push("A turn that is running counts from now on.".to_owned());
     }
     if let Backend::Set { host, .. } = backend {
-        lines.push(format!("The shared backend at {host} is set to zero too."));
+        lines.push(format!("Zeroed too: the backend at {}.", clip(host, 28)));
     }
     lines.push("Runs: stockpot garlic reset --yes".to_owned());
     Ask {
@@ -437,7 +438,13 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
 
     use super::{
-        super::seen::testing::{NOW, running, save, source, state},
+        super::{
+            seen::{
+                look,
+                testing::{NOW, running, save, source, state},
+            },
+            shapes::fits,
+        },
         *,
     };
     use crate::snapshot::Snapshot;
@@ -555,6 +562,7 @@ mod tests {
         assert_eq!(ask.word, None);
         assert!(ask.lines.iter().any(|line| line.contains("02:00")), "{:?}", ask.lines);
         assert_eq!(ask.lines.last().unwrap(), "Runs: stockpot garlic ignore");
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         // Nothing happens on a no.
         assert!(matches!(page.reply(&Reply::No(ask.tag), &cx), Act::None));
         let Act::Run(run) = page.reply(&Reply::Yes(ask.tag), &cx) else { panic!("it runs") };
@@ -576,6 +584,8 @@ mod tests {
         assert!(text.contains("none today: nudges are paused"), "{text}");
         let Act::Ask(ask) = press(&mut page, KeyCode::Char('p'), &cx) else { panic!("it asks") };
         assert_eq!(ask.title, "Turn nudges back on?");
+        assert_eq!(ask.lines[1], "Next: at 30m, in 10m.");
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Run(run) = page.reply(&Reply::Yes(ask.tag), &cx) else { panic!("it runs") };
         assert_eq!(run.title, "Resume nudges");
     }
@@ -594,9 +604,31 @@ mod tests {
         assert!(ask.lines.first().unwrap().contains("2h 00m"), "{:?}", ask.lines);
         assert!(ask.lines.iter().any(|line| line.contains("garlic.example.com")));
         assert_eq!(ask.lines.last().unwrap(), "Runs: stockpot garlic reset --yes");
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
         let Act::Run(run) = page.reply(&Reply::Yes(ask.tag), &cx) else { panic!("it runs") };
         assert_eq!(run.args, ["garlic", "reset", "--yes"]);
         assert!(run.quiet);
+    }
+
+    #[test]
+    fn every_line_of_a_question_fits_the_sheet_that_asks_it() {
+        let (_dir, source) = source();
+        let host = "a-very-long-name-for-a-backend.kitchen.example.com:8443".to_owned();
+        let backend = Backend::Set { host, refused: None };
+        save(&source, &state(600.0, 100.0, &[]));
+        let mut day = look(&source.paths).day(NOW);
+        let ask = reset_ask(&day, &backend);
+        assert!(fits(&ask.lines), "{:?}", ask.lines);
+        assert!(ask.lines.iter().any(|line| line.starts_with("Zeroed too: the backend at a-very")));
+        assert!(fits(&pause_ask(&day, 2).lines));
+        // Paused, with each thing the next nudge can be.
+        day.paused = true;
+        for (next, total) in [(Some(690), 700.0), (Some(720), 700.0), (None, 700.0)] {
+            let day = Day { next, total, ..day.clone() };
+            let ask = pause_ask(&day, 2);
+            assert!(fits(&ask.lines), "{:?}", ask.lines);
+            assert!(!ask.lines[1].ends_with(".."), "{:?}", ask.lines);
+        }
     }
 
     #[test]

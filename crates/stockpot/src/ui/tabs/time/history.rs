@@ -14,7 +14,7 @@ use ratatui::{
 
 use super::{
     seen::{Source, Watch, float, fresh, whole},
-    shapes::{edge, parts_bar, spread},
+    shapes::{count, edge, parts_bar, spread},
 };
 use crate::{
     theme,
@@ -52,11 +52,6 @@ impl History {
     fn holding(source: Source, seen: super::seen::Seen) -> Self {
         Self { watch: Watch::holding(source, seen) }
     }
-}
-
-/// `count` of a thing, with its plural.
-fn count(count: usize, one: &str) -> String {
-    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
 /// One day's bar, `width` cells: filled up to the target in the tab's
