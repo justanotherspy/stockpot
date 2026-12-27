@@ -1,13 +1,23 @@
-//! Client for the optional self-hosted garlic backend.
+//! Client for the optional shared-state server, `stockpot serve`.
 //!
-//! When `GARLIC_URL` and `GARLIC_TOKEN` are both set, garlic routes its state
-//! through the backend instead of the local `state.toml`, so several machines
-//! and ephemeral cloud environments can share one daily total. The backend owns
-//! *state*; the *config* that governs time accounting stays on the client and
-//! is sent with each request (see `backend/README.md`).
+//! garlic always accounts time on this machine, into `state.toml`. When
+//! `GARLIC_URL` and `GARLIC_TOKEN` are both set it also sends the day's closed
+//! intervals, as absolute Unix time spans, to the server they name. The server
+//! merges the intervals of every machine that sends the same token into one
+//! daily total and answers with it, so several machines and ephemeral cloud
+//! environments can share one total. A reset and a pause of nudges are passed
+//! on the same way. When that happens is `sync.rs`'s business.
 //!
-//! The server clock is authoritative, so the client never sends timestamps —
-//! it just reports which event happened and lets the backend account for time.
+//! The server keeps the shared *state*. The *config* stays on this machine,
+//! and each request carries its time settings (of which `stockpot serve` reads
+//! the reset hour and the thresholds), with how far this machine's clock is
+//! from UTC: which day it is and which hour is bedtime are the user's to say,
+//! and the server's own time zone is rarely theirs. The requests, the answer
+//! and the rule for the day are written down in `crates/serve/README.md`.
+//!
+//! The token goes out over `https://` only, or to this machine, and a redirect
+//! is not followed. An answer is data: what cannot be read as one is reported
+//! by where it went wrong, never repeated.
 
 use std::time::Duration;
 
@@ -31,9 +41,10 @@ pub struct Remote {
     refusal: Option<String>,
 }
 
-/// The envelope every backend state endpoint returns. `state` deserializes
-/// straight into the CLI's [`State`] because the backend mirrors its field
-/// names exactly.
+/// The envelope every state endpoint of the server returns. `state`
+/// deserializes straight into the CLI's [`State`]: the server uses the same
+/// field names for what it keeps, leaves out what only one machine knows
+/// (the turns in flight), and may add a note of its own, which is passed by.
 #[derive(Debug, Deserialize)]
 pub struct RemoteResponse {
     pub state: State,

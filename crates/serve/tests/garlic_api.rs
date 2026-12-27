@@ -580,6 +580,37 @@ async fn malformed_body_is_rejected() {
     }
 }
 
+/// Nothing here raises the limit axum puts on a body it is asked to hold, and
+/// the README names it. The token is looked at first.
+#[tokio::test]
+async fn a_body_over_two_megabytes_is_refused() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let h = harness();
+    // JSON of exactly `len` bytes: a setting the server does not read.
+    let body_of = |len: usize| {
+        let frame = r#"{"pad":""}"#.len();
+        format!(r#"{{"pad":"{}"}}"#, "a".repeat(len.saturating_sub(frame)))
+    };
+    let send = |uri: &'static str, token: &'static str, len: usize| {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body_of(len)))
+            .unwrap();
+        h.app.clone().oneshot(req)
+    };
+    for uri in ["/v1/intervals", "/v1/reset", "/v1/ignore"] {
+        let at_the_limit = send(uri, TOKEN, LIMIT).await.unwrap();
+        assert_eq!(at_the_limit.status(), StatusCode::OK, "{uri}");
+        let over = send(uri, TOKEN, LIMIT.saturating_add(1)).await.unwrap();
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        let no_token = send(uri, "wrong", LIMIT.saturating_add(1)).await.unwrap();
+        assert_eq!(no_token.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn empty_body_uses_defaults() {
     let h = harness();
