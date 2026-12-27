@@ -250,12 +250,9 @@ impl RepoPage {
         let store = self.store.borrow();
         let Some(repo) = store.repo(&self.slug) else { return Act::None };
         match items(repo).get(self.listing.at()) {
-            Some(Item::Pull(pull)) => Act::Push(Box::new(PullPage::new(
-                &repo.owner,
-                &repo.name,
-                pull.number,
-                state_dir(),
-            ))),
+            Some(Item::Pull(pull)) => Act::Push(Box::new(
+                PullPage::new(&repo.owner, &repo.name, pull.number, state_dir()).under_repo(),
+            )),
             Some(Item::Check(check)) if check.fix.is_some() => Act::Say(
                 "The Security section plans this fix: esc, then Security.".to_owned(),
                 Tone::Plain,

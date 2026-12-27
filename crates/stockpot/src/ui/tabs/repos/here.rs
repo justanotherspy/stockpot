@@ -672,7 +672,7 @@ mod tests {
         assert!(text.contains("shuck: unknown · no open pull request"), "{text}");
 
         let Act::Push(pull) = press(&mut page, &cx, KeyCode::Enter) else { panic!("opens") };
-        assert_eq!(pull.title(), "#9");
+        assert_eq!(pull.title(), "o/busy#9");
         press(&mut page, &cx, KeyCode::End);
         let text = screen(&mut page, &cx, 130, 30).join("\n");
         assert!(text.contains("A tag or a branch can be moved"), "{text}");

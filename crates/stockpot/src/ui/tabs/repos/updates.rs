@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(repo.title(), "o/busy");
         press(&mut page, &cx, KeyCode::Down);
         let Act::Push(pull) = press(&mut page, &cx, KeyCode::Enter) else { panic!("opens") };
-        assert_eq!(pull.title(), "#4");
+        assert_eq!(pull.title(), "o/busy#4");
         // Left and right are the sections': the page passes them on.
         assert!(matches!(press(&mut page, &cx, KeyCode::Right), Act::Pass));
     }

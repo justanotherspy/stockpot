@@ -187,6 +187,9 @@ pub struct PullPage {
     drawn: Option<Duration>,
     /// Whether the question about a moved head was asked.
     asked_moved: bool,
+    /// Whether the page under this one is the repository's own, so that the
+    /// path already names the repository.
+    under_repo: bool,
 }
 
 impl PullPage {
@@ -208,7 +211,15 @@ impl PullPage {
             editing: None,
             drawn: None,
             asked_moved: false,
+            under_repo: false,
         }
+    }
+
+    /// The page as the repository's own page opens it: the path above it
+    /// names the repository, so its title is the number alone.
+    pub const fn under_repo(mut self) -> Self {
+        self.under_repo = true;
+        self
     }
 
     fn read(&mut self, cx: &Cx<'_>) {
@@ -566,7 +577,8 @@ fn plan_words(review: &Review, merge: Option<MergeMethod>) -> (String, Tone) {
 
 impl View for PullPage {
     fn title(&self) -> String {
-        format!("#{}", self.review.borrow().number)
+        let review = self.review.borrow();
+        if self.under_repo { format!("#{}", review.number) } else { review.name() }
     }
 
     fn hints(&self, _cx: &Cx<'_>) -> Vec<Hint> {
@@ -1213,10 +1225,12 @@ mod tests {
         }
         // Text from GitHub is data: the escape in the title is not passed on.
         assert!(!text.contains('\u{1b}'));
-        assert_eq!(page.title(), "#12");
+        assert_eq!(page.title(), "o/r#12");
         for (width, height) in [(34, 6), (70, 18), (100, 30), (220, 70)] {
             screen(&mut page, &cx, width, height);
         }
+        // Over the repository's own page, the path names the repository already.
+        assert_eq!(page.under_repo().title(), "#12");
     }
 
     #[test]
