@@ -113,6 +113,35 @@ fn groups() -> Vec<String> {
     freezer::group_names()
 }
 
+fn fixable() -> Vec<String> {
+    skim::posture::FIXABLE.iter().map(ToString::to_string).collect()
+}
+
+const SKIM_REPO: Field =
+    field("repository", Kind::Words, "OWNER/NAME or a GitHub URL; empty for the one you are in");
+const SKIM_OWNER: Field =
+    field("owner", Kind::Text("--owner"), "every repository of this owner instead");
+const SKIM_PULL: Field =
+    needed("pull request", Kind::Words, "its number, OWNER/NAME#NUMBER, or its URL");
+const SKIM_EXPECT: Field =
+    needed("expect", Kind::Text("--expect"), "the digest on the last line of the plan you read");
+const SKIM_MAJOR: Field =
+    field("include major", Kind::Switch("--include-major"), "major updates too");
+const SKIM_METHOD: Field = field(
+    "method",
+    Kind::Choice("--method", &["first allowed", "squash", "merge", "rebase"]),
+    "how to merge",
+);
+const SKIM_APPROVE: Field = field("approve", Kind::Switch("--approve"), "approve it");
+const SKIM_MERGE: Field =
+    field("merge", Kind::Choice("--merge", &["no", "squash", "merge", "rebase"]), "merge it");
+const SKIM_COMMENT: Field = field("comment", Kind::Text("--comment"), "comment with this text");
+const SKIM_FIXES: Field = field(
+    "checks",
+    Kind::Many(Some("--fix"), fixable),
+    "only these; none picked means every check that has a fix",
+);
+
 pub const ENTRIES: &[Entry] = &[
     asking(
         show(
@@ -592,7 +621,104 @@ pub const ENTRIES: &[Entry] = &[
         "Repositories",
         &["skim", "repos"],
         "Your repositories, the ones that need you first.",
-        &[JSON],
+        &[
+            field(
+                "owner",
+                Kind::Text("--owner"),
+                "whose; empty for the owner of the repository you are in",
+            ),
+            field("repo", Kind::Text("--repo"), "only this one, as OWNER/NAME"),
+            JSON,
+        ],
+    ),
+    show(
+        REPOS,
+        "Updates",
+        &["skim", "updates"],
+        "Renovate's open pull requests, and which can be merged now.",
+        &[SKIM_REPO, SKIM_OWNER, JSON],
+    ),
+    show(
+        REPOS,
+        "Merge plan",
+        &["skim", "updates", "--merge-ready"],
+        "What merging every ready update would send to GitHub. Changes nothing.",
+        &[SKIM_REPO, SKIM_OWNER, SKIM_MAJOR, SKIM_METHOD, JSON],
+    ),
+    asking(
+        show(
+            REPOS,
+            "Merge updates",
+            &["skim", "updates", "--merge-ready", "--apply"],
+            "Merge the updates that are ready. Each is read again first; one that moved is left.",
+            &[SKIM_EXPECT, SKIM_REPO, SKIM_OWNER, SKIM_MAJOR, SKIM_METHOD],
+        ),
+        "Merge these updates on GitHub? A merge cannot be undone from here.",
+        &[],
+    ),
+    show(
+        REPOS,
+        "Pull requests",
+        &["skim", "prs"],
+        "Every open pull request, and whether it can merge.",
+        &[SKIM_REPO, SKIM_OWNER, JSON],
+    ),
+    show(
+        REPOS,
+        "Pull request",
+        &["skim", "pr"],
+        "One pull request: summary, files, checks, reviews. With an action: the plan for it.",
+        &[
+            SKIM_PULL,
+            field("diff", Kind::Switch("--diff"), "the patches too"),
+            SKIM_APPROVE,
+            SKIM_MERGE,
+            SKIM_COMMENT,
+            JSON,
+        ],
+    ),
+    asking(
+        show(
+            REPOS,
+            "Act on a pull request",
+            &["skim", "pr", "--apply"],
+            "Approve, merge or comment. It is read again first; nothing is sent if it moved.",
+            &[SKIM_PULL, SKIM_EXPECT, SKIM_APPROVE, SKIM_MERGE, SKIM_COMMENT],
+        ),
+        "Send this to GitHub? An approval, a merge or a comment is not taken back from here.",
+        &[],
+    ),
+    show(
+        REPOS,
+        "Security posture",
+        &["skim", "secure"],
+        "The security settings of a repository, check by check, and its open alerts.",
+        &[SKIM_REPO, SKIM_OWNER, JSON],
+    ),
+    show(
+        REPOS,
+        "Posture fix plan",
+        &["skim", "secure", "--fix"],
+        "What fixing the posture would send to GitHub. Changes nothing.",
+        &[SKIM_FIXES, SKIM_REPO, JSON],
+    ),
+    asking(
+        show(
+            REPOS,
+            "Fix posture",
+            &["skim", "secure", "--apply", "--fix"],
+            "Change the repository's settings on GitHub. Each is read again first.",
+            &[SKIM_EXPECT, SKIM_FIXES, SKIM_REPO],
+        ),
+        "Change these settings of the repository on GitHub?",
+        &[],
+    ),
+    show(
+        REPOS,
+        "Renovate",
+        &["skim", "renovate"],
+        "Whether Renovate is set up, what its config extends, and what looks off.",
+        &[SKIM_REPO, SKIM_OWNER, JSON],
     ),
 ];
 
