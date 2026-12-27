@@ -174,21 +174,27 @@ fn field(header: &[&str], key: &str) -> Option<String> {
         .take_while(|line| line.starts_with([' ', '\t']) || line.trim().is_empty())
         .map(|line| line.trim())
         .filter(|line| !line.is_empty());
-    let words: Vec<&str> = if folded {
-        more.collect()
+    // A quoted value may run over several lines too, so the quotes come
+    // off once it is in one piece.
+    let value = if folded {
+        more.collect::<Vec<_>>().join(" ")
     } else {
-        std::iter::once(unquoted(first)).chain(more).collect()
+        unquoted(&std::iter::once(first).chain(more).collect::<Vec<_>>().join(" "))
     };
-    let value = words.join(" ");
     (!value.is_empty()).then(|| tidy(&value))
 }
 
-/// A value without the quotes around it.
-fn unquoted(value: &str) -> &str {
-    ['"', '\'']
-        .iter()
-        .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
-        .unwrap_or(value)
+/// A value without the quotes around it, with what YAML doubles or
+/// escapes inside them put right.
+fn unquoted(value: &str) -> String {
+    let inside = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
+    if let Some(inner) = inside('\'') {
+        inner.replace("''", "'")
+    } else if let Some(inner) = inside('"') {
+        inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// One safe line, not longer than a description needs to be.
@@ -230,6 +236,12 @@ mod tests {
         assert_eq!(folded.name.as_deref(), Some("b"));
         let run_on = parse_front("---\ndescription: Starts here\n  and goes on\n---\n");
         assert_eq!(run_on.description.as_deref(), Some("Starts here and goes on"));
+        // YAML doubles a quote inside single quotes and escapes one inside
+        // double quotes; a quoted value may go on over more lines.
+        let doubled = parse_front("---\ndescription: 'A prospect''s intake,\n  with files'\n---\n");
+        assert_eq!(doubled.description.as_deref(), Some("A prospect's intake, with files"));
+        let escaped = parse_front("---\ndescription: \"Say \\\"hi\\\" back\"\n---\n");
+        assert_eq!(escaped.description.as_deref(), Some("Say \"hi\" back"));
     }
 
     #[test]
