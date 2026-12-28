@@ -434,7 +434,7 @@ changes but published without binaries; use 0.3.1.
   the compaction scale, cell and share widths, a boxed column, narrow and
   ASCII-only terminals, half-speed animation, a two-cell ticker and
   animation off. `docs/presets.md` renders every one at its width.
-- `my-work-theme` (contributed by @danielatjumo; 33 presets in all):
+- `my-work-theme` (33 presets in all):
   four aligned rows in a double frame, Catppuccin Mocha, with block-bar
   limits, a reset countdown and a spinning clock. It needs a Nerd Font.
 - The `garnish-statusline` skill offers `garnish setup` first and keeps

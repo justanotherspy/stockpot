@@ -974,7 +974,7 @@ color    = "accent2"
 
 The status line I use at work: four aligned rows in a double frame (path, clickable branch, worktree and PR; model, effort and a context bar; 5h/7d block-bar limits with a reset countdown, sandbox and lines changed; session, API and cache timers beside a spinning clock), Catppuccin Mocha
 
-At 130 columns, needs nerd-font · by @danielatjumo:
+At 130 columns, needs nerd-font:
 
 ```text
 ╔═  ~/p/garnish               │  #42  pending ═══════════════════════════════════════════════════  garnish-dev sess-000 ═╗
@@ -990,7 +990,6 @@ At 130 columns, needs nerd-font · by @danielatjumo:
 # summary: The status line I use at work: four aligned rows in a double frame (path, clickable branch, worktree and PR; model, effort and a context bar; 5h/7d block-bar limits with a reset countdown, sandbox and lines changed; session, API and cache timers beside a spinning clock), Catppuccin Mocha
 # columns: 130
 # needs: nerd-font
-# author: danielatjumo
 
 preset = "full"
 icons  = "nerd"
