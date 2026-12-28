@@ -153,7 +153,7 @@ mod tests {
                        "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}},
             "semgrep": {"command": "uvx", "args": ["semgrep-mcp", "--token", "s3cret"],
                         "env": {"SEMGREP_APP_TOKEN": "abcdef", "DEBUG": 1}},
-            "feed": {"type": "sse", "url": "https://dan:pw@feed.example/sse"},
+            "feed": {"type": "sse", "url": "https://cook:pw@feed.example/sse"},
             "odd": {"type": "carrier-pigeon"},
             "broken": "not an object"
         })
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(feed.target, format!("https://{MASK}@feed.example/sse"));
         assert_eq!(odd.kind, McpKind::Other);
         let all = format!("{found:?}") + &serde_json::to_string(&found).unwrap();
-        for secret in ["s3cret", "abcdef", "dan:pw", "soup"] {
+        for secret in ["s3cret", "abcdef", "cook:pw", "soup"] {
             assert!(!all.contains(secret), "{secret} leaked: {all}");
         }
     }

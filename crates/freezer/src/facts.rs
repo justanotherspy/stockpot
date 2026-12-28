@@ -259,16 +259,16 @@ mod tests {
     fn a_laptop_is_read_from_its_files() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
-        put(root, "sys/class/dmi/id/sys_vendor", "System76\n");
-        put(root, "sys/class/dmi/id/product_name", "Lemur Pro\n");
-        put(root, "sys/class/dmi/id/product_version", "lemp13\n");
-        put(root, "sys/class/dmi/id/bios_vendor", "coreboot\n");
-        put(root, "sys/class/dmi/id/bios_version", "2026-10-01_abc\n");
+        put(root, "sys/class/dmi/id/sys_vendor", "Acme\n");
+        put(root, "sys/class/dmi/id/product_name", "Stockbook\n");
+        put(root, "sys/class/dmi/id/product_version", "sb14\n");
+        put(root, "sys/class/dmi/id/bios_vendor", "Acme\n");
+        put(root, "sys/class/dmi/id/bios_version", "1.04\n");
         put(root, "sys/class/dmi/id/bios_date", "10/01/2026\n");
         put(root, "sys/class/dmi/id/ec_firmware_release", "1.7\n");
-        put(root, "proc/cpuinfo", "processor\t: 0\nmodel name\t: Core Ultra 7\nprocessor\t: 1\n");
+        put(root, "proc/cpuinfo", "processor\t: 0\nmodel name\t: Acme Core 7\nprocessor\t: 1\n");
         put(root, "proc/meminfo", "MemTotal:       16000000 kB\nMemAvailable:    4000000 kB\n");
-        put(root, "proc/sys/kernel/osrelease", "6.18.0-76061800-generic\n");
+        put(root, "proc/sys/kernel/osrelease", "6.1.0-1-generic\n");
         put(root, "etc/os-release", "NAME=\"Pop!_OS\"\nPRETTY_NAME=\"Pop!_OS 24.04 LTS\"\n");
         put(root, "sys/class/power_supply/AC/type", "Mains\n");
         put(root, "sys/class/power_supply/BAT0/type", "Battery\n");
@@ -286,16 +286,16 @@ mod tests {
                   /dev/nvme0n1p1     1000000    300000    700000      30% /boot/efi\n\
                   tmpfs              8000000         0   8000000       0% /dev/shm\n\
                   /dev/loop3           60000     60000         0     100% /snap/core/1\n\
-                  /dev/sda1       1000000000 100000000 900000000      10% /media/dan/My Drive\n";
+                  /dev/sda1       1000000000 100000000 900000000      10% /media/cook/My Drive\n";
 
         let facts = facts(root, Some(df));
         let of = |part, name| value(&facts, part, name);
-        assert_eq!(of("Machine", "Model"), Some("System76 Lemur Pro lemp13"));
-        assert_eq!(of("Machine", "BIOS"), Some("coreboot 2026-10-01_abc, 10/01/2026"));
+        assert_eq!(of("Machine", "Model"), Some("Acme Stockbook sb14"));
+        assert_eq!(of("Machine", "BIOS"), Some("Acme 1.04, 10/01/2026"));
         assert_eq!(of("Machine", "Embedded controller"), Some("1.7"));
-        assert_eq!(of("Machine", "Processor"), Some("Core Ultra 7, 2 thread(s)"));
+        assert_eq!(of("Machine", "Processor"), Some("Acme Core 7, 2 thread(s)"));
         assert_eq!(of("Machine", "Memory"), Some("16.4 GB, 4.1 GB free"));
-        assert_eq!(of("Machine", "Kernel"), Some("6.18.0-76061800-generic"));
+        assert_eq!(of("Machine", "Kernel"), Some("6.1.0-1-generic"));
         assert_eq!(of("Machine", "System"), Some("Pop!_OS 24.04 LTS"));
         assert_eq!(of("Battery", "Charge"), Some("64%, discharging"));
         assert_eq!(of("Battery", "Health"), Some("holds 75% of what it did when new"));
@@ -305,7 +305,7 @@ mod tests {
 
         let disks: Vec<&Fact> = facts.iter().filter(|f| f.part == "Disks").collect();
         let names: Vec<&str> = disks.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["/", "/media/dan/My Drive"]);
+        assert_eq!(names, ["/", "/media/cook/My Drive"]);
         assert_eq!(disks[0].value, "512.0 GB, 471.0 GB used (92% full)");
         assert_eq!((disks[0].percent, disks[0].mark), (Some(92), Mark::Warn));
         assert_eq!(disks[1].mark, Mark::Plain);
@@ -367,12 +367,12 @@ mod tests {
     fn a_drive_is_not_hidden_for_how_its_folder_begins() {
         let df = "Filesystem     1024-blocks    Used Available Capacity Mounted on\n\
                   /dev/sda2        100000000 5000000  95000000       5% /\n\
-                  /dev/sdb1         50000000 1000000  49000000       2% /run/media/dan/USB stick\n\
+                  /dev/sdb1         50000000 1000000  49000000       2% /run/media/cook/USB stick\n\
                   /dev/sdc1         50000000 1000000  49000000       2% /development\n\
                   /dev/sdd1         50000000 1000000  49000000       2% /bootleg\n\
                   /dev/sde1           500000  100000    400000      20% /run/user/1000/doc\n\
                   /dev/sda1           500000  100000    400000      20% /boot\n";
         let names: Vec<String> = disks(df).into_iter().map(|row| row.name).collect();
-        assert_eq!(names, ["/", "/run/media/dan/USB stick", "/development", "/bootleg"]);
+        assert_eq!(names, ["/", "/run/media/cook/USB stick", "/development", "/bootleg"]);
     }
 }

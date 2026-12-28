@@ -206,7 +206,7 @@ pub mod tests {
             name,
             what: what.to_owned(),
             bytes,
-            paths: vec![format!("/home/dan/.cache/{name}")],
+            paths: vec![format!("/home/cook/.cache/{name}")],
             command: Some(format!("{name} cache clean")),
             sudo: false,
             renewable: true,
@@ -225,13 +225,13 @@ pub mod tests {
                 ..thing("apt", "downloaded apt packages", 340_000_000)
             },
             Space {
-                held_by: vec!["claude-desktop (pid 4562): uv tool uvx browser-use".to_owned()],
+                held_by: vec!["notes-app (pid 1234): uv tool uvx ladle".to_owned()],
                 ..thing("uv", "uv's download cache", 1_200_000_000)
             },
             Space {
                 paths: vec![
-                    "/home/dan/repos/a/target".to_owned(),
-                    "/home/dan/repos/b/target".to_owned(),
+                    "/home/cook/repos/a/target".to_owned(),
+                    "/home/cook/repos/b/target".to_owned(),
                 ],
                 command: None,
                 ..thing("rust-builds", "2 Rust build folders unused for two weeks", 2_100_000_000)
@@ -314,16 +314,16 @@ pub mod tests {
         assert_eq!(
             about("uv"),
             [
-                "1.2 GB of uv's download cache in /home/dan/.cache/uv.",
+                "1.2 GB of uv's download cache in /home/cook/.cache/uv.",
                 "Removed by: uv cache clean.",
-                "In use by claude-desktop (pid 4562): uv tool uvx browser-use. Quit that first: the \
-                 run names it and waits for your word.",
+                "In use by notes-app (pid 1234): uv tool uvx ladle. Quit that first: the run names \
+                 it and waits for your word.",
             ]
         );
         assert_eq!(
             about("rust-builds"),
             [
-                "2.1 GB of 2 Rust build folders unused for two weeks in /home/dan/repos/a/target and \
+                "2.1 GB of 2 Rust build folders unused for two weeks in /home/cook/repos/a/target and \
                  1 more.",
                 "Removed by deleting what is listed.",
                 "It is downloaded or built again when it is needed.",
@@ -401,12 +401,12 @@ pub mod tests {
 
     #[test]
     fn a_path_under_home_is_written_with_a_tilde() {
-        assert_eq!(tilde("/home/dan/.cache/uv", "/home/dan"), "~/.cache/uv");
-        assert_eq!(tilde("/home/dan/.cache/uv", "/home/dan/"), "~/.cache/uv");
-        assert_eq!(tilde("/home/dan", "/home/dan"), "~");
+        assert_eq!(tilde("/home/cook/.cache/uv", "/home/cook"), "~/.cache/uv");
+        assert_eq!(tilde("/home/cook/.cache/uv", "/home/cook/"), "~/.cache/uv");
+        assert_eq!(tilde("/home/cook", "/home/cook"), "~");
         // Somebody else's home, the system's folders and a home of nothing stay as they are.
-        assert_eq!(tilde("/home/daniel/.cache", "/home/dan"), "/home/daniel/.cache");
-        assert_eq!(tilde("/var/cache/apt/archives", "/home/dan"), "/var/cache/apt/archives");
+        assert_eq!(tilde("/home/cookie/.cache", "/home/cook"), "/home/cookie/.cache");
+        assert_eq!(tilde("/var/cache/apt/archives", "/home/cook"), "/var/cache/apt/archives");
         assert_eq!(tilde("/var/log/journal", "/"), "/var/log/journal");
         assert_eq!(tilde("/var/log/journal", ""), "/var/log/journal");
     }

@@ -720,14 +720,14 @@ mod tests {
         let args = Freeze {
             groups: vec!["keys".into(), "config".into()],
             include: vec!["My Notes".into()],
-            to: Some("/media/dan/Back up".into()),
+            to: Some("/media/cook/Back up".into()),
             when_there: true,
             ..Freeze::default()
         };
         assert_eq!(
             command(&args),
             "stockpot freeze --apply --groups keys,config --include 'My Notes' --to \
-             '/media/dan/Back up' --when-there"
+             '/media/cook/Back up' --when-there"
         );
     }
 

@@ -1,6 +1,6 @@
 # garnish — Product Requirements & Technical Specification
 
-Owner: Daniel Schwartz. Builder: Claude. This is the target design of the
+Owner: Dan. Builder: Claude. This is the target design of the
 whole system and the Claude Code contract it depends on; when the design
 changes, it changes here first, with the reason (`CLAUDE.md` § Phase
 protocol). Everything here is implemented or named as the open phase in

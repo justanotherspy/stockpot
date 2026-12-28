@@ -5,8 +5,17 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# fmt --check, clippy, tests and doctests: run before every commit.
-check: fmt-check clippy test doctest
+# Nothing personal, fmt --check, clippy, tests and doctests: run before every commit.
+check: nothing-personal fmt-check clippy test doctest
+
+# The repository is public: nothing of a real person or machine in a tracked file.
+nothing-personal:
+    scripts/nothing-personal.sh --self-test
+    scripts/nothing-personal.sh
+
+# Opt in to .githooks/: the same check before each commit and over its message.
+hooks:
+    git config core.hooksPath .githooks
 
 # Format the code.
 fmt:
@@ -58,7 +67,7 @@ tag version: (release-check version)
 
 # Lint the scripts and workflows (needs shellcheck, actionlint and zizmor).
 lint-release:
-    shellcheck scripts/*.sh
+    shellcheck scripts/*.sh .githooks/*
     # actionlint 1.7.12 does not know GitHub's cache-mode key yet.
     actionlint -ignore 'unexpected key "cache-mode"'
     zizmor --offline .github/workflows

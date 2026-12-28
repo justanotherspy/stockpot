@@ -15,7 +15,7 @@
     "added_dirs": [],
     "repo": {
       "host": "github.com",
-      "owner": "dschwartz",
+      "owner": "acme",
       "name": "garnish"
     }
   },
@@ -80,7 +80,7 @@
   },
   "pr": {
     "number": 42,
-    "url": "https://github.com/dschwartz/garnish/pull/42",
+    "url": "https://github.com/acme/garnish/pull/42",
     "review_state": "pending"
   }
 }

@@ -472,7 +472,7 @@ mod tests {
     fn a_long_list_is_read_a_line_at_a_time() {
         let tmp = tempfile::tempdir().unwrap();
         let snapshot: Snapshot = serde_json::from_str(
-            r#"{"id":"abc","short_id":"ab","time":"2026-01-01T00:00:00Z","tags":["home=/home/dan"]}"#,
+            r#"{"id":"abc","short_id":"ab","time":"2026-01-01T00:00:00Z","tags":["home=/home/cook"]}"#,
         )
         .unwrap();
         let ls = r#"echo '{"message_type":"snapshot","id":"abc"}'
@@ -513,8 +513,8 @@ echo '{"message_type":"node","type":"socket","path":"/run.sock"}'"#;
         assert_eq!(says(1, "plain"), "restic failed: plain");
         // The error is printed as it is, so a file's name in it is made safe here.
         assert_eq!(
-            says(1, "open /home/dan/a\x1b[2Jb\x07: denied\nand\x1b]0;t\x07 more"),
-            "restic failed: open /home/dan/a[2Jb: denied; and]0;t more"
+            says(1, "open /home/cook/a\x1b[2Jb\x07: denied\nand\x1b]0;t\x07 more"),
+            "restic failed: open /home/cook/a[2Jb: denied; and]0;t more"
         );
     }
 }

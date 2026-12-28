@@ -176,21 +176,21 @@ drvfsaD /mnt/my\\040d virtiofs rw,noatime 0 0
                 Drive { letter: None, at: "/mnt/my d".into() },
             ]
         );
-        assert!(on_disk_c(&found, Path::new("/mnt/c/Users/dan/backup")));
+        assert!(on_disk_c(&found, Path::new("/mnt/c/Users/cook/backup")));
         assert!(!on_disk_c(&found, Path::new("/mnt/my d/backup")));
         assert!(!on_disk_c(&found, Path::new("/mnt/cellar")), "whole names of folders");
-        assert!(!on_disk_c(&found, Path::new("/home/dan")));
+        assert!(!on_disk_c(&found, Path::new("/home/cook")));
         assert_eq!(drives_in("/dev/sda1 / ext4 rw 0 0\n"), []);
     }
 
     #[test]
     fn the_folders_of_windows_leave_the_path() {
         let found = drives_in(MOUNTS);
-        let path = "/home/dan/.local/bin:/usr/bin:/usr/lib/wsl/lib:/mnt/c/Program Files/nodejs:\
+        let path = "/home/cook/.local/bin:/usr/bin:/usr/lib/wsl/lib:/mnt/c/Program Files/nodejs:\
                     /mnt/cellar/bin:/mnt/my d/tools:/snap/bin";
         assert_eq!(
             without(&found, OsStr::new(path)),
-            "/home/dan/.local/bin:/usr/bin:/usr/lib/wsl/lib:/mnt/cellar/bin:/snap/bin"
+            "/home/cook/.local/bin:/usr/bin:/usr/lib/wsl/lib:/mnt/cellar/bin:/snap/bin"
         );
         assert_eq!(without(&[], OsStr::new(path)), path);
     }

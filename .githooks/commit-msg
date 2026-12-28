@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Opt in with `just hooks`. Nothing personal in the commit's message
+# (CLAUDE.md § Nothing personal).
+exec scripts/nothing-personal.sh --message "$1"

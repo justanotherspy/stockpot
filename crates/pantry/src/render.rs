@@ -722,22 +722,22 @@ mod tests {
 
     #[test]
     fn a_path_inside_a_sentence_is_shortened_like_any_other() {
-        let mut roots = Roots::at("/home/dan/.claude", "/home/dan/repo");
-        roots.home = Some("/home/dan".into());
+        let mut roots = Roots::at("/home/cook/.claude", "/home/cook/repo");
+        roots.home = Some("/home/cook".into());
         assert_eq!(
-            tilded("rejected in /home/dan/repo/.claude/settings.local.json", &roots),
+            tilded("rejected in /home/cook/repo/.claude/settings.local.json", &roots),
             "rejected in ~/repo/.claude/settings.local.json"
         );
         assert_eq!(tilded("rejected in /srv/repo/x.json", &roots), "rejected in /srv/repo/x.json");
         // Home as the tail of another folder is not home.
         assert_eq!(
-            tilded("runs `/srv/home/dan/x`, not `/home/dan/x`", &roots),
-            "runs `/srv/home/dan/x`, not `~/x`"
+            tilded("runs `/srv/home/cook/x`, not `/home/cook/x`", &roots),
+            "runs `/srv/home/cook/x`, not `~/x`"
         );
         roots.home = Some("/".into());
         assert_eq!(tilded("rejected in /srv/x.json", &roots), "rejected in /srv/x.json");
         roots.home = None;
-        assert_eq!(tilded("rejected in /home/dan/x", &roots), "rejected in /home/dan/x");
+        assert_eq!(tilded("rejected in /home/cook/x", &roots), "rejected in /home/cook/x");
     }
 
     #[test]

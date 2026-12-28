@@ -1042,10 +1042,7 @@ mod tests {
         assert_eq!(strip_ansi(&out), "⇄ #…");
         let parts: Vec<&str> = out.split("\x1b]8;;").collect();
         assert_eq!(parts.len(), 3, "one open and one close: {out:?}");
-        assert!(
-            parts[1].starts_with("https://github.com/dschwartz/garnish/pull/42\x1b\\"),
-            "{out:?}"
-        );
+        assert!(parts[1].starts_with("https://github.com/acme/garnish/pull/42\x1b\\"), "{out:?}");
         assert!(parts[1].ends_with("#\x1b[0m"), "the link closes right after the `#`: {out:?}");
         assert!(parts[2].starts_with("\x1b\\") && parts[2].contains('…'), "{out:?}");
         // A wide branch name: `max_width` counts cells of the whole module

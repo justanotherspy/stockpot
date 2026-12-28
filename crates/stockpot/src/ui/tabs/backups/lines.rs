@@ -179,7 +179,7 @@ mod tests {
             ["  Where        ~/safe, a folder with a", "               very long story to tell"]
         );
         // A path has no space to fold at, and is still shown whole.
-        let path = "/media/dan/a-drive-with-a-long-name/backups/of/this/laptop";
+        let path = "/media/cook/a-drive-with-a-long-name/backups/of/this/laptop";
         let lines: Vec<String> = told("Where", path, Tone::Plain, 40, 5).iter().map(text).collect();
         assert_eq!(lines.len(), 3, "{lines:?}");
         assert!(lines.iter().all(|line| cells(line) <= 40), "{lines:?}");
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn a_question_shows_every_line_whole() {
         let lines = [
-            "Into /media/dan/a-drive-with-a-long-name/backups/of/this/laptop: new, the first \
+            "Into /media/cook/a-drive-with-a-long-name/backups/of/this/laptop: new, the first \
              backup makes it."
                 .to_owned(),
             "  ~/documents/a file with a name that goes on for quite a while longer.ods".to_owned(),
@@ -226,6 +226,6 @@ mod tests {
         assert!(folded[item + 1].starts_with("    "), "{folded:?}");
         // Nothing is lost: a path broken mid-word reads on in the next line.
         let all: String = folded.iter().map(|line| line.trim()).collect();
-        assert!(all.contains("/media/dan/a-drive-with-a-long-name/backups/of/this/laptop:"));
+        assert!(all.contains("/media/cook/a-drive-with-a-long-name/backups/of/this/laptop:"));
     }
 }

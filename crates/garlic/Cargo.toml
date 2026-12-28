@@ -4,7 +4,6 @@ version = "0.4.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Track active coding time with Claude Code and nudge yourself to take breaks"
-authors = ["Daniel Schwartz <danielschwar@gmail.com>"]
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/justanotherspy/garlic"

@@ -405,7 +405,7 @@ mod tests {
         );
         write(
             &cfg.join("plugins/known_marketplaces.json"),
-            &json!({"mk": {"source": {"source": "github", "repo": "dan/mk"}, "lastUpdated": "2026-03-01T00:00:00Z"}}),
+            &json!({"mk": {"source": {"source": "github", "repo": "cook/mk"}, "lastUpdated": "2026-03-01T00:00:00Z"}}),
         );
         write(
             &plugin.join(".claude-plugin/plugin.json"),
@@ -430,8 +430,8 @@ mod tests {
         write(
             &cfg.join("settings.json"),
             &json!({"enabledPlugins": {"soup@mk": true, "ghost@mk": true, "cc-plugin-privacy@builtin": false},
-                    "extraKnownMarketplaces": {"mk": {"source": {"source": "github", "repo": "dan/mk"}},
-                                               "side": {"source": {"source": "git", "url": "https://dan:pw@git.example/side.git"}}}}),
+                    "extraKnownMarketplaces": {"mk": {"source": {"source": "github", "repo": "cook/mk"}},
+                                               "side": {"source": {"source": "git", "url": "https://cook:pw@git.example/side.git"}}}}),
         );
         write(
             &repo.join(".claude/settings.local.json"),
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(names, ["mk", "side"]);
         let (mk, side) = (&found.marketplaces[0], &found.marketplaces[1]);
         assert!(mk.known);
-        assert_eq!((mk.kind.as_str(), mk.location.as_str()), ("github", "dan/mk"));
+        assert_eq!((mk.kind.as_str(), mk.location.as_str()), ("github", "cook/mk"));
         assert_eq!(mk.plugins, ["gone@mk", "soup@mk"]);
         assert_eq!(mk.declared.len(), 1);
         assert!(mk.offers.is_empty(), "its list is not on this machine");

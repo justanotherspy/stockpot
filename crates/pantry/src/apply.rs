@@ -304,7 +304,7 @@ mod tests {
             Change::Install { id: "new@mk".to_owned(), scope: Scope::User },
             Change::Update { id: "soup@mk".to_owned(), scope: None },
             Change::Uninstall { id: "soup@mk".to_owned(), scope: None, keep_data: false },
-            Change::AddMarketplace { source: "dan/other".to_owned(), scope: Scope::User },
+            Change::AddMarketplace { source: "cook/other".to_owned(), scope: Scope::User },
             Change::RemoveMarketplace { name: "mk".to_owned() },
             Change::Mcp { name: "linear".to_owned(), on: true },
             Change::Mcp { name: "semgrep".to_owned(), on: true },
@@ -791,7 +791,7 @@ mod tests {
 
         let secret = plan(
             &[Change::AddMarketplace {
-                source: "https://dan:hunter2@git.example/mk.git".to_owned(),
+                source: "https://cook:hunter2@git.example/mk.git".to_owned(),
                 scope: Scope::User,
             }],
             &found,

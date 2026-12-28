@@ -353,7 +353,7 @@ mod tests {
     fn a_url_loses_its_password_its_query_and_its_keys() {
         assert_eq!(url("https://mcp.linear.app/mcp"), "https://mcp.linear.app/mcp");
         assert_eq!(
-            url("https://dan:hunter2@example.com/x"),
+            url("https://cook:hunter2@example.com/x"),
             format!("https://{MASK}@example.com/x")
         );
         assert_eq!(
@@ -448,7 +448,7 @@ mod tests {
     fn the_word_after_a_secret_flag_is_hidden_in_a_list_of_arguments_too() {
         let server = json!({
             "command": "npx",
-            "args": ["-y", "thing", "--api-key", "SUPERSECRET", "-u", "dan:hunter2", "--name", "soup"]
+            "args": ["-y", "thing", "--api-key", "SUPERSECRET", "-u", "cook:hunter2", "--name", "soup"]
         });
         let shown = json(&server).to_string();
         assert!(!shown.contains("SUPERSECRET") && !shown.contains("hunter2"), "{shown}");
@@ -457,11 +457,11 @@ mod tests {
 
     #[test]
     fn a_user_and_password_after_dash_u_are_hidden() {
-        let line = command("curl -u dan:hunter2 https://x.example/hook");
+        let line = command("curl -u cook:hunter2 https://x.example/hook");
         assert_eq!(line, format!("curl -u {MASK} https://x.example/hook"));
-        assert_eq!(command("curl --user='dan:hunter2' x"), format!("curl --user={MASK} x"));
+        assert_eq!(command("curl --user='cook:hunter2' x"), format!("curl --user={MASK} x"));
         assert_eq!(
-            command_line("curl", &["-u".to_owned(), "dan:hunter2".to_owned()]),
+            command_line("curl", &["-u".to_owned(), "cook:hunter2".to_owned()]),
             format!("curl -u {MASK}")
         );
         // `-u` means other things too, and those stay readable.

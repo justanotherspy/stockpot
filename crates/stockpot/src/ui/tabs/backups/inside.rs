@@ -508,7 +508,7 @@ mod tests {
         assert!(text.contains("WHAT COMES BACK   all 2 chosen · 1204 file(s), 3.0 GB"), "{text}");
         assert!(text.contains("ab12cd34 in ~/safe"), "{text}");
         assert!(text.contains("◉ documents  1200 file(s)"), "{text}");
-        assert!(text.contains("Goes to      /home/dan/thawed"), "{text}");
+        assert!(text.contains("Goes to      /home/cook/thawed"), "{text}");
         assert!(text.contains("2 file(s) are already there and are kept as they are"), "{text}");
 
         let Act::Ask(ask) = press(&mut page, &cx, KeyCode::Char('a')) else { panic!("it asks") };
@@ -521,7 +521,7 @@ mod tests {
             all.contains("From the backup of 2026-12-27 10:30 (ab12cd34) in /mnt/safe."),
             "{all}"
         );
-        assert!(all.contains("Everything: 1204 file(s), 3.0 GB, into /home/dan/thawed."), "{all}");
+        assert!(all.contains("Everything: 1204 file(s), 3.0 GB, into /home/cook/thawed."), "{all}");
         assert!(all.contains("2 file(s) that are already there are kept as they are."), "{all}");
         assert!(!all.contains("passphrase"), "{all}");
 
@@ -534,7 +534,7 @@ mod tests {
                 "--apply",
                 "--from=/mnt/safe",
                 "--snapshot=ab12cd34ab12cd34",
-                "--to=/home/dan/thawed"
+                "--to=/home/cook/thawed"
             ]
         );
         assert_eq!((run.tag, run.program), (RAN, None));
