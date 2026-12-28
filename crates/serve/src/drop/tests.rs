@@ -137,7 +137,7 @@ async fn a_honeypot_hit_is_dropped_silently() {
     let h = Harness::new(None);
     let (status, _, body) = h.post(r#"{"message":"hi","company":"Acme Corp"}"#).await;
     assert_eq!((status.as_u16(), body.as_str()), (202, OK));
-    assert!(h.queued().is_empty());
+    assert_eq!(h.queued(), []);
 }
 
 #[tokio::test]
@@ -145,7 +145,7 @@ async fn rejects_an_empty_message() {
     let h = Harness::new(None);
     let (status, _, body) = h.post(r#"{"message":"   "}"#).await;
     assert_eq!((status.as_u16(), body.as_str()), (400, INVALID));
-    assert!(h.queued().is_empty());
+    assert_eq!(h.queued(), []);
 }
 
 #[tokio::test]
@@ -153,7 +153,7 @@ async fn rejects_a_message_of_control_characters() {
     let h = Harness::new(None);
     let (status, _, body) = h.post(r#"{"message":"\u0001\u0002\u007f"}"#).await;
     assert_eq!((status.as_u16(), body.as_str()), (400, INVALID));
-    assert!(h.queued().is_empty());
+    assert_eq!(h.queued(), []);
 }
 
 #[tokio::test]

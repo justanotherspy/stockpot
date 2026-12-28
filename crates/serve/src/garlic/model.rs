@@ -43,7 +43,7 @@ pub struct State {
     pub day_began: Option<f64>,
 }
 
-fn default_reset_hour() -> u32 {
+const fn default_reset_hour() -> u32 {
     2
 }
 fn default_thresholds() -> Vec<i64> {
@@ -71,7 +71,7 @@ pub struct TimeConfig {
 
 impl Default for TimeConfig {
     fn default() -> Self {
-        TimeConfig {
+        Self {
             reset_hour: default_reset_hour(),
             nudge_thresholds_minutes: default_thresholds(),
             utc_offset_seconds: None,

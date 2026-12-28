@@ -45,6 +45,8 @@ impl Entry {
 /// The queue's directories under one data directory.
 #[derive(Debug)]
 pub struct Queue {
+    // Each of the three is named for the directory it is.
+    #[allow(clippy::struct_field_names)]
     queue: PathBuf,
     dead: PathBuf,
     posted: PathBuf,
@@ -134,8 +136,12 @@ impl Queue {
             // Posted or removed since the listing.
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
-                let mut known = self.unreadable.lock().unwrap_or_else(PoisonError::into_inner);
-                if known.insert(id.to_owned()) {
+                let unknown = self
+                    .unreadable
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(id.to_owned());
+                if unknown {
                     crate::server::log(&format!("drop {id} waits but cannot be read: {e}"));
                 }
                 None
@@ -217,7 +223,7 @@ impl Queue {
         for id in names(&self.dead) {
             // For each one, so that the server never waits long.
             let Ok(_held) = self.locked() else {
-                failed += 1;
+                failed = failed.saturating_add(1);
                 continue;
             };
             let entry = fs::read(file(&self.dead, &id))
@@ -228,7 +234,11 @@ impl Queue {
                 store(&self.queue, &Entry::new(entry.payload)).is_ok()
                     && fs::remove_file(file(&self.dead, &id)).is_ok()
             });
-            if revived { moved += 1 } else { failed += 1 }
+            if revived {
+                moved = moved.saturating_add(1);
+            } else {
+                failed = failed.saturating_add(1);
+            }
         }
         (moved, failed)
     }

@@ -36,11 +36,13 @@ use jiff::{
 };
 
 use super::model::{Interval, State, TimeConfig};
+use crate::num::{f64_to_i64, i64_to_f64};
 
-/// Source of "now", and of the time zone it is read in: the zone says when a
-/// day begins and which hour is bedtime. The server's own is [`SystemClock`],
-/// a request can bring its sender's ([`ClientClock`]), tests inject a fixed
-/// one.
+/// Source of "now", and of the time zone it is read in.
+///
+/// The zone says when a day begins and which hour is bedtime. The server's
+/// own is [`SystemClock`], a request can bring its sender's
+/// ([`ClientClock`]), tests inject a fixed one.
 pub trait Clock: Send + Sync {
     /// Seconds since the Unix epoch (server clock).
     fn now_unix(&self) -> f64;
@@ -60,7 +62,7 @@ pub const MAX_UTC_OFFSET_SECONDS: i32 = 18 * 3600;
 
 /// What a wall clock in `zone` reads at `unix`, to the second.
 fn civil_at(unix: f64, zone: &TimeZone) -> DateTime {
-    let at = Timestamp::from_second(unix.floor() as i64).unwrap_or(Timestamp::UNIX_EPOCH);
+    let at = Timestamp::from_second(f64_to_i64(unix.floor())).unwrap_or(Timestamp::UNIX_EPOCH);
     zone.to_datetime(at)
 }
 
@@ -83,7 +85,7 @@ impl SystemClock {
 
     /// In `zone`, whatever the server's own is.
     #[must_use]
-    pub fn in_zone(zone: TimeZone) -> Self {
+    pub const fn in_zone(zone: TimeZone) -> Self {
         Self { zone }
     }
 }
@@ -92,8 +94,7 @@ impl Clock for SystemClock {
     fn now_unix(&self) -> f64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0)
+            .map_or(0.0, |d| d.as_secs_f64())
     }
 
     fn local_now(&self) -> DateTime {
@@ -105,8 +106,9 @@ impl Clock for SystemClock {
     }
 }
 
-/// The server's now as the clock of the machine that sent a request reads it:
-/// that machine says how far its clock is from UTC, and its day and its
+/// The server's now as the clock of the machine that sent a request reads it.
+///
+/// That machine says how far its clock is from UTC, and its day and its
 /// bedtime follow from there. Only the offset is the client's; the instant
 /// stays the server's.
 pub struct ClientClock {
@@ -230,7 +232,7 @@ pub fn apply_rollover(state: &mut State, config: &TimeConfig, clock: &dyn Clock)
     day::close(&mut history, &state.date, closed);
     let minutes = breakdown(&since).total;
     let mut nudges_given = std::mem::take(&mut state.nudges_given);
-    nudges_given.retain(|&threshold| minutes > 0.0 && minutes >= threshold as f64);
+    nudges_given.retain(|&threshold| minutes > 0.0 && minutes >= i64_to_f64(threshold));
     *state = State {
         date: today.to_string(),
         accumulated_minutes: minutes,
@@ -338,15 +340,13 @@ pub fn merge_intervals(
     );
     // Only consider bedtime when no threshold fired and nudging isn't paused
     // (check_bedtime has a once-per-night side effect).
-    let bedtime = if crossed.is_none() && !state.ignored {
-        check_bedtime(state, config, clock)
-    } else {
-        false
-    };
+    let bedtime = crossed.is_none() && !state.ignored && check_bedtime(state, config, clock);
     (crossed, bedtime)
 }
 
 #[cfg(test)]
+// The times here are compared exactly, and `mul_add` rounds a sum another way.
+#[allow(clippy::suboptimal_flops)]
 mod tests {
     use std::sync::Mutex;
 
@@ -363,7 +363,7 @@ mod tests {
 
     impl FixedClock {
         fn new(unix: f64) -> Self {
-            FixedClock {
+            Self {
                 unix: Mutex::new(unix),
                 local: Mutex::new(jiff::civil::date(2026, 3, 16).at(12, 0, 0, 0)),
             }
@@ -432,7 +432,7 @@ mod tests {
         assert!(changed);
         assert_eq!(state.date, "2026-03-16");
         assert_eq!(state.accumulated_minutes, 0.0);
-        assert!(state.nudges_given.is_empty());
+        assert_eq!(state.nudges_given, Vec::<i64>::new());
         assert!(!state.ignored);
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.history[0].date, "2026-03-15");
@@ -446,7 +446,7 @@ mod tests {
         let changed = apply_rollover(&mut state, &config(), &clock);
         assert!(changed);
         assert_eq!(state.date, "2026-03-16");
-        assert!(state.history.is_empty());
+        assert_eq!(state.history, []);
     }
 
     #[test]
@@ -588,7 +588,9 @@ mod tests {
     /// that is.
     fn on_the_16th(clock: &FixedClock, hour: i8, minute: i8) -> f64 {
         let reset = 1_710_567_900.0 - 1200.0;
-        let unix = reset + f64::from(i32::from(hour - 2) * 3600 + i32::from(minute) * 60);
+        let hours = i32::from(hour).saturating_sub(2).saturating_mul(3600);
+        let minutes = i32::from(minute).saturating_mul(60);
+        let unix = reset + f64::from(hours.saturating_add(minutes));
         clock.set_unix(unix);
         clock.set_local(jiff::civil::date(2026, 3, 16).at(hour, minute, 0, 0));
         unix

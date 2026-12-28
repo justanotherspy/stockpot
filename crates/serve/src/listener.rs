@@ -92,8 +92,12 @@ impl<S> Deadline<S> {
 
     fn sent(&mut self, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
         if matches!(written, Poll::Ready(Ok(1..))) {
-            let ends = Instant::now() + self.patience;
-            self.ends.as_mut().reset(ends);
+            match Instant::now().checked_add(self.patience) {
+                Some(ends) => self.ends.as_mut().reset(ends),
+                // Further off than the clock can say: `sleep` caps the wait
+                // at some thirty years, as it does for the first deadline.
+                None => self.ends = Box::pin(sleep(self.patience)),
+            }
         }
         written
     }
@@ -208,6 +212,16 @@ mod tests {
         let start = Instant::now();
         assert_eq!(server.read_u8().await.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert_eq!(start.elapsed(), PATIENCE / 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_patience_no_clock_can_hold_is_not_a_panic() {
+        let (server, mut client) = duplex(64);
+        let mut server = Deadline::new(server, PATIENCE, Duration::MAX);
+        server.write_all(b"!").await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), b'!');
+        let year = Duration::from_hours(24 * 365);
+        assert!(tokio::time::timeout(year, server.read_u8()).await.is_err(), "it ended");
     }
 
     #[tokio::test]

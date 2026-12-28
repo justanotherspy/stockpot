@@ -49,8 +49,10 @@ pub fn escape_slack_mrkdwn(input: &str) -> String {
 }
 
 /// Replace `\uD800`..`\uDFFF` escapes that are not half of a pair with
-/// `\uFFFD`. `JSON.parse` takes a lone surrogate (a browser cutting a string
-/// through an emoji sends one) and `serde_json` refuses the whole document.
+/// `\uFFFD`.
+///
+/// `JSON.parse` takes a lone surrogate (a browser cutting a string through an
+/// emoji sends one) and `serde_json` refuses the whole document.
 #[must_use]
 pub fn repair_lone_surrogates(json: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(json.len());

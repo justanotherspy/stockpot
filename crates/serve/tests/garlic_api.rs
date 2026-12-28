@@ -30,8 +30,8 @@ struct TestClock {
 }
 
 impl TestClock {
-    fn new(unix: f64, local: DateTime) -> Self {
-        TestClock { unix: Mutex::new(unix), local: Mutex::new(local) }
+    const fn new(unix: f64, local: DateTime) -> Self {
+        Self { unix: Mutex::new(unix), local: Mutex::new(local) }
     }
     fn set_unix(&self, v: f64) {
         *self.unix.lock().unwrap() = v;
@@ -53,7 +53,7 @@ impl Clock for TestClock {
     }
 }
 
-fn local_at(y: i16, m: i8, d: i8, h: i8, min: i8) -> DateTime {
+const fn local_at(y: i16, m: i8, d: i8, h: i8, min: i8) -> DateTime {
     date(y, m, d).at(h, min, 0, 0)
 }
 
@@ -88,8 +88,8 @@ fn server_on_utc(at: DateTime, one_zone: bool) -> Harness {
 impl Harness {
     /// Move the server's clock, which is on UTC, to `at`.
     fn set_utc(&self, at: DateTime) {
-        let unix = at.to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp().as_second();
-        self.clock.set_unix(unix as f64);
+        let unix = at.to_zoned(jiff::tz::TimeZone::UTC).unwrap().timestamp().as_duration();
+        self.clock.set_unix(unix.as_secs_f64());
         self.clock.set_local(at);
     }
 }
@@ -99,14 +99,16 @@ impl Harness {
 /// say), asking for nudges as a prompt does.
 fn day_of(h: &Harness, minutes: f64, offset_hours: Option<i32>) -> Value {
     let now = h.clock.now_unix();
+    let seconds = minutes * 60.0;
     let mut body = json!({
         "check_nudges": true,
         "intervals": [
-            { "session_id": "a", "kind": "agent", "start": now - minutes * 60.0, "end": now }
+            { "session_id": "a", "kind": "agent", "start": now - seconds, "end": now }
         ],
     });
     if let Some(hours) = offset_hours {
-        body.as_object_mut().unwrap().insert("utc_offset_seconds".into(), json!(hours * 3600));
+        let offset = hours.checked_mul(3600).unwrap();
+        body.as_object_mut().unwrap().insert("utc_offset_seconds".into(), json!(offset));
     }
     body
 }
@@ -601,8 +603,9 @@ async fn a_session_that_runs_across_its_own_machines_reset_keeps_its_hours_of_th
     // Half past ten: the laptop's own 16th began at ten, and its day is what
     // it has done since. The hours before are still in the shared day.
     h.set_utc(local_at(2026, 3, 16, 10, 30));
+    let six_hours = 6.0 * 3600.0;
     for _ in 0..2 {
-        let (_, body) = push(-8, night(four + 6.0 * 3600.0, h.clock.now_unix())).await;
+        let (_, body) = push(-8, night(four + six_hours, h.clock.now_unix())).await;
         assert_eq!(body["state"]["date"], "2026-03-16");
         assert_eq!(body["state"]["accumulated_minutes"], 380.0);
     }

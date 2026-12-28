@@ -135,6 +135,8 @@ impl MemoryStore {
         Self::default()
     }
 
+    // The lock is held across `f`: reading, changing and storing are one step.
+    #[allow(clippy::significant_drop_tightening)]
     fn mutate<T>(&self, namespace: &str, f: impl FnOnce(&mut State) -> T) -> (State, T) {
         let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = data.get(namespace).cloned().unwrap_or_default();

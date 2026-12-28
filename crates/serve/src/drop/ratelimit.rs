@@ -1,7 +1,9 @@
-//! Rate limits: 3 a minute and 5 an hour per address, counted before the body
-//! is read, and a global hourly ceiling as the backstop against a distributed
-//! flood. Only drops about to be queued count towards the ceiling, or anyone
-//! could use it up with rubbish. All in memory: a restart forgets.
+//! Rate limits: per address, and a global hourly ceiling.
+//!
+//! An address gets 3 a minute and 5 an hour, counted before the body is read.
+//! The ceiling is the backstop against a distributed flood: only drops about
+//! to be queued count towards it, or anyone could use it up with rubbish. All
+//! in memory: a restart forgets.
 
 use std::{
     collections::HashMap,
@@ -66,7 +68,7 @@ pub enum Decision {
 #[must_use]
 pub fn evaluate(stored: Option<Window>, limit: Limit, now: u64) -> Decision {
     let period = limit.period.max(1);
-    let aligned = now - now % period;
+    let aligned = now.saturating_sub(now.checked_rem(period).unwrap_or(0));
     let live = stored.filter(|w| match limit.anchor {
         Anchor::Clock => w.start == aligned,
         // A window from the future means the clock moved back: start over.
@@ -137,6 +139,8 @@ impl RateLimiter {
     ///
     /// # Errors
     /// The seconds to wait, for `Retry-After`, when the hour is full.
+    // The lock is held from the read of the window to the write of the next one.
+    #[allow(clippy::significant_drop_tightening)]
     pub fn check_global(&self, now: u64) -> Result<(), u64> {
         if self.ceiling == 0 {
             return Ok(());

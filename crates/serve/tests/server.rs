@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 const CHILD_ARGS: &str = "SERVE_CHILD_ARGS";
 
 /// Not a test: the body of the child process.
+// As the child, this process is the server and has to end with its exit code.
+#[allow(clippy::exit)]
 #[test]
 fn child() {
     if let Ok(args) = std::env::var(CHILD_ARGS) {
@@ -85,8 +87,8 @@ impl Server {
     fn stop(mut self, signal: &str) -> i32 {
         let pid = self.child.id().to_string();
         assert!(Command::new("kill").args(["-s", signal, &pid]).status().unwrap().success());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
+        let asked = Instant::now();
+        while asked.elapsed() < Duration::from_secs(20) {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status.code().unwrap_or(-1);
             }
@@ -191,9 +193,9 @@ impl Slack {
 }
 
 fn eventually(mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let began = Instant::now();
     while !done() {
-        assert!(Instant::now() < deadline, "it never happened");
+        assert!(began.elapsed() < Duration::from_secs(20), "it never happened");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -378,8 +380,8 @@ fn garlic_state_is_shared_by_token_and_survives_a_restart() {
 /// How far east of UTC, in hours, a clock reads `hour` right now.
 fn east_where_it_is(hour: i64) -> i64 {
     let utc_hour = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() / 3600 % 24);
-    let east = (hour - utc_hour.unwrap()).rem_euclid(24);
-    if east > 12 { east - 24 } else { east }
+    let east = hour.saturating_sub(utc_hour.unwrap()).rem_euclid(24);
+    if east > 12 { east.saturating_sub(24) } else { east }
 }
 
 /// Three hours of work that end now, and what the server made of the day.
@@ -388,7 +390,7 @@ fn three_hours(server: &Server, token: &str, east: Option<i64>) -> f64 {
     let mut day = json!({"intervals": [
         {"session_id": "a", "kind": "agent", "start": now - 10_800.0, "end": now}]});
     if let Some(east) = east {
-        day["utc_offset_seconds"] = json!(east * 3600);
+        day["utc_offset_seconds"] = json!(east.saturating_mul(3600));
     }
     let (status, answer) =
         server.post("/v1/intervals", &format!("Authorization: Bearer {token}\r\n"), &day);

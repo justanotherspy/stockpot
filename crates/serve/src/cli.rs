@@ -49,6 +49,8 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// another's day early: set GARLIC_TZ to hold them all to one zone. A garlic
 /// too old to say what its clock reads goes by this server's own time zone
 /// (TZ).
+// This doc is the `--help` text, printed as written: markup would show in it.
+#[allow(clippy::doc_markdown)]
 #[derive(Debug, Parser)]
 #[command(name = "stockpot serve", bin_name = "stockpot serve", version, verbatim_doc_comment)]
 struct ServeArgs {
@@ -83,6 +85,8 @@ struct DropArgs {
     #[arg(long, value_name = "NAME")]
     alias: Option<String>,
     /// Where to send it [default: http://127.0.0.1:8787/drop]
+    // This doc is the `--help` text, printed as written: markup would show in it.
+    #[allow(clippy::doc_markdown)]
     #[arg(long, value_name = "URL", env = "STOCKPOT_DROP_URL")]
     endpoint: Option<String>,
     /// The message; read from stdin when left out
