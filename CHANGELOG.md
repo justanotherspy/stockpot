@@ -28,6 +28,12 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   make the fetch run a program or change where it goes.
 - `freeze` and `thaw` can keep the passphrase in the system keyring
   (`--keep-passphrase`) and print their plan as JSON.
+- stockpot runs on macOS. `restock` there starts with Homebrew: what your Brewfile
+  lists, then an upgrade of everything Homebrew installed.
+- `restock --install` lists the tools that are missing and installs the ones you name.
+  The Software tab has an Install page for it.
+- After a run, `restock` no longer counts tools that were already up to date as waiting.
+  What is due is called "to check", because only a run finds out if there is an update.
 - `restock` no longer has a `shuck` module: shuck is part of stockpot.
 - `stockpot freeze` backs up what you choose into an encrypted folder and checks it,
   and `stockpot thaw` restores all or part of it. restic does the work. stockpot

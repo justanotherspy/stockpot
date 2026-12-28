@@ -50,8 +50,8 @@ Options:
 A plan only reads: it starts no module, takes no lock and leaves the checkout
 alone. It ends with the command that would run it.
 
-A plain run never installs a tool that is not here. --install does, and only the
-ones you name. On a Mac they come from Homebrew where it has them. On Linux the
+A plain run never installs a tool that is not here, unless your Brewfile lists it.
+--install does, and only the ones you name. On a Mac they come from Homebrew where it has them. On Linux the
 packages a tool needs come from apt.
 
 --clean looks at apt, brew, npm, uv, go-build, go-modules, node, rust-builds,

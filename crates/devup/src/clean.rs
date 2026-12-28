@@ -794,8 +794,10 @@ mod tests {
     }
 
     /// Answers yes, then Enter for ever, and lets go of the file at the first.
+    #[cfg(target_os = "linux")]
     struct Quits(Option<fs::File>, bool);
 
+    #[cfg(target_os = "linux")]
     impl std::io::Read for Quits {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
             let answer: &[u8] = if self.1 { b"\n" } else { b"y\n" };

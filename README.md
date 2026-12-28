@@ -18,7 +18,8 @@ stockpot pantry          # what Claude Code is set up with, scope by scope
 stockpot sous            # your companion, one of a kind on each machine
 stockpot garlic status   # today in Claude Code
 stockpot garnish setup   # the status line's own screen
-stockpot restock         # what a toolchain update would do (Pop!_OS and Ubuntu)
+stockpot restock         # what a toolchain update would do (Pop!_OS, Ubuntu, macOS)
+stockpot restock --install # which tools are missing, and how each would be installed
 stockpot restock --clean # what takes up space and could go
 stockpot freeze          # the plan for an encrypted, checked backup
 stockpot thaw            # the plan for restoring it, all or a part
@@ -31,12 +32,51 @@ The first word picks the tool, and each tool keeps its own `--help`. Run through
 a link named `garlic`, `garnish`, `shuck` or `restock`, the binary is that tool, so
 the plugins and scripts that already call them keep working.
 
-`restock` updates the toolchain of a Pop!_OS or Ubuntu machine, in WSL too, and
-refuses to run anywhere else. It only touches what is installed already, and it
+`restock` updates the toolchain of a Pop!_OS or Ubuntu machine, in WSL too, or of a
+Mac, and refuses to run anywhere else. A plain run only updates what is there, and it
 leaves a tool alone that apt, snap, mise or your home directory provides in place of
 the copy it would update. Installed with `cargo install --git`, stockpot
 is one of the things it updates. It used to be called devup, and still answers
 to that name.
+
+**To install what is missing**, `stockpot restock --install` lists the tools that are
+not here, how each would be installed, and which ones ask for your password. Then
+name the ones you want:
+
+```sh
+stockpot restock --install --apply go bun
+```
+
+In the screen that is the Install page of the Software tab. Nothing is chosen for you.
+On a Mac the tools come from Homebrew where it has them. On Linux they come from apt,
+from a release checked against its maker's checksum or signature, or from the maker's
+own installer. The list says which, and says so when an installer is not checked first.
+
+## macOS
+
+stockpot needs [Homebrew](https://brew.sh) and Rust to build:
+
+```sh
+brew install rustup git
+rustup default stable    # brew says what to add to PATH, if anything
+cargo install --git https://github.com/justanotherspy/stockpot stockpot --locked
+stockpot doctor
+```
+
+- **`restock`** starts with Homebrew: it installs what your Brewfile lists and is not
+  there yet, then upgrades every formula and app Homebrew installed. Tools that come
+  from somewhere else, such as rustup or Claude Code, have their own modules after it.
+- The Brewfile is `~/.Brewfile`, or where Homebrew's own variables say. It is a plain
+  list, and `brew bundle dump --global` writes one from what you have now:
+
+  ```ruby
+  brew "gh"
+  brew "ripgrep"
+  cask "ghostty"
+  ```
+
+- **`stove`** has nothing to do, because macOS updates the firmware.
+- **`freeze`** and **`thaw`** work as on Linux.
 
 ## Ubuntu in WSL
 

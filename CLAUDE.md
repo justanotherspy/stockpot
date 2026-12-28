@@ -39,7 +39,7 @@ One workspace, one binary. The first word picks the tool, and a link named
 | `garnish` | Claude Code's status line. `SPEC.md` there is its contract |
 | `shuck`, `shuck-core`, `shuck-gh`, `shuck-monitor` | CI logs, reviews, action pins, the GitHub client, the monitor daemon |
 | `skim` | repository health: Renovate, security posture, pull request review and merging. Built on `shuck-gh` |
-| `devup` | `restock`: the toolchain of a Pop!_OS or Ubuntu machine, from `modules.json` and `modules/*.sh`. `system.rs` says what is different in WSL |
+| `devup` | `restock`: the toolchain of a Pop!_OS or Ubuntu machine or a Mac, from `modules.json` and `modules/*.sh`. `system.rs` says what is different in WSL and on macOS, `install.rs` how a missing tool is installed. A script that would install a tool for the first time does so only when `installing` (`lib.sh`) says it was asked to |
 | `freezer` | `freeze`, `thaw` (restic backups) and `stove` (firmware through fwupd) |
 | `pantry` | what Claude Code is set up with: plugins, skills, hooks, MCP servers, by scope |
 | `sous` | the companion: one per machine, drawn beside the prompt and in the screen |
