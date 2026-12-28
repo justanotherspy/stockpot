@@ -53,6 +53,25 @@ pub struct PlanItem {
     pub script: Option<String>,
 }
 
+impl PlanItem {
+    /// Why it would be skipped, in a few words.
+    #[must_use]
+    pub fn why(&self) -> Option<String> {
+        reason(&self.needs, self.skip.clone())
+    }
+}
+
+/// Why a run skips this module, when that can be told from what is installed.
+/// The plan and the summary of a run both say it with these words.
+pub fn why_skipped(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
+    let needs = missing_tools(module, manifest, env);
+    reason(&needs, nothing_to_update(module, manifest, env))
+}
+
+fn reason(needs: &[String], skip: Option<String>) -> Option<String> {
+    if needs.is_empty() { skip } else { Some(format!("{} not installed", needs.join(", "))) }
+}
+
 /// Plans a bare run, or with `names` a run of exactly those modules, which
 /// ignores cadence.
 pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<Vec<PlanItem>> {
@@ -136,9 +155,19 @@ fn missing_tools(module: &Module, manifest: &Manifest, env: &Env) -> Vec<String>
 
 /// Why a run would skip a module whose tools are here, when that is sure.
 fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
-    let place = module.needs.as_deref().and_then(|place| env.place(place));
-    if let Some(place) = place.filter(|place| !place.exists()) {
-        return Some(format!("no {}", env.show(&place)));
+    // One that cannot be told may well be there.
+    let gone = |need: &String| {
+        if need.contains('/') {
+            env.place(need).is_some_and(|place| !place.exists())
+        } else {
+            !env.has_tool(need)
+        }
+    };
+    if let Some(first) = module.needs.first().filter(|_| module.needs.iter().all(gone)) {
+        return Some(env.place(first).map_or_else(
+            || format!("{first} not installed"),
+            |place| format!("no {}", env.show(&place)),
+        ));
     }
     let text = manifest.script(module.script.as_deref()?).text()?;
     let (tool, places) = text.lines().find_map(ours)?;
@@ -288,6 +317,19 @@ mod tests {
         assert_eq!(skipped(&env, "node").unwrap(), "no ~/.nvm/nvm.sh");
         assert_eq!(skipped(&env, "restic").unwrap(), "no ~/.local/share/stockpot/bin/restic");
         assert_eq!(skipped(&env, "gh-extensions").unwrap(), "no ~/.local/share/gh/extensions");
+        assert_eq!(skipped(&env, "claude").unwrap(), "claude not installed");
+        fs::create_dir_all(home.join(".claude/local")).unwrap();
+        fs::write(home.join(".claude/local/claude"), "").unwrap();
+        assert_eq!(skipped(&env, "claude"), None);
+        // Go's own order: the variable, what `go env -w` wrote, then ~/go.
+        assert_eq!(skipped(&env, "gobin").unwrap(), "no ~/go/bin");
+        fs::create_dir_all(home.join(".config/go")).unwrap();
+        fs::write(home.join(".config/go/env"), format!("GOPATH={}/there\n", home.display()))
+            .unwrap();
+        assert_eq!(skipped(&env, "gobin").unwrap(), "no ~/there/bin");
+        fs::create_dir_all(home.join("mine/bin")).unwrap();
+        env.gopath = Some(home.join("mine"));
+        assert_eq!(skipped(&env, "gobin"), None);
         fs::create_dir_all(home.join("nvm")).unwrap();
         fs::write(home.join("nvm/nvm.sh"), "").unwrap();
         env.nvm_dir = Some(home.join("nvm"));

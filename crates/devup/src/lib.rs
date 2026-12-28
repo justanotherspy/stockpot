@@ -31,7 +31,9 @@ use std::{
 #[cfg(unix)]
 pub use clean::{NAMES as CLEANABLE, Space, comes_back, human, space};
 pub use plan::{PlanItem, PlanState};
-pub use system::{ELSEWHERE, linux_path, on_windows_disk, supported, wsl, wsl_kernel};
+pub use system::{
+    ELSEWHERE, linux_path, on_windows_disk, supported, windows_drives, wsl, wsl_kernel,
+};
 
 /// The name this process was called by, see [`me`].
 static NAME: OnceLock<&'static str> = OnceLock::new();

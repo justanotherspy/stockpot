@@ -54,7 +54,10 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   links open in the browser of Windows.
 - `restock` updates a tool only where it keeps one itself. A Go from mise or apt,
   or an AWS CLI in the home directory, is left alone, and the plan says so.
-- The plan of `restock` no longer counts tools there is nothing to update for.
+- The plan of `restock` no longer counts tools there is nothing to update for,
+  and the summary after a run gives the same reasons for what it skipped.
+- `freeze` shows no free space for a drive that is not there, and in WSL names the
+  Windows drives that are.
 - `restock` prints no colours into a file or a pipe, or with `NO_COLOR` set.
 - `freeze` leaves out the tools that mise, Claude Code and Grok download again.
 - `restock` no longer counts a failed installer download as a success, verifies

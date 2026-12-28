@@ -59,8 +59,8 @@ enum Outcome {
     Ok,
     /// It was not run: its last success is recent. Holds the note to show.
     Fresh(String),
-    /// Its tool is not installed.
-    Skipped,
+    /// There was nothing for it to update. Holds why.
+    Skipped(String),
     /// It failed.
     Failed,
 }
@@ -138,7 +138,7 @@ impl<'a> Engine<'a> {
                 // the run in step with what the plan says.
                 let missing = |tool: &String| !self.env.has_tool(tool);
                 if module.requires.iter().flatten().any(missing) {
-                    return Ended::With(Outcome::Skipped);
+                    return Ended::With(self.skipped(module));
                 }
                 self.run_script(script)
             }
@@ -146,12 +146,22 @@ impl<'a> Engine<'a> {
         };
         match status {
             Ok(status) if self.interrupt.stops_after(status) => Ended::Interrupted,
-            Ok(status) => Ended::With(outcome(status)),
+            Ok(status) => Ended::With(match status.code() {
+                Some(0) => Outcome::Ok,
+                Some(NOT_INSTALLED) => self.skipped(module),
+                _ => Outcome::Failed,
+            }),
             Err(error) => {
                 eprintln!("{}: cannot run {}: {error}", crate::me(), module.name);
                 Ended::With(Outcome::Failed)
             }
         }
+    }
+
+    /// A module that skipped itself, with the reason a plan gives for it.
+    fn skipped(&self, module: &Module) -> Outcome {
+        let why = plan::why_skipped(module, self.manifest, self.env);
+        Outcome::Skipped(why.unwrap_or_else(|| "nothing to update".to_owned()))
     }
 
     /// A module's process. It starts in the home directory: a checkout someone
@@ -280,15 +290,6 @@ declarative_module {name}
     )
 }
 
-/// Reads a module's exit status.
-fn outcome(status: ExitStatus) -> Outcome {
-    match status.code() {
-        Some(0) => Outcome::Ok,
-        Some(NOT_INSTALLED) => Outcome::Skipped,
-        _ => Outcome::Failed,
-    }
-}
-
 /// The summary block and the number of failed modules.
 fn summary(selected: &[&Module], results: &HashMap<&str, (Outcome, u64)>) -> (String, usize) {
     let width = selected.iter().map(|module| module.name.chars().count()).max().unwrap_or(0);
@@ -308,9 +309,10 @@ fn summary(selected: &[&Module], results: &HashMap<&str, (Outcome, u64)>) -> (St
                 fresh += 1;
                 (format!("{DIM}·{RESET}"), format!("{DIM}fresh ({note}){RESET}"))
             }
-            Outcome::Skipped => {
+            Outcome::Skipped(why) => {
                 skipped += 1;
-                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped (nothing to update){RESET}"))
+                let why = crate::plain(why);
+                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped ({why}){RESET}"))
             }
             Outcome::Failed => {
                 failed += 1;
@@ -366,10 +368,7 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
             }
             PlanState::Missing => {
                 missing += 1;
-                let why = item.skip.clone().unwrap_or_else(|| {
-                    format!("{} not installed", item.needs.join(", ")).trim_start().to_owned()
-                });
-                let why = crate::plain(&why);
+                let why = crate::plain(&item.why().unwrap_or_default());
                 (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skip ({why}){RESET}"))
             }
         };

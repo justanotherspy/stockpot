@@ -63,7 +63,9 @@ much slower. A few things are different there:
   holds it stays as big as it was, and Windows has to shrink that.
 - **`stove`** has nothing to do, because Windows updates the firmware.
 - **`freeze`** can write to a Windows drive, such as `/mnt/d/backup`. One on `C:`
-  counts as being on this machine's own disk, so copy it somewhere else too.
+  counts as being on this machine's own disk, so copy it somewhere else too. WSL
+  does not mount a drive you plug in while it runs. For `D:`, that is
+  `sudo mkdir -p /mnt/d` and then `sudo mount -t drvfs D: /mnt/d`.
 - Links open in the browser of Windows.
 
 ## The screen

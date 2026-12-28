@@ -24,6 +24,7 @@
   },
   "gobin": {
     "description": "Every go-installed binary in GOPATH/bin (gopls, yq, kind, ...)",
+    "needs": "$GOPATH/bin",
     "script": "modules/gobin.sh"
   },
   "gocryptfs": {
@@ -125,6 +126,7 @@
   },
   "claude": {
     "description": "Claude Code CLI",
+    "needs": ["claude", "~/.claude/local/claude"],
     "script": "modules/claude.sh"
   },
   "grok": {

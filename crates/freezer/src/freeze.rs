@@ -108,7 +108,7 @@ pub struct BackupPlan {
     pub to: String,
     /// How that folder stands.
     pub place: Place,
-    /// Bytes free on its disk, when that can be told.
+    /// Bytes free on its disk, when that can be told and it is there.
     pub free: Option<u64>,
     /// How the passphrase would be had.
     pub passphrase: Passphrase,
@@ -195,17 +195,23 @@ fn look(args: &Freeze, home: &Home, all: bool) -> Result<Looked> {
     // A folder remembered from last time is expected to hold a backup.
     let remembered = args.to.is_none() && choices.to.is_some();
     let place = place::look(&home.dir, &to, remembered, &Mounts::read());
-    let free = restic::free(&existing(&to));
+    // With its drive out, the disk found there is another one.
+    let free = if place.usable() { restic::free(&existing(&to)) } else { None };
     let shown = home.show(&to);
     let mut blocked = Vec::new();
     if load.targets.is_empty() && !chosen.contains(&"packages") {
         blocked.push("there is nothing of that to back up".to_owned());
     }
     match &place {
-        Place::Away(why) => blocked.push(format!(
-            "the backup folder {shown} is away: {why}. Plug its drive in, or name a folder with \
-             --to DIR (the same one starts a new backup there)"
-        )),
+        Place::Away(why) => {
+            let again =
+                if place.starts_anew() { " (the same one starts a new backup there)" } else { "" };
+            blocked.push(format!(
+                "the backup folder {shown} is away: {why}. Plug its drive in, or name a folder \
+                 with --to DIR{again}{}",
+                drives_here()
+            ));
+        }
         Place::Refused(why) => blocked.push(why.clone()),
         Place::Ready | Place::New => {}
     }
@@ -232,6 +238,16 @@ fn look(args: &Freeze, home: &Home, all: bool) -> Result<Looked> {
         command: command(args),
     };
     Ok(Looked { choices, chosen, to, load, plan })
+}
+
+/// In WSL, the drives of Windows that a folder can be on.
+fn drives_here() -> String {
+    let drives = devup::windows_drives();
+    if drives.is_empty() {
+        return String::new();
+    }
+    let drives: Vec<String> = drives.iter().map(|at| at.display().to_string()).collect();
+    format!(". The Windows drives here now: {}", drives.join(", "))
 }
 
 /// The groups named, or the usual ones.
@@ -363,7 +379,14 @@ fn show(plan: &BackupPlan, applying: bool) {
     // Drives of Windows, and disks attached to WSL, are under /mnt.
     if devup::wsl() && !plan.to.starts_with("/mnt/") {
         say("             This is inside Linux's own disk, a file on the Windows drive: lose");
-        say("             one and both are gone. --to /mnt/d/backup, say, is another drive.");
+        let other = devup::windows_drives().into_iter().find(|at| !devup::on_windows_disk(at));
+        match other {
+            Some(at) => say(format_args!(
+                "             one and both are gone. --to {}/backup is on another.",
+                at.display()
+            )),
+            None => say("             one and both are gone. Copy the folder somewhere else too."),
+        }
     }
     say(format_args!("Passphrase   {}", plan.passphrase.words));
     if !plan.restic {

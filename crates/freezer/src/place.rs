@@ -31,7 +31,17 @@ pub enum Place {
     Refused(String),
 }
 
+/// How the words of a place begin whose drive is out.
+const NO_DRIVE: &str = "its drive is not plugged in";
+
 impl Place {
+    /// Whether naming the folder again would start a new backup there: not
+    /// while its drive is out.
+    #[must_use]
+    pub fn starts_anew(&self) -> bool {
+        matches!(self, Self::Away(why) if !why.starts_with(NO_DRIVE))
+    }
+
     /// Whether a backup can be written there now.
     #[must_use]
     pub const fn usable(&self) -> bool {
@@ -144,7 +154,7 @@ pub(crate) fn look(home: &Path, to: &Path, remembered: bool, mounts: &Mounts) ->
     }
     if let Some(root) = mounts.missing_drive(to) {
         return Place::Away(format!(
-            "its drive is not plugged in (nothing is mounted under {} for it)",
+            "{NO_DRIVE} (nothing is mounted under {} for it)",
             root.display()
         ));
     }
@@ -190,6 +200,7 @@ mod tests {
         assert_eq!(at(&safe, false), Place::New);
         // The last backup went there, and now there is nothing.
         assert!(matches!(at(&safe, true), Place::Away(why) if why.contains("not there any more")));
+        assert!(at(&safe, true).starts_anew());
         fs::create_dir(&safe).unwrap();
         assert_eq!(at(&safe, false), Place::New);
         assert!(matches!(at(&safe, true), Place::Away(why) if why.contains("empty now")));
@@ -220,6 +231,7 @@ mod tests {
         let Place::Away(why) = look(&home, &gone, false, &none) else { panic!("not away") };
         assert!(why.starts_with("its drive is not plugged in"), "{why}");
         assert!(why.contains(&media.display().to_string()), "{why}");
+        assert!(!Place::Away(why).starts_anew(), "no folder is made where a drive goes");
         // A mount point that stays when its drive is out is no drive either.
         assert!(matches!(look(&home, &media.join("fixed/stockpot"), false, &none), Place::Away(_)));
         assert!(!gone.exists() && !media.join("fixed/stockpot").exists(), "looking made a folder");
