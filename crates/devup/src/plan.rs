@@ -43,6 +43,9 @@ pub struct PlanItem {
     pub sudo: bool,
     /// The tools it needs that are not installed, where the plan can tell.
     pub needs: Vec<String>,
+    /// Why it would be skipped though its tools are here: the tool that runs
+    /// is not the one it puts in place, or what it updates is not there.
+    pub skip: Option<String>,
     /// The commands a run of it would run, in order, when it has no script.
     pub commands: Vec<String>,
     /// The script a run of it would run instead: a file on disk by its path,
@@ -65,7 +68,8 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
         .map(|module| {
             let waits = fresh(module, &state_dir).filter(|_| names.is_none());
             let needs = missing_tools(module, manifest, env);
-            let state = match (waits, needs.is_empty()) {
+            let skip = needs.is_empty().then(|| nothing_to_update(module, manifest, env)).flatten();
+            let state = match (waits, needs.is_empty() && skip.is_none()) {
                 (Some(_), _) => PlanState::Fresh,
                 (None, false) => PlanState::Missing,
                 (None, true) => PlanState::Due,
@@ -86,6 +90,7 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
                 }),
                 sudo: needs_sudo(module, manifest, &helpers),
                 needs,
+                skip,
                 commands: if script.is_some() { Vec::new() } else { module.update.clone() },
                 script,
             }
@@ -127,6 +132,28 @@ fn missing_tools(module: &Module, manifest: &Manifest, env: &Env) -> Vec<String>
         _ => module.required_tools(),
     };
     tools.into_iter().filter(|tool| !env.has_tool(tool)).collect()
+}
+
+/// Why a run would skip a module whose tools are here, when that is sure.
+fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
+    let place = module.needs.as_deref().and_then(|place| env.place(place));
+    if let Some(place) = place.filter(|place| !place.exists()) {
+        return Some(format!("no {}", env.show(&place)));
+    }
+    let text = manifest.script(module.script.as_deref()?).text()?;
+    let (tool, places) = text.lines().find_map(ours)?;
+    let found = env.find(tool)?;
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let its_own = places.iter().any(|place| real(Path::new(place)) == real(&found));
+    (!its_own).then(|| format!("not its copy: {}", env.show(&found)))
+}
+
+/// The tool of an `ours <tool> <path>... || return 90` line of a script, and
+/// the places the module keeps it in.
+fn ours(line: &str) -> Option<(&str, Vec<&str>)> {
+    let words = line.trim().strip_prefix("ours ")?.strip_suffix(" || return 90")?;
+    let mut words = words.split_whitespace();
+    Some((words.next()?, words.collect()))
 }
 
 /// Whether a run of the module asks for the password. The entry's own word
@@ -236,6 +263,51 @@ mod tests {
         assert_eq!(guard("x=\"$(command -v claude 2>/dev/null)\" || return 90"), None);
         assert_eq!(guard("command -v \"$t\" >/dev/null || return 90"), None);
         assert_eq!(guard("command -v unzip >/dev/null || { echo no; return 1; }"), None);
+    }
+
+    /// A tool from mise or the home directory, and a thing that is not there:
+    /// the plan says what the run will do.
+    #[test]
+    fn what_would_be_skipped_is_not_counted_as_due() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let bin = home.join("mise/bin");
+        fs::create_dir_all(&bin).unwrap();
+        for tool in ["go", "aws", "gh"] {
+            std::os::unix::fs::symlink("/bin/sh", bin.join(tool)).unwrap();
+        }
+        let mut env = Env { home: Some(home.clone()), path: Some(bin.into()), ..Env::default() };
+        let manifest = Manifest::read(Source::Embedded).unwrap();
+        let skipped = |env: &Env, name: &str| {
+            let item = plan(&manifest, env, Some(&[name.to_owned()])).unwrap().remove(0);
+            assert_eq!(item.state == PlanState::Missing, item.skip.is_some(), "{name}");
+            item.skip
+        };
+        assert_eq!(skipped(&env, "go").unwrap(), "not its copy: ~/mise/bin/go");
+        assert_eq!(skipped(&env, "awscli").unwrap(), "not its copy: ~/mise/bin/aws");
+        assert_eq!(skipped(&env, "node").unwrap(), "no ~/.nvm/nvm.sh");
+        assert_eq!(skipped(&env, "restic").unwrap(), "no ~/.local/share/stockpot/bin/restic");
+        assert_eq!(skipped(&env, "gh-extensions").unwrap(), "no ~/.local/share/gh/extensions");
+        fs::create_dir_all(home.join("nvm")).unwrap();
+        fs::write(home.join("nvm/nvm.sh"), "").unwrap();
+        env.nvm_dir = Some(home.join("nvm"));
+        assert_eq!(skipped(&env, "node"), None);
+    }
+
+    /// Every script that installs to a place of the system asks first whether
+    /// the tool that runs is the one there.
+    #[test]
+    fn no_script_puts_a_second_copy_beside_a_tool() {
+        for (path, text) in SCRIPTS {
+            let installs = text.contains("sudo install ")
+                || text.contains("swap_tree \"")
+                || text.contains("sudo \"$tmp");
+            if path.ends_with(".sh") && installs && *path != "modules/lib.sh" {
+                assert!(text.lines().any(|line| ours(line).is_some()), "{path}");
+            }
+        }
+        assert_eq!(ours("    ours a /b /c || return 90"), Some(("a", vec!["/b", "/c"])));
+        assert_eq!(ours("ours() { # ours <tool> <path>..."), None);
     }
 
     /// Which embedded scripts the plan can see through, so that a script that

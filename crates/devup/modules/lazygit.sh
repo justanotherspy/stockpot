@@ -10,6 +10,7 @@ lazygit_version() { lazygit --version 2>/dev/null | tr ',' '\n' | sed -n 's/^ *v
 
 section_lazygit() {
     command -v lazygit >/dev/null || return 90
+    ours lazygit /usr/local/bin/lazygit || return 90
     intel_only lazygit || return 1
     local current tag version tmp rc=0
     current="$(lazygit_version)"

@@ -155,8 +155,8 @@ fn the_built_in_plan_on_a_bare_machine() {
         .filter(|item| item["state"] == "due")
         .map(|item| item["name"].as_str().unwrap())
         .collect();
-    // Only their scripts can tell whether these are installed.
-    assert_eq!(due, ["restic", "node", "blesh", "nerd-fonts", "skills", "claude"]);
+    // Only its script can tell whether this one is installed.
+    assert_eq!(due, ["claude"]);
     let by = |name: &str| items.iter().find(|item| item["name"] == name).unwrap();
     // A built-in script goes by the name the manifest gives it.
     assert_eq!(by("restic")["script"], "modules/restic.sh");
@@ -225,7 +225,7 @@ fn a_script_module_honours_requires() {
     let run = ran(&world, world.port("home", &["--apply", "a"]));
     assert_eq!(run.code, Some(0));
     assert!(!run.stdout.contains("never"));
-    assert!(run.stdout.contains("skipped (not installed)"));
+    assert!(run.stdout.contains("skipped (nothing to update)"));
 }
 
 /// Sends SIGINT to the process group once the module says it is ready, as a
@@ -334,7 +334,7 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
     // Nothing new: silent.
     let same = run(&[]);
     assert_eq!((same.code, same.stderr.as_str()), (Some(0), ""));
-    assert!(same.stdout.starts_with("\n\u{1b}[1m== one =="), "{}", same.stdout);
+    assert!(same.stdout.starts_with("\n== one =="), "{}", same.stdout);
 
     commit(&world, &origin, "two");
     for (args, vars) in [

@@ -165,6 +165,11 @@ pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
             say(serde_json::to_string_pretty(&firmware(home, Duration::ZERO))?);
             return Ok(());
         }
+        if devup::wsl() && !args.apply {
+            say("This Linux runs inside Windows, and Windows updates the firmware.");
+            say("There is nothing to do here.");
+            return Ok(());
+        }
         if devup::wsl() {
             bail!("this Linux runs inside Windows, and Windows updates the firmware");
         }

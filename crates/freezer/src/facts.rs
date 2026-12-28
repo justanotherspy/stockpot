@@ -205,9 +205,13 @@ fn disks(df: &str) -> Vec<Fact> {
         // system's own little ones. Whole names of folders: /development is
         // not under /dev, and a drive under /run/media is someone's own.
         let at = Path::new(&mount);
-        let system = ["/boot", "/snap", "/var/lib", "/System", "/private", "/run", "/dev", "/sys"]
-            .iter()
-            .any(|under| at.starts_with(under))
+        // WSL mounts the kernel's headers and modules from images that are full.
+        let system = [
+            "/boot", "/snap", "/var/lib", "/System", "/private", "/run", "/dev", "/sys",
+            "/usr/src", "/usr/lib",
+        ]
+        .iter()
+        .any(|under| at.starts_with(under))
             && !at.starts_with("/run/media");
         if total == 0 || !(real || mount == "/") || (system && mount != "/") {
             continue;
@@ -334,6 +338,7 @@ mod tests {
         let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
                   none 8000000 4 7999996 1% /mnt/wsl\n\
                   drivers 499000000 480000000 19000000 97% /usr/lib/wsl/drivers\n\
+                  /dev/loop0 60000 60000 0 100% /usr/src/linux-headers-6.18\n\
                   /dev/sdd 1055762868 5000000 1000000000 1% /\n\
                   C:\\ 499000000 460000000 39000000 93% /mnt/c\n";
         let facts = facts(tmp.path(), Some(df));

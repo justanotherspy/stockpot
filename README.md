@@ -32,7 +32,9 @@ a link named `garlic`, `garnish`, `shuck` or `restock`, the binary is that tool,
 the plugins and scripts that already call them keep working.
 
 `restock` updates the toolchain of a Pop!_OS or Ubuntu machine, in WSL too, and
-refuses to run anywhere else. It only touches what is installed already. Installed with `cargo install --git`, stockpot
+refuses to run anywhere else. It only touches what is installed already, and it
+leaves a tool alone that apt, snap, mise or your home directory provides in place of
+the copy it would update. Installed with `cargo install --git`, stockpot
 is one of the things it updates. It used to be called devup, and still answers
 to that name.
 
@@ -55,6 +57,8 @@ much slower. A few things are different there:
 
 - **`restock`** updates the tools of Linux only. WSL puts Windows' programs on the
   `PATH` as well, and stockpot passes by an `npm` or a `claude` it finds there.
+- Fonts that `restock` updates are for programs of Linux. A terminal of Windows
+  uses the fonts installed in Windows.
 - **`restock --clean`** frees space inside Linux. The file on the Windows drive that
   holds it stays as big as it was, and Windows has to shrink that.
 - **`stove`** has nothing to do, because Windows updates the firmware.
@@ -205,7 +209,7 @@ stockpot doctor          # what is wired, what is missing, what to do about it
 
 `link` never overwrites an installed original: it says what is in the way, and
 `--force` moves it to `NAME.bak`. `link --remove` puts it back. `setup` keeps the
-settings file from before as `settings.json.stockpot.bak`, leaves a status line
+settings file from before as `settings.json.bak-<seconds>`, leaves a status line
 that is not one of these tools alone, and adds no hook that an enabled garlic or
 shuck plugin already brings.
 

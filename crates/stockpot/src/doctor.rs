@@ -55,6 +55,11 @@ pub fn checks() -> Vec<Check> {
         format!("stockpot {} at {}", env!("CARGO_PKG_VERSION"), exe.display()),
     )];
 
+    if devup::wsl() {
+        let said = "Linux inside Windows (WSL), so programs on the Windows drives are left alone";
+        all.push((Mark::Good, "system", said.into()));
+    }
+
     let path = devup::linux_path(&std::env::var_os("PATH").unwrap_or_default());
     let first = |name: &str| -> Option<PathBuf> {
         std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())

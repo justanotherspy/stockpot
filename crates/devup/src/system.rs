@@ -28,12 +28,19 @@ fn is_ours(os_release: &str) -> bool {
         .any(|id| matches!(id.trim_matches('"'), "pop" | "ubuntu"))
 }
 
-/// Whether this Linux runs inside Windows.
+/// Whether this Linux runs inside Windows. `STOCKPOT_WSL=1` or `0` answers
+/// instead of the kernel, for the tests.
 #[must_use]
 pub fn wsl() -> bool {
     static WSL: OnceLock<bool> = OnceLock::new();
     *WSL.get_or_init(|| {
-        std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|text| wsl_kernel(&text))
+        std::env::var_os("STOCKPOT_WSL").map_or_else(
+            || {
+                std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                    .is_ok_and(|text| wsl_kernel(&text))
+            },
+            |said| said == "1",
+        )
     })
 }
 

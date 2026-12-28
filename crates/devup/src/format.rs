@@ -1,5 +1,7 @@
 //! The colours, durations and cadences of the output.
 
+use std::borrow::Cow;
+
 /// Bold.
 pub const BOLD: &str = "\x1b[1m";
 /// Green.
@@ -12,6 +14,15 @@ pub const YELLOW: &str = "\x1b[33m";
 pub const DIM: &str = "\x1b[2m";
 /// Back to normal.
 pub const RESET: &str = "\x1b[0m";
+
+/// `text` without the colours above, for a file, a pipe or `NO_COLOR`.
+pub fn uncoloured(text: &str) -> Cow<'_, str> {
+    if !text.contains('\x1b') {
+        return Cow::Borrowed(text);
+    }
+    let all = [BOLD, GREEN, RED, YELLOW, DIM, RESET];
+    Cow::Owned(all.iter().fold(text.to_owned(), |text, colour| text.replace(colour, "")))
+}
 
 /// The section line above a module's output.
 pub fn header(name: &str) -> String {
@@ -84,6 +95,12 @@ mod tests {
         assert_eq!(human_age(3 * 3600 + 5), "3h");
         assert_eq!(human_age(2 * 86_400 + 5), "2d");
         assert_eq!(human_age(-5), "-5s");
+    }
+
+    #[test]
+    fn colours_come_off() {
+        assert_eq!(uncoloured(&header("go")), "\n== go ==\n");
+        assert_eq!(uncoloured("plain"), "plain");
     }
 
     #[test]

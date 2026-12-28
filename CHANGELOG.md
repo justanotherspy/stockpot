@@ -52,7 +52,11 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   alone, `stove` says that Windows updates the firmware, the Hardware tab shows the
   Windows drives, a backup on `C:` counts as being on the machine's own disk, and
   links open in the browser of Windows.
-- `restock` leaves a Go or a Neovim that came from apt or snap to apt or snap.
+- `restock` updates a tool only where it keeps one itself. A Go from mise or apt,
+  or an AWS CLI in the home directory, is left alone, and the plan says so.
+- The plan of `restock` no longer counts tools there is nothing to update for.
+- `restock` prints no colours into a file or a pipe, or with `NO_COLOR` set.
+- `freeze` leaves out the tools that mise, Claude Code and Grok download again.
 - `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates
   took.

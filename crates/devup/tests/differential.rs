@@ -3,7 +3,7 @@
 //!
 //! The one difference by design: the original runs when it is called, the
 //! port shows a plan unless it is given `--apply`. So the port gets `--apply`
-//! wherever the original would run.
+//! wherever the original would run. It also prints colours to a terminal only.
 //!
 //! The original is `tests/fixtures/devup-original.sh`, a verbatim copy. It
 //! runs on Linux only (bash 4 and GNU stat; macOS ships bash 3.2), and needs jq:
@@ -117,10 +117,19 @@ fn both(world: &World, args: &[&str], input: &str) -> (Ran, Ran) {
     (bash, rust)
 }
 
+/// What the original printed, the way the port says it into a pipe: without
+/// colours, and with "nothing to update" for a module that skipped itself.
+fn as_ported(text: &str) -> String {
+    let plain = ["0m", "1m", "2m", "31m", "32m", "33m"]
+        .iter()
+        .fold(text.to_owned(), |text, code| text.replace(&format!("\u{1b}[{code}"), ""));
+    plain.replace("skipped (not installed)", "skipped (nothing to update)")
+}
+
 /// Compares everything but stderr, whose shell messages name the program.
 fn same(world: &World, args: &[&str]) -> Ran {
     let (bash, rust) = both(world, args, "typed\nmore\n");
-    assert_eq!(rust.stdout, bash.stdout, "stdout of {args:?}");
+    assert_eq!(rust.stdout, as_ported(&bash.stdout), "stdout of {args:?}");
     assert_eq!(rust.code, bash.code, "exit code of {args:?}");
     assert_eq!(tree(&world.home("rust")), tree(&world.home("bash")), "files after {args:?}");
     rust
@@ -132,14 +141,14 @@ fn a_bare_run() {
     let first = same(&world, &[]);
     assert_eq!(first.code, Some(1));
     for expected in [
-        "== stdin ==\u{1b}[0m\n+ read -r x; echo \"read: $x\"\nread: typed\n",
+        "== stdin ==\n+ read -r x; echo \"read: $x\"\nread: typed\n",
         "+ echo \"$X $PWD\"\nit's /\n+ echo a\na\n+ echo b\nb\n",
         "ran future\n",
         "hello lib\n",
         "no shebang\n",
         "bash completions installed -> $HOME/.local/share/bash-completion/completions/comp\n",
         "fresh (ran 3h ago, cadence 1d)",
-        "\u{1b}[31mFAILED\u{1b}[0m after Ns \u{2014} see output above",
+        "FAILED after Ns \u{2014} see output above",
     ] {
         assert!(first.stdout.contains(expected), "{expected:?} is not in\n{}", first.stdout);
     }

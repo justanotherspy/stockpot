@@ -310,7 +310,7 @@ fn summary(selected: &[&Module], results: &HashMap<&str, (Outcome, u64)>) -> (St
             }
             Outcome::Skipped => {
                 skipped += 1;
-                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped (not installed){RESET}"))
+                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped (nothing to update){RESET}"))
             }
             Outcome::Failed => {
                 failed += 1;
@@ -366,12 +366,11 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
             }
             PlanState::Missing => {
                 missing += 1;
-                let needs = crate::plain(&item.needs.join(", "));
-                let space = if needs.is_empty() { "" } else { " " };
-                (
-                    format!("{YELLOW}-{RESET}"),
-                    format!("{YELLOW}skip ({needs}{space}not installed){RESET}"),
-                )
+                let why = item.skip.clone().unwrap_or_else(|| {
+                    format!("{} not installed", item.needs.join(", ")).trim_start().to_owned()
+                });
+                let why = crate::plain(&why);
+                (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skip ({why}){RESET}"))
             }
         };
         text += &format!("  {glyph} {:<width$} {note}\n", crate::plain(&item.name));
@@ -391,6 +390,9 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
 /// stdout is not worth stopping an update for.
 pub fn print(text: &str) {
     let mut out = io::stdout().lock();
+    let colours = io::IsTerminal::is_terminal(&out)
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
+    let text = if colours { text.into() } else { format::uncoloured(text) };
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
 }
 

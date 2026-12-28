@@ -12,6 +12,7 @@ section_ollama() {
     # probe the latest release first and skip when current. The installer
     # uses sudo itself.
     command -v ollama >/dev/null || return 90
+    ours ollama /usr/local/bin/ollama /usr/bin/ollama || return 90
     local current latest
     current="$(ollama_version)"
     latest="$(github_latest_tag ollama/ollama)" || return 1

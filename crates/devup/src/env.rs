@@ -18,6 +18,10 @@ pub struct Env {
     pub state_home: Option<PathBuf>,
     /// `XDG_CONFIG_HOME`.
     pub config_home: Option<PathBuf>,
+    /// `XDG_DATA_HOME`.
+    pub data_home: Option<PathBuf>,
+    /// `NVM_DIR`.
+    pub nvm_dir: Option<PathBuf>,
     /// `PATH`, searched for the tools a module requires and handed to what is
     /// run. In WSL without the folders of Windows.
     pub path: Option<OsString>,
@@ -39,6 +43,8 @@ impl Env {
             home: path("HOME"),
             state_home: path("XDG_STATE_HOME"),
             config_home: path("XDG_CONFIG_HOME"),
+            data_home: path("XDG_DATA_HOME"),
+            nvm_dir: path("NVM_DIR"),
             path: var("PATH").map(|path| crate::system::linux_path(&path)),
             manifest: path("DEVUP_MANIFEST"),
             dir: path("DEVUP_DIR"),
@@ -68,6 +74,32 @@ impl Env {
         Some(base.join("stockpot/devup.json"))
     }
 
+    /// A place as the manifest writes one: `~/x`, `$DATA/x` for
+    /// `${XDG_DATA_HOME:-~/.local/share}/x`, `$NVM/x` for
+    /// `${NVM_DIR:-~/.nvm}/x`, or a full path. `None` when it cannot be told.
+    #[must_use]
+    pub fn place(&self, text: &str) -> Option<PathBuf> {
+        let (root, rest) = text.split_once('/')?;
+        let under_home = |dir: &str| self.home.as_ref().map(|home| home.join(dir));
+        let root = match root {
+            "" => PathBuf::from("/"),
+            "~" => self.home.clone()?,
+            "$DATA" => self.data_home.clone().or_else(|| under_home(".local/share"))?,
+            "$NVM" => self.nvm_dir.clone().or_else(|| under_home(".nvm"))?,
+            _ => return None,
+        };
+        Some(root.join(rest))
+    }
+
+    /// A path for people: `~` for the home directory.
+    #[must_use]
+    pub fn show(&self, path: &Path) -> String {
+        match self.home.as_ref().and_then(|home| path.strip_prefix(home).ok()) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => path.display().to_string(),
+        }
+    }
+
     /// Whether `tool` is an executable on `PATH` (or, with a slash in it, an
     /// executable file). The same question as the shell's `command -v`, except
     /// that builtins and functions do not count.
@@ -79,9 +111,15 @@ impl Env {
         if tool.contains('/') {
             return is_executable(Path::new(tool));
         }
-        self.path
-            .as_ref()
-            .is_some_and(|path| std::env::split_paths(path).any(|d| is_executable(&d.join(tool))))
+        self.find(tool).is_some()
+    }
+
+    /// The first executable called `tool` on `PATH`.
+    #[must_use]
+    pub fn find(&self, tool: &str) -> Option<PathBuf> {
+        std::env::split_paths(self.path.as_ref()?)
+            .map(|dir| dir.join(tool))
+            .find(|file| is_executable(file))
     }
 }
 

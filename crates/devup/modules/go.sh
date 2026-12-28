@@ -14,7 +14,7 @@ section_go() {
     # differs, replace /usr/local/go with the new tarball's tree.
     restore_tree /usr/local/go || return 1
     command -v go >/dev/null || return 90
-    ! from_packages go || return 90   # apt's or snap's copy
+    ours go /usr/local/go/bin/go || return 90
     intel_only go || return 1
     local current latest release sha tarball tmp rc=0
     current="$(go_version)"

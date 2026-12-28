@@ -18,17 +18,18 @@ intel_only() { # intel_only <module>
     return 1
 }
 
-# Whether a tool is the one apt or snap installed, which they keep up to date.
-# For a module that would unpack its own beside it and still find the old one
-# first. A snap's command is a link to /usr/bin/snap. Says so, because the
-# summary can only call the module skipped.
-from_packages() { # from_packages <tool>
-    case "$(readlink -f "$(command -v "$1")")" in
-        /usr/bin/* | /usr/lib/* | /usr/share/*)
-            echo "$1 came from apt or snap, which keeps it up to date"
-            return 0
-            ;;
-    esac
+# Whether the tool that runs is the one a module puts in place. One from apt,
+# snap, mise or the home directory has its own way to stay up to date, and a
+# second copy beside it would never be the one that runs. The plan reads these
+# lines too, so keep them as `ours <tool> <path>... || return 90`.
+ours() { # ours <tool> <path>...
+    local tool="$1" found path
+    found="$(command -v "$tool")"
+    shift
+    for path in "$@"; do
+        [ "$(readlink -f "$found")" != "$(readlink -f "$path")" ] || return 0
+    done
+    echo "$tool is at $found, which this does not update"
     return 1
 }
 

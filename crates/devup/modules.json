@@ -32,6 +32,7 @@
   },
   "restic": {
     "description": "restic, which stockpot freeze and thaw run (in ~/.local/share/stockpot)",
+    "needs": "$DATA/stockpot/bin/restic",
     "script": "modules/restic.sh"
   },
   "golangci-lint": {
@@ -40,6 +41,7 @@
   },
   "node": {
     "description": "nvm itself + Node LTS + ~/.local/bin symlink refresh",
+    "needs": "$NVM/nvm.sh",
     "script": "modules/node.sh"
   },
   "uv": {
@@ -94,14 +96,17 @@
   },
   "blesh": {
     "description": "ble.sh line editor from its git clone",
+    "needs": "~/.local/src/blesh",
     "script": "modules/blesh.sh"
   },
   "nerd-fonts": {
     "description": "JetBrainsMono Nerd Font in ~/.local/share/fonts",
+    "needs": "$DATA/fonts/JetBrainsMonoNerdFont-Regular.ttf",
     "script": "modules/nerd-fonts.sh"
   },
   "gh-extensions": {
     "description": "gh CLI extensions (gh itself comes from apt)",
+    "needs": "$DATA/gh/extensions",
     "requires": "gh",
     "update": ["gh extension list | grep -q . || exit 90", "gh extension upgrade --all"]
   },
@@ -115,6 +120,7 @@
   },
   "skills": {
     "description": "Claude skills symlinked from repo checkouts",
+    "needs": "~/repos/sprites-agent-plugin/.git",
     "script": "modules/skills.sh"
   },
   "claude": {

@@ -289,6 +289,7 @@ mod tests {
             due_in_seconds: None,
             sudo: false,
             needs: Vec::new(),
+            skip: None,
             commands: Vec::new(),
             script: None,
         }
