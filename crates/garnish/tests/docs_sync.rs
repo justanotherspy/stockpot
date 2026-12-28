@@ -1,5 +1,5 @@
 //! The committed `docs/` must match what `garnish docs` generates.
-//! Regenerate with `UPDATE_DOCS=1 cargo nextest run --test docs_sync` (or `make docs`).
+//! Regenerate with `UPDATE_DOCS=1 cargo nextest run --test docs_sync` (or `just garnish-docs`).
 
 // Integration tests are not `#[cfg(test)]` modules, so the clippy.toml test
 // allowances do not apply; panicking on setup failure is the right behaviour here.

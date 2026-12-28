@@ -10,7 +10,7 @@ target/
 # cargo mutants
 **/mutants.out*/
 
-# Coverage and profiling output (just coverage --lcov, instrumented runs)
+# Coverage and profiling output (cargo llvm-cov, instrumented runs)
 lcov.info
 *.profraw
 *.profdata
@@ -38,19 +38,13 @@ Thumbs.db
 ehthumbs.db
 desktop.ini
 
-# Editors. Two VS Code files are shared (.vscode/extensions.json and
-# .vscode/settings.json); everything else there is personal.
+# Editors: their settings are personal here.
 .idea/
 *.iml
 *.swp
 *~
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 
-# devenv (devenv.nix): local state, generated hook config and per-user
-# overrides
-.devenv*
-devenv.local.nix
-.pre-commit-config.yaml
-.direnv
+# garnish's benchmark results and scratch docs (crates/garnish)
+crates/garnish/bench/results/
+crates/garnish/docs/_tmp/

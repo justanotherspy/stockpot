@@ -1,2 +1,11 @@
+# Golden files are compared byte for byte: they stay LF in every checkout.
 *.golden.txt text eol=lf
 *.golden.json text eol=lf
+
+*.rs diff=rust
+Cargo.lock linguist-generated=true
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary

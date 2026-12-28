@@ -151,7 +151,7 @@ pub enum Command {
     /// than a day, and leftover temporary and stale lock files.
     Gc,
     /// Regenerate the reference documentation from the module schemas (for
-    /// maintainers; `make docs` does it through the docs-sync test).
+    /// maintainers; `just garnish-docs` does it through the docs-sync test).
     #[command(hide = true)]
     Docs {
         /// Output directory; there is no default, since the pages replace
