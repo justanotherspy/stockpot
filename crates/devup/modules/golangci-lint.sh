@@ -11,7 +11,7 @@ section_golangci_lint() {
     # `go install` for golangci-lint (unpinned, unreproducible builds) and
     # documents this install script instead. Installs over the existing
     # binary, wherever it currently lives.
-    command -v golangci-lint >/dev/null || return 90
+    command -v golangci-lint >/dev/null || installing || return 90
     local current latest bindir
     current="$(golangci_version)"
     latest="$(github_latest_tag golangci/golangci-lint)" || return 1
@@ -19,8 +19,9 @@ section_golangci_lint() {
         echo "golangci-lint already up to date ($current)"
         return 0
     fi
-    echo "updating golangci-lint: $current -> $latest"
-    bindir="$(dirname "$(command -v golangci-lint)")"
+    echo "updating golangci-lint: ${current:-not installed} -> $latest"
+    bindir="$HOME/.local/bin"
+    ! command -v golangci-lint >/dev/null || bindir="$(dirname "$(command -v golangci-lint)")"
     run_installer "https://raw.githubusercontent.com/golangci/golangci-lint/${latest}/install.sh" \
         -b "$bindir" "$latest" &&
         expect_version golangci-lint "$(golangci_version)" "$latest"

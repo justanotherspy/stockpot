@@ -11,7 +11,7 @@ section_ollama() {
     # also restarts the systemd service. The download is large (>1GB), so
     # probe the latest release first and skip when current. The installer
     # uses sudo itself.
-    command -v ollama >/dev/null || return 90
+    command -v ollama >/dev/null || installing || return 90
     ours ollama /usr/local/bin/ollama /usr/bin/ollama || return 90
     local current latest
     current="$(ollama_version)"
@@ -20,7 +20,7 @@ section_ollama() {
         echo "ollama already up to date ($current)"
         return 0
     fi
-    echo "updating ollama: $current -> $latest"
+    echo "updating ollama: ${current:-not installed} -> $latest"
     # The server is still restarting here, so only the installer's own exit
     # status is checked: --version asks the server, not the binary.
     run_installer https://ollama.com/install.sh

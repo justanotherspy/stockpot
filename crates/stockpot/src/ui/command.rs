@@ -88,7 +88,12 @@ impl CommandPage {
     /// The first option that has to be filled in and is not.
     fn missing(&self) -> Option<usize> {
         self.entry.fields.iter().zip(&self.values).position(|(field, value)| {
-            field.required && matches!(value, Value::Text(text) if text.trim().is_empty())
+            field.required
+                && match value {
+                    Value::Text(text) => text.trim().is_empty(),
+                    Value::Picked(names) => names.is_empty(),
+                    Value::On(_) | Value::At(_) => false,
+                }
         })
     }
 
@@ -184,7 +189,10 @@ impl CommandPage {
                 (mark, if field.required { "needed".to_owned() } else { "empty".to_owned() })
             }
             (_, Value::Text(text)) => (accent("✎"), text.clone()),
-            (_, Value::Picked(names)) if names.is_empty() => (muted("☰"), "none picked".to_owned()),
+            (_, Value::Picked(names)) if names.is_empty() => {
+                let mark = if field.required { draw::toned("!", Tone::Warn) } else { muted("☰") };
+                (mark, "none picked".to_owned())
+            }
             (_, Value::Picked(names)) => (accent("☰"), names.join(", ")),
             (_, Value::At(_)) => (muted("◇"), String::new()),
         }
@@ -399,6 +407,9 @@ mod tests {
             panic!("ran without a message")
         };
         assert_eq!(text, "Fill in message first");
+        // A list with nothing picked from it counts as empty too.
+        let mut page = self::page(&["restock", "--install", "--apply"]);
+        assert!(matches!(press(&mut page, KeyCode::Char('a')), Act::Say(_, Tone::Warn)));
     }
 
     #[test]

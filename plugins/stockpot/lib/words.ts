@@ -90,7 +90,7 @@ export function describe(look: StockpotLook): string {
     `CI: ${verdict(ci)}${ci.target ? ` on ${ci.target}` : ''}${ci.failed.length ? `: ${whatFailed(ci, 8)}` : ''}`,
     `Action pins: ${pins.unpinned ? `${pins.unpinned} of ${pins.total} not pinned` : `${pins.total} pinned`}`,
   ]
-  if (look.toolchain.due.length) lines.push(`Toolchain: ${count(look.toolchain.due.length, 'module')} due`)
+  if (look.toolchain.due.length) lines.push(`Toolchain: ${count(look.toolchain.due.length, 'tool')} to check for updates`)
   if (laptop?.firmware) lines.push(`Firmware: ${firmware(laptop)}`)
   if (laptop?.backup) lines.push(`Backup: ${laptop.backup}`)
   if (mail.unseen !== undefined) lines.push(`Imbox: ${mail.unseen} unseen`)

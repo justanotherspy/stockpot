@@ -18,13 +18,18 @@ intel_only() { # intel_only <module>
     return 1
 }
 
+# Whether this run is to put a tool in place that is not here yet, which only
+# `restock --install --apply` asks for. A plain run updates what is there.
+installing() { [ "${DEVUP_INSTALL:-}" = 1 ]; }
+
 # Whether the tool that runs is the one a module puts in place. One from apt,
 # snap, mise or the home directory has its own way to stay up to date, and a
-# second copy beside it would never be the one that runs. The plan reads these
+# second copy beside it would never be the one that runs. One that is not here
+# at all is nobody's yet. The plan reads these
 # lines too, so keep them as `ours <tool> <path>... || return 90`.
 ours() { # ours <tool> <path>...
     local tool="$1" found path
-    found="$(command -v "$tool")"
+    found="$(command -v "$tool")" || return 0
     shift
     for path in "$@"; do
         [ "$(readlink -f "$found")" != "$(readlink -f "$path")" ] || return 0
@@ -57,12 +62,18 @@ ver_norm() { # ver_norm <version-string>
 # Download an installer completely, then run it with sh. Never `curl | sh`:
 # without pipefail a failed download feeds sh an empty script, which exits 0
 # and gets the module recorded as a success.
-run_installer() { # run_installer <url> [args...]
-    local url="$1" tmp rc=0
-    shift
+# run_installer <url> [args...]
+run_installer() { run_fetched sh "$@"; }
+
+# The same for an installer that is written for bash.
+run_bash_installer() { run_fetched bash "$@"; }
+
+run_fetched() { # run_fetched <shell> <url> [args...]
+    local shell="$1" url="$2" tmp rc=0
+    shift 2
     tmp="$(mktemp)" || return 1
     if curl -fsSL "$url" -o "$tmp" && [ -s "$tmp" ]; then
-        sh "$tmp" "$@" || rc=$?
+        "$shell" "$tmp" "$@" || rc=$?
     else
         echo "could not download installer: $url" >&2
         rc=1
@@ -71,8 +82,14 @@ run_installer() { # run_installer <url> [args...]
     return "$rc"
 }
 
+# macOS has shasum where Linux has sha256sum.
+sha256_of() { # sha256_of <file>
+    if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi |
+        awk '{print $1}'
+}
+
 verify_sha256() { # verify_sha256 <file> <hex digest>
-    if [ -z "$2" ] || ! sha256sum --check --status <<<"$2  $1"; then
+    if [ -z "$2" ] || [ "$(sha256_of "$1")" != "$2" ]; then
         echo "checksum verification failed: ${1##*/}" >&2
         return 1
     fi
@@ -84,7 +101,9 @@ verify_sha256() { # verify_sha256 <file> <hex digest>
 verify_signed() { # verify_signed <key file> <signature> <file>
     local ring rc=0
     if ! { command -v gpg && command -v gpgv; } >/dev/null; then
-        echo "gpg is required to check ${3##*/} (sudo apt install gpg gpgv)" >&2
+        local how="sudo apt install gpg gpgv"
+        [ "$(uname -s)" != Darwin ] || how="brew install gnupg"
+        echo "gpg is required to check ${3##*/} ($how)" >&2
         return 1
     fi
     ring="$(mktemp)" || return 1
@@ -101,6 +120,7 @@ verify_signed() { # verify_signed <key file> <signature> <file>
 # because the anonymous API allows only 60 requests an hour.
 github_fetch() { # github_fetch <owner/repo> <tag> <asset> <dest>
     local api="repos/$1/releases/tags/$2" json digest
+    command -v jq >/dev/null || { echo "jq is required to check $3" >&2; return 1; }
     json="$(gh api "$api" 2>/dev/null)" ||
         json="$(curl -fsSL "https://api.github.com/$api")" || return 1
     # Asset names are matched ignoring case, as GitHub's download URLs are:

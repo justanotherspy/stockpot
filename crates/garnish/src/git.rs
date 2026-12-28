@@ -4007,6 +4007,7 @@ mod tests {
     /// A stand-in for a fetch that is receiving: it holds one temporary pack
     /// open itself and one in a child, and a file that is no temporary pack,
     /// then says `ready` and stays. `$1` is the pack directory.
+    #[cfg(target_os = "linux")]
     const RECEIVING: &str = "exec 3> \"$1/tmp_pack_mine\"\n\
          ( exec 4> \"$1/tmp_pack_below\" > /dev/null 2>&1; exec sleep 8 ) &\n\
          exec 5> \"$1/pack-kept.pack\"\n\
@@ -4018,6 +4019,7 @@ mod tests {
     /// pack, a temporary pack nobody has open (a `repack` between closing
     /// and renaming, or a fetch in another PID namespace), and one this
     /// process holds open, which the caller keeps so.
+    #[cfg(target_os = "linux")]
     fn packs_of_others(work: &Path) -> (PathBuf, std::fs::File) {
         let packs = std::fs::canonicalize(work).unwrap().join(".git/objects/pack");
         std::fs::create_dir_all(&packs).unwrap();

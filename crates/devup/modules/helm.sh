@@ -5,7 +5,7 @@ set -u
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 section_helm() {
-    command -v helm >/dev/null || return 90
+    command -v helm >/dev/null || installing || return 90
     ours helm /usr/local/bin/helm || return 90
     intel_only helm || return 1
     local current latest tmp rc=0
@@ -15,7 +15,7 @@ section_helm() {
         echo "helm already up to date ($current)"
         return 0
     fi
-    echo "updating helm: $current -> $latest"
+    echo "updating helm: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     curl -fsSL "https://get.helm.sh/helm-${latest}-linux-amd64.tar.gz" -o "$tmp/helm.tar.gz" &&
         curl -fsSL "https://get.helm.sh/helm-${latest}-linux-amd64.tar.gz.sha256sum" -o "$tmp/helm.sha256sum" &&

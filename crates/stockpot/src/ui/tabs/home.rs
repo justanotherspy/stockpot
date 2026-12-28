@@ -183,7 +183,8 @@ pub fn needs(s: &Snapshot, looked: bool, steps: &[Step]) -> Vec<Need> {
         }
         if !s.toolchain.due.is_empty() {
             let due = s.toolchain.due.len();
-            let text = count(due, "module is due an update", "modules are due an update");
+            let text =
+                count(due, "tool is due a check for updates", "tools are due a check for updates");
             add(Tone::Warn, super::SOFTWARE, text);
         }
         if s.pins.unpinned > 0 {
@@ -534,7 +535,7 @@ mod tests {
         let first = cut(&rows[2], 0, 64);
         assert!(first.contains("1 CI job is failing") && first.trim_end().ends_with("repos"));
         let second = cut(&rows[3], 0, 64);
-        assert!(second.contains("2 modules are due an update"), "{second}");
+        assert!(second.contains("2 tools are due a check for updates"), "{second}");
         assert!(second.trim_end().ends_with("software"), "{second}");
         // And the board is still under it.
         assert!(rows.join("\n").contains("time today"), "{rows:#?}");
@@ -572,7 +573,7 @@ mod tests {
         // Every row of the list is whole, from edge to edge.
         assert!(rows[2].contains("1 CI job is failing"), "{rows:#?}");
         assert!(rows[2].trim_end().ends_with("repos"), "{rows:#?}");
-        assert!(rows[3].contains("2 modules are due an update"), "{rows:#?}");
+        assert!(rows[3].contains("2 tools are due a check for updates"), "{rows:#?}");
         assert!(rows[3].trim_end().ends_with("software"), "{rows:#?}");
         assert_eq!(home.list.width, 70);
 
@@ -727,7 +728,7 @@ mod tests {
             [
                 (Tone::Bad, "1 CI job is failing".to_owned(), "repos"),
                 (Tone::Warn, "Claude Code is not connected yet".to_owned(), "claude"),
-                (Tone::Warn, "2 modules are due an update".to_owned(), "software"),
+                (Tone::Warn, "2 tools are due a check for updates".to_owned(), "software"),
                 (Tone::Plain, "Short names: shuck do not run this yet".to_owned(), "station"),
             ]
         );

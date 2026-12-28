@@ -242,7 +242,11 @@ fn a_second_run_is_refused() {
 fn the_real_list() {
     let Some(world) = world() else { return };
     let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules.json");
-    std::fs::copy(real, world.repo().join("modules.json")).unwrap();
+    // The original knows no module for a Mac.
+    let mut real: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(real).unwrap()).unwrap();
+    real.as_object_mut().unwrap().retain(|_, entry| entry["on"] != "macos");
+    std::fs::write(world.repo().join("modules.json"), real.to_string()).unwrap();
     let (bash, _) = both(&world, &["--list"], "");
     let embedded = world.command(Path::new(common::PORT), "rust", &["--list"]).output().unwrap();
     assert_eq!(world.read("rust", &embedded), bash);

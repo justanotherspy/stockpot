@@ -64,7 +64,8 @@ fn a_plan_says_what_would_run_and_runs_nothing() {
              · fresh            fresh (ran 3h ago, cadence 1d)\n  \
              > stale            run (ran 2h ago)\n  \
              - no-such-tool-xyz skip (no-such-tool-xyz not installed)\n\n  \
-             4 modules · 2 to run · 1 fresh · 1 to skip\n\n\
+             4 modules · 2 to run · 1 fresh · 1 to skip\n  \
+             A run looks for a newer version of each and installs what it finds.\n\n\
              Nothing was changed. To run this plan: devup --apply\n",
             "{args:?}"
         );
@@ -141,6 +142,28 @@ fn only_apply_changes_anything() {
     );
 }
 
+/// What was run is not offered again at once: not one that had no newer
+/// version to install, and not one whose script found nothing to do, which no
+/// plan can foresee.
+#[test]
+fn a_run_leaves_nothing_due() {
+    let manifest = r#"{"same": {"cadence": "1d", "requires": "sh", "update": ["echo up to date"]},
+                       "none": {"cadence": "1d", "script": "none.sh"},
+                       "bad": {"cadence": "1d", "requires": "sh", "update": ["false"]}}"#;
+    let world = World::new(manifest, &[("none.sh", "#!/bin/sh\nexit 90\n")]);
+    let states = || -> Vec<String> {
+        let plan = ran(&world, world.port("home", &["--json"])).stdout;
+        let items: Value = serde_json::from_str(&plan).unwrap();
+        let items = items.as_array().unwrap().iter();
+        items.map(|item| item["state"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(states(), ["due", "due", "due"]);
+    let run = ran(&world, world.port("home", &["--apply", "same", "none", "bad"]));
+    assert_eq!(run.code, Some(1), "{run:?}");
+    // The one that failed is still to do.
+    assert_eq!(states(), ["fresh", "fresh", "due"]);
+}
+
 /// Plans the manifest that ships on a machine without any tool.
 #[test]
 fn the_built_in_plan_on_a_bare_machine() {
@@ -154,6 +177,8 @@ fn the_built_in_plan_on_a_bare_machine() {
         .iter()
         .filter(|item| item["state"] == "due")
         .map(|item| item["name"].as_str().unwrap())
+        // The one place outside the home that is looked at whatever PATH says.
+        .filter(|name| *name != "go" || !Path::new("/usr/local/go/bin/go").exists())
         .collect();
     assert!(due.is_empty(), "{due:?}");
     let by = |name: &str| items.iter().find(|item| item["name"] == name).unwrap();
@@ -163,6 +188,222 @@ fn the_built_in_plan_on_a_bare_machine() {
     assert_eq!(by("apt")["sudo"], true, "apt runs sudo");
     assert_eq!(by("apt")["needs"], serde_json::json!(["apt"]));
     assert_eq!(by("apt")["commands"][0], "sudo apt update -qq");
+}
+
+/// A home with a Homebrew that has installed `uv` and `bun`, the way it lays
+/// them out: links into its cellar.
+fn mac(world: &World) -> std::path::PathBuf {
+    let prefix = world.home("home").join("brew");
+    common::write_script(&prefix.join("bin/brew"), "#!/bin/sh\necho \"brew $*\"\n");
+    for tool in ["uv", "bun"] {
+        let kept = prefix.join(format!("Cellar/{tool}/1.0/bin/{tool}"));
+        common::write_script(&kept, &format!("#!/bin/sh\necho \"asked {tool} $*\"\n"));
+        std::os::unix::fs::symlink(kept, prefix.join("bin").join(tool)).unwrap();
+    }
+    prefix.join("bin")
+}
+
+fn on_mac(world: &World, args: &[&str], path: &Path) -> Ran {
+    let mut command = world.command(Path::new(PORT), "home", args);
+    let system = std::env::var("PATH").unwrap();
+    command.env("STOCKPOT_MAC", "1").env_remove("RESTOCK_ANY_OS");
+    command.env("PATH", format!("{}:{system}", path.display()));
+    ran(world, command)
+}
+
+#[test]
+fn on_a_mac_homebrew_leads_and_keeps_what_it_installed() {
+    let world = World::new("{}", &[]);
+    let bin = mac(&world);
+    let items: Value = serde_json::from_str(&on_mac(&world, &["--json"], &bin).stdout).unwrap();
+    let items = items.as_array().unwrap();
+    assert_eq!(items[0]["name"], "brew");
+    assert_eq!(items[0]["state"], "due");
+    assert!(!items.iter().any(|item| item["name"] == "apt" || item["name"] == "nvim"));
+    let bun = items.iter().find(|item| item["name"] == "bun").unwrap();
+    assert_eq!(bun["state"], "missing");
+    assert_eq!(bun["skip"], "bun is Homebrew's to update");
+
+    let run = on_mac(&world, &["--apply", "brew", "bun", "uv"], &bin);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("brew update\n") && run.stdout.contains("brew upgrade\n"));
+    assert!(!run.stdout.contains("asked bun"), "{}", run.stdout);
+    assert!(run.stdout.contains("skipped (bun is Homebrew's to update)"), "{}", run.stdout);
+    assert!(!run.stdout.contains("asked uv self"), "{}", run.stdout);
+    assert!(run.stdout.contains("asked uv tool upgrade --all"), "{}", run.stdout);
+
+    let refused = on_mac(&world, &["--apply", "apt"], &bin);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+}
+
+#[test]
+fn a_mac_without_homebrew_is_told_where_it_comes_from() {
+    let world = World::new("{}", &[]);
+    let mut command = world.command(Path::new(PORT), "home", &[]);
+    command.env("STOCKPOT_MAC", "1").env("PATH", world.home("empty"));
+    let plan = ran(&world, command).stdout;
+    assert!(plan.contains("skip (brew not installed)"), "{plan}");
+    assert!(plan.contains("https://brew.sh"), "{plan}");
+}
+
+/// A `sudo` that only runs what it is given, and an `apt-get` that puts the
+/// packages it installs beside itself.
+const SUDO: &str = "#!/bin/sh\nexec \"$@\"\n";
+const APT_GET: &str = "#!/bin/sh\necho \"apt-get $*\"\n[ \"$1\" = install ] || exit 0\nshift 2\n\
+                       for name; do ln -s /bin/sh \"${0%/*}/$name\"; done\n";
+
+/// A script for the tool `name` that puts it in `~/.local/bin`.
+fn installs(name: &str) -> String {
+    format!(
+        "#!/bin/sh\ncommand -v {name} >/dev/null || installing || return 90\n\
+         echo \"making {name}\"\nmkdir -p ~/.local/bin && ln -s /bin/sh ~/.local/bin/{name}\n"
+    )
+    // A script on disk has no library here, so it asks the variable itself.
+    .replace("installing || return", "[ \"$DEVUP_INSTALL\" = 1 ] || exit")
+}
+
+/// Everything a tool needs is there before it, a plan changes nothing, and
+/// a plain run never installs.
+#[test]
+fn a_missing_tool_is_installed_with_what_it_needs() {
+    let manifest = r#"{
+      "xx-top": {"script": "top.sh", "needs": "~/.local/bin/xx-top",
+                 "install": {"how": "by hand", "wants": ["xx-base", "xx-lib", "sh"]}},
+      "xx-base": {"script": "base.sh", "needs": "~/.local/bin/xx-base", "install": {"how": "too"}},
+      "xx-only": {"update": ["true"]},
+      "sh": {"update": ["true"], "install": {"how": "never"}}
+    }"#;
+    let world =
+        World::new(manifest, &[("top.sh", &installs("xx-top")), ("base.sh", &installs("xx-base"))]);
+    let bin = world.home("home").join("bin");
+    write_script(&bin.join("sudo"), SUDO);
+    write_script(&bin.join("apt-get"), APT_GET);
+    let go = |args: &[&str]| {
+        let mut command = world.port("home", args);
+        let system = std::env::var("PATH").unwrap();
+        // Set in the terminal, it must not turn a plain run into this.
+        command.env("PATH", format!("{}:{system}", bin.display())).env("DEVUP_INSTALL", "1");
+        ran(&world, command)
+    };
+
+    let before = tree(&world.home("home"));
+    let bare = plain(&go(&[]).stdout);
+    assert!(
+        bare.contains(
+            "\n2 tools that are not here can be installed. To see how: devup --install\n"
+        ),
+        "{bare}"
+    );
+    let plan = go(&["--install", "xx-top"]);
+    assert_eq!(plan.code, Some(0));
+    assert_eq!(
+        plain(&plan.stdout),
+        "\n== install ==\n  + xx-top by hand\n           installs xx-base first; adds the packages \
+         xx-lib; asks for your password\n\nNothing was changed. To install: devup --install --apply \
+         xx-top\n"
+    );
+    let items: Value = serde_json::from_str(&go(&["--install", "--json"]).stdout).unwrap();
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["also"], serde_json::json!(["xx-base"]));
+    assert_eq!(items[0]["packages"], serde_json::json!(["xx-lib"]));
+    assert_eq!(tree(&world.home("home")), before);
+
+    // A plain run skips it, also when it is named.
+    let run = go(&["--apply", "xx-top"]);
+    assert!(run.stdout.contains("skipped (no ~/.local/bin/xx-top)"), "{}", run.stdout);
+    assert!(!world.home("home").join(".local/bin").exists());
+
+    let run = go(&["--install", "--apply", "xx-top"]);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let text = plain(&run.stdout);
+    let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("no {what} in {text}"));
+    assert!(at("making xx-base") < at("apt-get update"), "{text}");
+    assert!(at("apt-get update") < at("apt-get install -y xx-lib"), "{text}");
+    assert!(at("apt-get install -y xx-lib") < at("making xx-top"), "{text}");
+    assert!(at("2 modules · 2 ok") > 0);
+    assert!(world.home("home").join(".local/state/devup/xx-top").exists(), "counts as a run");
+    let again = go(&["--install", "--apply", "xx-top"]);
+    assert_eq!(again.code, Some(0));
+    assert!(again.stdout.contains("xx-top: already here"), "{}", again.stdout);
+    assert!(!again.stdout.contains("making"), "{}", again.stdout);
+}
+
+/// A name that cannot be installed stops the others too, before anything ran.
+#[test]
+fn what_cannot_be_installed_is_said_first() {
+    let manifest = r#"{
+      "xx-tool": {"script": "tool.sh", "needs": "~/.local/bin/xx-tool", "install": {"how": "h"}},
+      "xx-liar": {"script": "liar.sh", "needs": "~/liar", "install": {"how": "h"}},
+      "xx-bad": {"script": "bad.sh", "needs": "~/bad", "install": {"how": "h"}},
+      "xx-only": {"update": ["true"]}
+    }"#;
+    let scripts: [(&str, &str); 3] = [
+        ("tool.sh", &installs("xx-tool")),
+        ("liar.sh", "#!/bin/sh\necho all good\n"),
+        ("bad.sh", "#!/bin/sh\nexit 3\n"),
+    ];
+    let world = World::new(manifest, &scripts);
+    let go = |args: &[&str]| ran(&world, world.port("home", args));
+    let refused = go(&["--install", "--apply", "xx-tool", "xx-only"]);
+    assert_eq!(refused.code, Some(1));
+    assert!(refused.stdout.contains("xx-only: restock keeps this up to date but does not install"));
+    assert!(!refused.stdout.contains("making"), "{}", refused.stdout);
+    assert_eq!(go(&["--install", "--apply"]).code, Some(2));
+    assert_eq!(go(&["--install", "nope"]).code, Some(2));
+
+    // One that fails does not stop the next, and a tool that did not come is
+    // not a success, whatever its installer says.
+    let run = go(&["--install", "--apply", "xx-liar", "xx-bad", "xx-tool"]);
+    assert_eq!(run.code, Some(1));
+    let text = plain(&run.stdout);
+    assert!(text.contains("1 ok · 2 failed"), "{text}");
+    assert!(run.stderr.contains("the tool is not here"), "{}", run.stderr);
+    assert!(!world.home("home").join(".local/state/devup/xx-liar").exists());
+}
+
+/// On a Mac a tool comes from Homebrew where Homebrew has it, also one that
+/// only a Linux module updates.
+#[test]
+fn a_mac_installs_with_homebrew() {
+    let world = World::new("{}", &[]);
+    let prefix = world.home("home").join("brew/bin");
+    write_script(
+        &prefix.join("brew"),
+        "#!/bin/sh\necho \"brew $*\"\nmkdir -p ~/Library/Fonts\n\
+         touch ~/Library/Fonts/JetBrainsMonoNerdFont-Regular.ttf\n",
+    );
+    let list = on_mac(&world, &["--install", "nerd-fonts", "apt"], &prefix);
+    assert_eq!(list.code, Some(1), "{}", list.stdout);
+    assert!(list.stdout.contains("apt: restock keeps this up to date but"), "{}", list.stdout);
+    let run = on_mac(&world, &["--install", "--apply", "nerd-fonts"], &prefix);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let ran = "\nbrew install font-jetbrains-mono-nerd-font\n";
+    assert!(run.stdout.contains(ran), "{}", run.stdout);
+    assert!(!run.stdout.contains("apt-get"), "{}", run.stdout);
+}
+
+/// A maker's own installer is fetched whole and then run, and where it puts
+/// the tool is said when the terminal would not look there.
+#[test]
+fn a_makers_installer_is_run_and_its_folder_named() {
+    let world = World::new("{}", &[]);
+    let bin = world.home("home").join("bin");
+    let installer = "mkdir -p ~/.local/bin && ln -s /bin/sh ~/.local/bin/claude";
+    let curl = format!(
+        "#!/bin/bash\necho \"curl $*\"\nwhile [ $# -gt 0 ]; do\n\
+         [ \"$1\" != -o ] || echo '{installer}' >\"$2\"\nshift\ndone\n"
+    );
+    write_script(&bin.join("curl"), &curl);
+    for tool in ["bash", "dirname", "readlink", "mktemp", "rm", "mkdir", "ln", "uname"] {
+        std::os::unix::fs::symlink(Path::new("/bin").join(tool), bin.join(tool)).unwrap();
+    }
+    let mut command = world.command(Path::new(PORT), "home", &["--install", "--apply", "claude"]);
+    command.env("PATH", &bin);
+    let run = ran(&world, command);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("https://claude.ai/install.sh -o"), "{}", run.stdout);
+    let hint = "\n    export PATH=\"$HOME/.local/bin:$PATH\"\n";
+    assert!(run.stdout.contains(hint), "{}", run.stdout);
 }
 
 #[test]
@@ -533,7 +774,7 @@ fn a_clean_plan_shows_what_could_go_and_removes_nothing() {
 
     let unknown = clean(&world, &["attic"]);
     assert_eq!(unknown.code, Some(2));
-    assert!(unknown.stderr.starts_with("devup: cannot clean 'attic' (one of: apt, npm, "));
+    assert!(unknown.stderr.starts_with("devup: cannot clean 'attic' (one of: apt, brew, npm, "));
     assert!(cache.join("wheels").exists() && thumbnails.join("large/one.png").exists());
 }
 

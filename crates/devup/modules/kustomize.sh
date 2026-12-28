@@ -6,7 +6,7 @@ set -u
 
 section_kustomize() {
     # kustomize tags releases as kustomize/vX.Y.Z.
-    command -v kustomize >/dev/null || return 90
+    command -v kustomize >/dev/null || installing || return 90
     ours kustomize /usr/local/bin/kustomize || return 90
     intel_only kustomize || return 1
     local current tag version tmp rc=0
@@ -17,7 +17,7 @@ section_kustomize() {
         echo "kustomize already up to date ($current)"
         return 0
     fi
-    echo "updating kustomize: $current -> $version"
+    echo "updating kustomize: ${current:-not installed} -> $version"
     tmp="$(mktemp -d)" || return 1
     github_fetch kubernetes-sigs/kustomize "$tag" "kustomize_${version}_linux_amd64.tar.gz" "$tmp/kustomize.tar.gz" &&
         tar -C "$tmp" -xzf "$tmp/kustomize.tar.gz" kustomize &&

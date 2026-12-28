@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # devup module: node — nvm, Node LTS and the ~/.local/bin links.
 set -u
+# shellcheck disable=SC1091
+. "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 section_node() {
     # Install the latest LTS via nvm, make it the default, and refresh the
     # ~/.local/bin symlinks that expose node to GUI-launched apps (same links
     # the relink-node helper in .bashrc manages).
     local nvm_dir="${NVM_DIR:-$HOME/.nvm}"
-    [ -s "$nvm_dir/nvm.sh" ] || return 90
+    if [ ! -s "$nvm_dir/nvm.sh" ]; then
+        installing || return 90
+        # The newest release is checked out below. git refuses a folder with
+        # something else in it.
+        git clone --quiet https://github.com/nvm-sh/nvm.git "$nvm_dir" || return 1
+        echo "to use nvm itself, add this to your shell's startup file: . $nvm_dir/nvm.sh"
+    fi
     # Update nvm itself first — it is a git clone that otherwise stays at
     # its install-time version forever. Same method as nvm's documented
     # manual upgrade: fetch tags, check out the newest release tag. Offline

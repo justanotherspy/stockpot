@@ -317,7 +317,12 @@ pub fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     };
     let k = &s.toolchain;
     let tools = k.note.clone().map_or_else(
-        || vec![Span::raw(format!("{} due", k.due.len())), muted(format!("  {} fresh", k.fresh))],
+        || {
+            vec![
+                Span::raw(format!("{} to check", k.due.len())),
+                muted(format!("  {} fresh", k.fresh)),
+            ]
+        },
         |n| vec![muted(n)],
     );
     let mail = s.mail.unseen.map_or_else(

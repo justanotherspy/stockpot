@@ -24,8 +24,8 @@ use crate::ui::{
 };
 
 /// Why there is nothing here on a machine restock is not for.
-const ELSEWHERE_WHY: &str = "Its modules install apt packages and Linux builds made for those \
-                             systems. On this machine there is nothing to plan, and nothing on \
+const ELSEWHERE_WHY: &str = "Its modules work with Homebrew or apt, and with builds made for \
+                             those systems. On this machine there is nothing to plan, and nothing on \
                              this page will run. Different kitchen, different pantry.";
 
 /// From this many lines for the list and what is under it, the lines under

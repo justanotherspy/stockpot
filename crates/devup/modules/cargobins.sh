@@ -25,6 +25,11 @@ cargobin_features() { # cargobin_features <crate>
           (if (.features // []) != [] then "--features=" + (.features | join(",")) else empty end)' "$record"
 }
 
+# macOS has no timeout of its own; there git gives up by itself, later.
+within() { # within <seconds> <command...>
+    if command -v timeout >/dev/null; then timeout "$@"; else shift; "$@"; fi
+}
+
 # Installed with --git: cargo rebuilds when the branch has moved and no-ops
 # when it has not. One pinned to a tag or a commit stays where it was put.
 cargobin_git() { # cargobin_git <crate> <source>
@@ -34,7 +39,7 @@ cargobin_git() { # cargobin_git <crate> <source>
         *\?branch=*) args=(--git "${url%%\?*}" --branch "${url#*\?branch=}") ;;
         *) args=(--git "$url") ;;
     esac
-    args+=("${features[@]}")
+    args+=(${features[@]+"${features[@]}"})
     printf '+ cargo install --locked %s %s\n' "${args[*]}" "$crate"
     cargo install --locked --quiet "${args[@]}" "$crate" </dev/null || return 1
     echo "  $crate $(cargobin_version "$crate")"
@@ -62,7 +67,7 @@ cargobin_path() { # cargobin_path <crate> <dir>
     printf '+ git -C %s pull --ff-only\n' "$dir"
     # No prompts: a locked SSH agent should fail here, not hang the run.
     GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}" \
-        timeout 60 git -C "$dir" pull --quiet --ff-only </dev/null || return 1
+        within 60 git -C "$dir" pull --quiet --ff-only </dev/null || return 1
     log="$(git -C "$dir" rev-parse --path-format=absolute --git-path logs/HEAD)"
     program="$(cargobin_programs "$crate" | head -1)"
     bin="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/${program:-$crate}"
@@ -72,7 +77,7 @@ cargobin_path() { # cargobin_path <crate> <dir>
     fi
     printf '+ cargo install --locked --path %s\n' "$dir${features[*]:+ ${features[*]}}"
     # From inside, so that its rust-toolchain.toml counts.
-    (cd "$dir" && cargo install --locked --quiet --path . "${features[@]}") </dev/null || return 1
+    (cd "$dir" && cargo install --locked --quiet --path . ${features[@]+"${features[@]}"}) </dev/null || return 1
     echo "  $crate $(cargobin_version "$crate")"
 }
 
@@ -83,7 +88,7 @@ section_cargobins() {
     # ... already installed" when current. A git or path install (a "(...)" in
     # the listing line) is refreshed from where it came from: a plain
     # reinstall would silently switch it to the crates.io version.
-    local line crate source flags features failed=0 found=0
+    local line crate source flags flag features failed=0 found=0
     while IFS= read -r line; do
         case "$line" in
             " "*) continue ;;    # indented lines list the crate's binaries
@@ -94,7 +99,10 @@ section_cargobins() {
         crate="${line%% *}"
         flags="$(cargobin_features "$crate")" || { echo "FAILED: $crate" >&2; failed=1; continue; }
         features=()
-        [ -z "$flags" ] || mapfile -t features <<<"$flags"
+        # macOS has bash 3.2: no mapfile, and an empty array counts as unset.
+        while IFS= read -r flag; do
+            [ -z "$flag" ] || features+=("$flag")
+        done <<<"$flags"
         case "$line" in
             *" ("*"):")
                 source="${line#* (}"
@@ -109,7 +117,7 @@ section_cargobins() {
                 # --quiet drops the per-crate compile spam; print the crate's
                 # resulting version ourselves so the run still shows where
                 # each one landed.
-                cargo install --locked --quiet "$crate" "${features[@]}" </dev/null &&
+                cargo install --locked --quiet "$crate" ${features[@]+"${features[@]}"} </dev/null &&
                     echo "  $crate $(cargobin_version "$crate")"
                 ;;
         esac || { echo "FAILED: $crate" >&2; failed=1; }

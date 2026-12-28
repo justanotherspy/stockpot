@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::{
     env::Env,
     format,
+    install::{self, Machine},
     manifest::{Manifest, Module, Script},
 };
 
@@ -46,6 +47,8 @@ pub struct PlanItem {
     /// Why it would be skipped though its tools are here: the tool that runs
     /// is not the one it puts in place, or what it updates is not there.
     pub skip: Option<String>,
+    /// Whether its tool is not here at all and `--install` can change that.
+    pub install: bool,
     /// The commands a run of it would run, in order, when it has no script.
     pub commands: Vec<String>,
     /// The script a run of it would run instead: a file on disk by its path,
@@ -82,6 +85,7 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
     );
     // Read once: every script module is held against it.
     let helpers = sudo_helpers(manifest);
+    let machine = Machine::this();
     Ok(modules
         .into_iter()
         .map(|module| {
@@ -108,6 +112,9 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
                     u64::try_from(window.saturating_sub(age)).unwrap_or(0)
                 }),
                 sudo: needs_sudo(module, manifest, &helpers),
+                install: absent(module, manifest, env)
+                    && install::item(module, manifest, env, machine)
+                        .is_some_and(|item| item.cannot.is_none()),
                 needs,
                 skip,
                 commands: if script.is_some() { Vec::new() } else { module.update.clone() },
@@ -144,18 +151,36 @@ fn epoch(time: SystemTime) -> Option<i64> {
 /// The tools whose absence makes a run sure to skip the module as not
 /// installed. None when it would run, or when only its script can tell.
 fn missing_tools(module: &Module, manifest: &Manifest, env: &Env) -> Vec<String> {
-    let tools = match (&module.script, &module.requires) {
+    tools(module, manifest).into_iter().filter(|tool| !env.has_tool(tool)).collect()
+}
+
+/// The tools a module cannot do without, where that can be told.
+fn tools(module: &Module, manifest: &Manifest) -> Vec<String> {
+    match (&module.script, &module.requires) {
         (Some(script), None) => {
             manifest.script(script).text().and_then(|text| guard(&text)).into_iter().collect()
         }
         _ => module.required_tools(),
-    };
-    tools.into_iter().filter(|tool| !env.has_tool(tool)).collect()
+    }
 }
 
-/// Why a run would skip a module whose tools are here, when that is sure.
-fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
-    // One that cannot be told may well be there.
+/// The commands a module's tool is run by, where that can be told.
+pub fn commands(module: &Module, manifest: &Manifest) -> Vec<String> {
+    let needs = module.needs.iter().filter(|need| !need.contains('/')).cloned();
+    tools(module, manifest).into_iter().chain(needs).collect()
+}
+
+/// Whether what a module updates is not on this machine in any form. One that
+/// came from somewhere else, such as Homebrew or mise, is here.
+pub fn absent(module: &Module, manifest: &Manifest, env: &Env) -> bool {
+    let stands_in = module.install.as_ref().and_then(|install| install.unless.as_deref());
+    !stands_in.is_some_and(|tool| env.has_tool(tool))
+        && (!missing_tools(module, manifest, env).is_empty() || all_gone(module, env))
+}
+
+/// Whether a module names what it updates and none of it is there. One that
+/// cannot be told may well be there.
+fn all_gone(module: &Module, env: &Env) -> bool {
     let gone = |need: &String| {
         if need.contains('/') {
             env.place(need).is_some_and(|place| !place.exists())
@@ -163,11 +188,19 @@ fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<
             !env.has_tool(need)
         }
     };
-    if let Some(first) = module.needs.first().filter(|_| module.needs.iter().all(gone)) {
+    !module.needs.is_empty() && module.needs.iter().all(gone)
+}
+
+/// Why a run would skip a module whose tools are here, when that is sure.
+fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
+    if let Some(first) = module.needs.first().filter(|_| all_gone(module, env)) {
         return Some(env.place(first).map_or_else(
             || format!("{first} not installed"),
             |place| format!("no {}", env.show(&place)),
         ));
+    }
+    if let Some(own) = module.own.as_deref().filter(|own| env.from_brew(own)) {
+        return Some(format!("{own} is Homebrew's to update"));
     }
     let text = manifest.script(module.script.as_deref()?).text()?;
     let (tool, places) = text.lines().find_map(ours)?;
@@ -183,6 +216,11 @@ fn ours(line: &str) -> Option<(&str, Vec<&str>)> {
     let words = line.trim().strip_prefix("ours ")?.strip_suffix(" || return 90")?;
     let mut words = words.split_whitespace();
     Some((words.next()?, words.collect()))
+}
+
+/// Whether a run of the module asks for the password.
+pub fn asks_for_password(module: &Module, manifest: &Manifest) -> bool {
+    needs_sudo(module, manifest, &sudo_helpers(manifest))
 }
 
 /// Whether a run of the module asks for the password. The entry's own word
@@ -250,7 +288,7 @@ fn functions(script: &str) -> Vec<(&str, String)> {
 
 /// Whether a line of `script` that is not a comment has `word` as a word of
 /// its own, as a command has. Inside a message, `(sudo apt install x)` is not.
-fn calls(script: &str, word: &str) -> bool {
+pub fn calls(script: &str, word: &str) -> bool {
     script
         .lines()
         .map(str::trim_start)
@@ -259,13 +297,15 @@ fn calls(script: &str, word: &str) -> bool {
 }
 
 /// The tool a script's first `command -v` line guards on, when that line is
-/// exactly `command -v <tool> >/dev/null || return 90` (or `exit 90`).
+/// exactly `command -v <tool> >/dev/null || return 90` (or `exit 90`), with
+/// `|| installing` before the last part where it can put the tool in place.
 /// Anything cleverer, such as a fallback path, is for the script to decide.
 fn guard(script: &str) -> Option<String> {
     let line = script
         .lines()
         .map(str::trim)
         .find(|line| !line.starts_with('#') && line.contains("command -v"))?;
+    let line = line.replace(" || installing ||", " ||");
     let words: Vec<&str> = line.split_whitespace().filter(|word| *word != "2>&1").collect();
     match words.as_slice() {
         ["command", "-v", tool, ">/dev/null", "||", "return" | "exit", "90"]
@@ -288,6 +328,8 @@ mod tests {
     fn guards_are_read_only_when_plain() {
         assert_eq!(guard("f() {\n    command -v go >/dev/null || return 90\n}"), Some("go".into()));
         assert_eq!(guard("command -v a >/dev/null 2>&1 || exit 90"), Some("a".into()));
+        let installs = "command -v b >/dev/null || installing || return 90";
+        assert_eq!(guard(installs), Some("b".into()));
         assert_eq!(guard("# command -v x >/dev/null || exit 90\n"), None);
         assert_eq!(guard("x=\"$(command -v claude 2>/dev/null)\" || return 90"), None);
         assert_eq!(guard("command -v \"$t\" >/dev/null || return 90"), None);
@@ -366,6 +408,7 @@ mod tests {
             [
                 "modules/blesh.sh",
                 "modules/claude.sh",
+                "modules/install.sh",
                 "modules/lib.sh",
                 "modules/nerd-fonts.sh",
                 "modules/node.sh",

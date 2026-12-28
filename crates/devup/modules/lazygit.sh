@@ -9,7 +9,7 @@ set -u
 lazygit_version() { lazygit --version 2>/dev/null | tr ',' '\n' | sed -n 's/^ *version=//p'; }
 
 section_lazygit() {
-    command -v lazygit >/dev/null || return 90
+    command -v lazygit >/dev/null || installing || return 90
     ours lazygit /usr/local/bin/lazygit || return 90
     intel_only lazygit || return 1
     local current tag version tmp rc=0
@@ -20,7 +20,7 @@ section_lazygit() {
         echo "lazygit already up to date ($current)"
         return 0
     fi
-    echo "updating lazygit: $current -> $version"
+    echo "updating lazygit: ${current:-not installed} -> $version"
     tmp="$(mktemp -d)" || return 1
     github_fetch jesseduffield/lazygit "$tag" "lazygit_${version}_linux_x86_64.tar.gz" "$tmp/lazygit.tar.gz" &&
         tar -C "$tmp" -xzf "$tmp/lazygit.tar.gz" lazygit &&

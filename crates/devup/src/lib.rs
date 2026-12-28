@@ -1,6 +1,7 @@
-//! `restock`: keeps a Pop!_OS or Ubuntu machine's dev toolchain up to date from a module
-//! manifest. The crate, its variables and its state keep the name of the bash
-//! original, devup, whose stamps and lock it shares.
+//! `restock`: keeps the dev toolchain of a Mac, or of a Pop!_OS or Ubuntu
+//! machine, up to date from a module manifest, and installs what is missing.
+//! The crate, its variables and its state keep the name of the bash original,
+//! devup, whose stamps and lock it shares.
 //!
 //! The manifest and its module scripts are built into the binary, so there is
 //! nothing to clone. A manifest on disk wins over the embedded one, see
@@ -16,6 +17,7 @@ pub mod env;
 mod format;
 #[cfg(unix)]
 mod holders;
+mod install;
 mod interrupt;
 pub mod manifest;
 mod plan;
@@ -30,9 +32,11 @@ use std::{
 
 #[cfg(unix)]
 pub use clean::{NAMES as CLEANABLE, Space, comes_back, human, space};
+pub use install::InstallItem;
 pub use plan::{PlanItem, PlanState};
 pub use system::{
-    ELSEWHERE, linux_path, on_windows_disk, supported, windows_drives, wsl, wsl_kernel,
+    ELSEWHERE, linux_path, mac, on_windows_disk, supported, windows_drives, with_brew, wsl,
+    wsl_kernel,
 };
 
 /// The name this process was called by, see [`me`].
@@ -115,6 +119,17 @@ pub fn plan() -> color_eyre::Result<Vec<PlanItem>> {
     plan::plan(&manifest, &env, None)
 }
 
+/// The tools that are not on this machine and that restock can install, with
+/// how it would. Runs nothing.
+///
+/// # Errors
+///
+/// As for [`plan`].
+pub fn installs() -> color_eyre::Result<Vec<InstallItem>> {
+    let env = env::Env::from_process();
+    Ok(install::missing(&manifest::Manifest::whole(&env)?, &env))
+}
+
 /// The modules' names, in run order.
 ///
 /// # Errors
@@ -127,13 +142,13 @@ pub fn modules() -> color_eyre::Result<Vec<String>> {
 
 /// Fetches restic for `stockpot freeze`, with the module that keeps it up to
 /// date from then on. It goes in the home directory, so it needs no sudo and
-/// works on any Linux. Returns whether it worked, the module says why not.
+/// works on any Linux and on a Mac. Returns whether it worked, the module says why not.
 ///
 /// # Errors
 ///
 /// When the module cannot be run.
 pub fn install_restic() -> color_eyre::Result<bool> {
-    Ok(engine::install("modules/restic.sh", "RESTIC_INSTALL")?.success())
+    Ok(engine::install("modules/restic.sh")?.success())
 }
 
 #[cfg(test)]

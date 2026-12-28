@@ -191,7 +191,7 @@ function today($: Engine, shown: Shown, look: StockpotLook, agents: FieldAgent[]
 /** What the toolchain needs, by name while the names are few. */
 function tools({ toolchain: { due, missing } }: StockpotLook): string {
   if (!due.length) return `${missing} not installed`
-  return `${due.length <= 4 ? due.join(', ') : `${due.length} modules`} due (${PLANS.update})`
+  return `${due.length <= 4 ? due.join(', ') : `${due.length} tools`} to check for updates (${PLANS.update})`
 }
 
 function fact({ ui }: Shown, name: string, value: string, tone?: Tone) {

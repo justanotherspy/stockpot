@@ -109,18 +109,13 @@ struct Row<'a> {
 /// and says why when nothing can be known.
 pub(crate) fn firmware(home: &Home, limit: Duration) -> Firmware {
     let command = command(&[]);
-    if devup::wsl() || on_path(FWUPD).is_none() {
-        let note = if devup::wsl() {
-            "This Linux runs inside Windows, and Windows updates the firmware."
-        } else {
-            "fwupd is not installed here, and it is what updates firmware on Linux."
-        };
-        return Firmware {
-            note: Some(note.into()),
-            word: WORD.into(),
-            command,
-            ..Firmware::default()
-        };
+    let elsewhere = elsewhere();
+    if elsewhere.is_some() || on_path(FWUPD).is_none() {
+        let note = elsewhere.map_or_else(
+            || "fwupd is not installed here, and it is what updates firmware on Linux.".into(),
+            |why| format!("{why}."),
+        );
+        return Firmware { note: Some(note), word: WORD.into(), command, ..Firmware::default() };
     }
     match waiting(limit) {
         Ok(updates) => look(home, updates, command),
@@ -160,18 +155,19 @@ fn command(devices: &[String]) -> String {
 }
 
 pub(crate) fn run(args: &Stove, home: &Home) -> Result<()> {
-    let Some(fwupd) = on_path(FWUPD).filter(|_| !devup::wsl()) else {
+    let elsewhere = elsewhere();
+    let Some(fwupd) = on_path(FWUPD).filter(|_| elsewhere.is_none()) else {
         if args.json {
             say(serde_json::to_string_pretty(&firmware(home, Duration::ZERO))?);
             return Ok(());
         }
-        if devup::wsl() && !args.apply {
-            say("This Linux runs inside Windows, and Windows updates the firmware.");
+        if let Some(why) = elsewhere {
+            if args.apply {
+                bail!("{why}");
+            }
+            say(format_args!("{why}."));
             say("There is nothing to do here.");
             return Ok(());
-        }
-        if devup::wsl() {
-            bail!("this Linux runs inside Windows, and Windows updates the firmware");
         }
         bail!("fwupdmgr is not installed, and it is what updates firmware on Linux");
     };
@@ -315,6 +311,17 @@ fn install(updates: &[Update]) -> Result<()> {
     Ok(())
 }
 
+/// Who updates the firmware of this machine, where fwupd does not.
+fn elsewhere() -> Option<&'static str> {
+    if devup::wsl() {
+        Some("This Linux runs inside Windows, and Windows updates the firmware")
+    } else if devup::mac() {
+        Some("On a Mac, firmware comes with macOS: System Settings, General, Software Update")
+    } else {
+        None
+    }
+}
+
 /// The program that speaks to fwupd.
 const FWUPD: &str = "fwupdmgr";
 
@@ -333,6 +340,9 @@ fn fwupdmgr(program: &Path, args: &[&str]) -> Command {
 pub(crate) fn waiting(limit: Duration) -> Result<Vec<Update>> {
     if devup::wsl() {
         bail!("Windows looks after it");
+    }
+    if devup::mac() {
+        bail!("macOS looks after it");
     }
     waiting_by(on_path(FWUPD), limit)
 }

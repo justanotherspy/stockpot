@@ -64,6 +64,11 @@ pub fn checks() -> Vec<Check> {
     let first = |name: &str| -> Option<PathBuf> {
         std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
     };
+    if devup::mac() {
+        let folders = devup::with_brew(&path);
+        let mut brew = std::env::split_paths(&folders).map(|dir| dir.join("brew"));
+        all.push(homebrew(brew.find(|p| p.is_file())));
+    }
     for tool in TOOLS {
         all.push(match first(tool) {
             Some(p) if p.canonicalize().is_ok_and(|p| p == exe) => {
@@ -98,6 +103,16 @@ pub fn checks() -> Vec<Check> {
         Err(e) => (Mark::Bad, "toolchain", format!("{e:#}")),
     });
     all
+}
+
+/// How Homebrew stands on a Mac, where `restock` leans on it.
+fn homebrew(brew: Option<PathBuf>) -> Check {
+    match brew {
+        Some(at) => (Mark::Good, "homebrew", format!("{}", at.display())),
+        None => {
+            (Mark::Note, "homebrew", "not installed, so restock skips it (https://brew.sh)".into())
+        }
+    }
 }
 
 /// The checks of Claude Code's side: what `stockpot setup` would find, and
@@ -249,6 +264,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_mac_without_homebrew_is_told_where_it_comes_from() {
+        let (mark, _, said) = homebrew(None);
+        assert!(mark == Mark::Note && said.contains("https://brew.sh"), "{said}");
+        let (mark, _, said) = homebrew(Some("/opt/homebrew/bin/brew".into()));
+        assert!(mark == Mark::Good && said == "/opt/homebrew/bin/brew", "{said}");
+    }
 
     /// A config root and a project in a temporary folder, nothing wired.
     fn scene() -> (tempfile::TempDir, Scene) {
