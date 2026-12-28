@@ -282,7 +282,8 @@ Left out on purpose:
 ## Development
 
 There is no CI. `just check`, run locally before every push, is the gate: format, clippy (panic paths denied in every crate but
-garlic, which keeps its own lints), tests, doctests. The backup tests run a real
+garlic, which keeps its own lints), tests, doctests, and a check that no tracked file holds
+anything of a real person or machine (`scripts/nothing-personal.sh`; `just hooks` runs it before each commit too). The backup tests run a real
 restic, which `just tools` puts in `target/tools`. `just plugin-check` checks the plugin and
 needs Claude Code, shellcheck and jq. `cargo build --release` makes the one binary.
 

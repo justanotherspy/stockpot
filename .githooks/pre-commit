@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Opt in with `just hooks`. Nothing personal in what is about to be committed
+# (CLAUDE.md § Nothing personal).
+exec scripts/nothing-personal.sh --cached

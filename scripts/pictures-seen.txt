@@ -1,0 +1,6 @@
+# Pictures someone has looked at and found nothing personal in, with the id
+# git gives each. scripts/nothing-personal.sh --seen FILE writes this file;
+# a picture that is new or has changed is not here until it is looked at again.
+f05c143399d3bdabfc478a82f4d8f0affe1cd17a  plugins/stockpot/.claude-plugin/icon.png
+aa4c2dabc5fe7bd35eed3931ff6e83a37b9c5f06  plugins/stockpot/docs/ci.png
+db80ca92a5885bdae942f5bf4a0676c96b7e7010  plugins/stockpot/docs/panel.png

@@ -27,6 +27,40 @@ changed for a user. Read `docs/ui.md` before touching anything under
    Tokens, passphrases and the values of `env` blocks are masked, never
    printed, logged or put on a command line.
 
+## Nothing personal
+
+The repository is public, and one person's machines are behind it. Nothing
+of a real person or a real machine goes into a file, a commit message or a
+pull request's text:
+
+- No full name outside `LICENSE`, no email address, no login or host name,
+  no employer or work account, no path under a real home, no network
+  address, serial number or account id, no link to a session or a private
+  project, and no name of a repository that is not public.
+- The lines Claude Code adds by itself stay: a commit's session trailer,
+  and the "Requested by" line and the session link in a pull request's
+  text. Their ids open nothing without the owner's sign-in.
+- Samples are made up, the machine in them too: `cook@example.com`,
+  `/home/cook`, `192.0.2.1`, `acme/bakery`, a laptop called `Acme
+  Stockbook`. Output from a real run (a plan, a log, a listing, an error)
+  is never pasted: say what it showed with made-up values, in the pull
+  request's text too.
+- A picture is taken with a home of its own, so that it shows sample data,
+  and is looked at before it is added.
+
+`just nothing-personal`, part of `just check`, holds what a shape gives
+away: addresses, home and media folders, prompts, links to private places,
+and pictures nobody has recorded as looked at
+(`scripts/nothing-personal.sh --seen <file>`). `just hooks` runs it before
+each commit and over each commit message, so turn the hooks on in every
+new clone before the first commit (without `just`: `git config
+core.hooksPath .githooks`). `scripts/nothing-personal.sh --message <file>`
+reads any other text, such as a pull request's before it is posted. It
+cannot read meaning, and a real folder name in a sample passes it: the
+rule is yours to keep. Words no shape gives away (a host name, a private
+project's name) go one a line in `.git/info/personal-words`, which git
+never tracks; the licence is not read for them.
+
 ## Layout
 
 One workspace, one binary. The first word picks the tool, and a link named
@@ -58,7 +92,9 @@ stable, and change the plugin in the same pull request when one must move:
 ## Commands
 
 ```
-just check          # fmt --check, clippy -D warnings, nextest, doctests: before every commit
+just check          # nothing-personal, fmt --check, clippy -D warnings, nextest, doctests: before every commit
+just nothing-personal   # the repository is public: no real address, home folder, link or unseen picture in a tracked file
+just hooks          # opt in to .githooks/: that check before each commit and over its message
 just fmt | clippy | test [filter] | doctest | build | install | run [args]
 just tools          # the pinned restic the backup tests run, into target/tools
 just plugin-check   # the plugin: claude plugin validate and test, shellcheck (needs claude and bun)

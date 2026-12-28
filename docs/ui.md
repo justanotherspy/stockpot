@@ -149,7 +149,9 @@ command that is forgotten fails a test.
 - Unit tests draw into `ratatui`'s `TestBackend` and read the cells back.
   `tabs::test_cx` makes a `Cx`.
 - `just check` is the gate: formatting, clippy with warnings as errors,
-  the tests and the doctests.
+  the tests, the doctests and `just nothing-personal`. A sample in a test
+  is made up (`/home/cook`, `cook@example.com`), never copied from a real
+  machine.
 - To see it: `cargo run -- ui --offline`. In a script, tmux gives it a
   terminal: `tmux new-session -d -x 120 -y 36 'stockpot ui --offline'`,
   then `tmux send-keys` and `tmux capture-pane -p`.
