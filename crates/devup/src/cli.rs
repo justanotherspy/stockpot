@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::{
     engine::{self, Engine},
     env::Env,
+    install::{self, InstallItem, Machine},
     interrupt::{self, Interrupt},
     manifest::{Manifest, Module, Source},
     me, plain,
@@ -21,11 +22,13 @@ const FAILED: i32 = 1;
 const USAGE: i32 = 2;
 
 /// The usage lines of `--help`: what follows the name, and what that does.
-const USAGE_LINES: [(&str, &str); 8] = [
+const USAGE_LINES: [(&str, &str); 10] = [
     ("", "show what a run would do, and change nothing"),
     ("go node", "the same, for a run of just the named modules"),
     ("--apply", "update itself, then run every module that is due"),
     ("--apply go node", "run the named modules, due or not"),
+    ("--install", "show the tools that are not here and how each would be installed"),
+    ("--install --apply go bun", "install the named ones, and what they need"),
     ("--clean", "show what takes up space, and remove nothing"),
     ("--clean --apply", "ask about each of those, and remove what gets a yes"),
     ("--clean --apply uv npm", "remove the named ones without asking again"),
@@ -37,14 +40,19 @@ const HELP: &str = "\
 Options:
       --apply              do it: without this, nothing on the machine changes
       --plan               only show the plan (the default, so it can be left out)
+      --install            install tools that are not here instead of updating
       --clean              free disk space instead of updating
-      --json               print the plan, the --clean plan or --list as JSON
+      --json               print a plan or --list as JSON
   -l, --list               print the module names in run order
       --no-self-update     with --apply, leave the checkout in DEVUP_DIR as it is
   -h, --help               print this help
 
 A plan only reads: it starts no module, takes no lock and leaves the checkout
 alone. It ends with the command that would run it.
+
+A plain run never installs a tool that is not here. --install does, and only the
+ones you name. On a Mac they come from Homebrew where it has them. On Linux the
+packages a tool needs come from apt.
 
 --clean looks at apt, brew, npm, uv, go-build, go-modules, node, rust-builds,
 logs and thumbnails, and shows the ones that take more than 10 MB. Everything but
@@ -80,6 +88,7 @@ struct Options {
     plan: bool,
     apply: bool,
     clean: bool,
+    install: bool,
     json: bool,
     names: Vec<String>,
 }
@@ -109,8 +118,13 @@ pub fn run(args: &[String], env: &Env, also: Option<&dyn Fn() -> String>) -> i32
         return crate::clean::run(&options.names, options.apply, options.json, env)
             .unwrap_or_else(|error| fail(&error));
     }
-    let result =
-        if options.apply { update(&options, env, also) } else { show_plan(&options, env, also) };
+    let result = if options.install {
+        install(&options, env)
+    } else if options.apply {
+        update(&options, env, also)
+    } else {
+        show_plan(&options, env, also)
+    };
     result.unwrap_or_else(|error| fail(&error))
 }
 
@@ -124,6 +138,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
             "--plan" => options.plan = true,
             "--apply" => options.apply = true,
             "--clean" => options.clean = true,
+            "--install" => options.install = true,
             "--json" => options.json = true,
             "--list" | "-l" => {
                 let json = args.iter().any(|arg| arg == "--json");
@@ -144,6 +159,10 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
         Some("--plan only shows and --apply does it, so give one of them")
     } else if options.json && options.apply {
         Some("--json prints a plan, so it does not go with --apply")
+    } else if options.install && options.clean {
+        Some("--install adds tools and --clean frees space, so give one of them")
+    } else if options.install && options.apply && options.names.is_empty() {
+        Some("--install --apply only installs what you name")
     } else {
         None
     };
@@ -217,6 +236,18 @@ fn show_plan(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) ->
     if crate::mac() && !env.has_tool("brew") {
         text += &format!("\n{NO_BREW}\n");
     }
+    let bare = options.names.is_empty();
+    let can = install::missing(&Manifest::whole(env)?, env)
+        .iter()
+        .filter(|item| item.cannot.is_none() && (bare || options.names.contains(&item.name)))
+        .count();
+    if can > 0 {
+        let tools = if can == 1 { "tool that is" } else { "tools that are" };
+        text += &format!(
+            "\n{can} {tools} not here can be installed. To see how: {} --install\n",
+            typed()
+        );
+    }
     text += &format!("\n{}\n", how_to_run(&items, &options.names, typed()));
     engine::print(&text);
     Ok(0)
@@ -239,6 +270,84 @@ fn how_to_run(items: &[PlanItem], names: &[String], typed: &str) -> String {
         format!(
             "Nothing is due and nothing was changed. To run a module anyway, name it: {typed} --apply NAME"
         )
+    }
+}
+
+/// `--install`: the tools that are not here, or the named ones, and with
+/// `--apply` a run that installs them.
+fn install(options: &Options, env: &Env) -> Result<i32> {
+    let manifest = Manifest::whole(env)?;
+    if let Some(code) = unknown(&options.names, &manifest) {
+        return Ok(code);
+    }
+    let mut items = install::missing(&manifest, env);
+    let mut said = String::new();
+    let mut refused = false;
+    if !options.names.is_empty() {
+        for name in &options.names {
+            let module = manifest.get(name);
+            let here = module.is_some_and(|module| !plan::absent(module, &manifest, env));
+            let item = items.iter().find(|item| item.name == *name);
+            let name = plain(name);
+            let line = if module.is_some_and(|module| module.install.is_none()) {
+                refused = true;
+                format!("{name}: restock keeps this up to date but does not install it")
+            } else if here {
+                format!("{name}: already here, so there is nothing to install")
+            } else {
+                match item.map(|item| &item.cannot) {
+                    Some(None) => continue,
+                    Some(Some(cannot)) => {
+                        refused = true;
+                        format!("{name}: {}", plain(cannot))
+                    }
+                    None => {
+                        refused = true;
+                        format!("{name}: there is no way to install it on this system")
+                    }
+                }
+            };
+            said += &format!("{line}\n");
+        }
+        items.retain(|item| options.names.contains(&item.name) && item.cannot.is_none());
+    }
+    if options.json {
+        engine::print(&format!("{}\n", serde_json::to_string_pretty(&items)?));
+        return Ok(i32::from(refused));
+    }
+    // A name that cannot be done stops the rest too: nothing is half done.
+    if !options.apply || refused || items.is_empty() {
+        let mut text = if items.is_empty() { String::new() } else { install::text(&items) };
+        if !said.is_empty() {
+            text += &format!("\n{said}");
+        }
+        text += &format!("\n{}\n", how_to_install(&items, &options.names, typed()));
+        engine::print(&text);
+        return Ok(i32::from(refused));
+    }
+    engine::print(&said);
+    let machine = Machine::this();
+    let named: Vec<&Module> = items.iter().filter_map(|item| manifest.get(&item.name)).collect();
+    let modules = install::in_order(&named, &manifest, env, machine);
+    let interrupt = Interrupt::watch();
+    let mut engine = Engine::new(&manifest, env, &interrupt, true)?;
+    let Some(failures) = engine.install(&modules, machine) else { return Ok(interrupted()) };
+    Ok(if failures == 0 { 0 } else { FAILED })
+}
+
+/// The last line of `--install`: that nothing happened, and what to type.
+fn how_to_install(items: &[InstallItem], names: &[String], typed: &str) -> String {
+    let can: Vec<&str> =
+        items.iter().filter(|item| item.cannot.is_none()).map(|item| &*item.name).collect();
+    if can.is_empty() && names.is_empty() {
+        "Nothing was changed. No tool that restock can install is missing.".to_owned()
+    } else if can.is_empty() {
+        "Nothing was changed.".to_owned()
+    } else if names.is_empty() {
+        format!("Nothing was changed. To install some of these: {typed} --install --apply NAME ...")
+    } else {
+        let can = plain(&can.join(" "));
+        format!("Nothing was changed. To install: {typed} --install --apply {can}")
     }
 }
 
@@ -301,6 +410,7 @@ mod tests {
             sudo: false,
             needs: Vec::new(),
             skip: None,
+            install: false,
             commands: Vec::new(),
             script: None,
         }
@@ -329,13 +439,25 @@ mod tests {
         for typed in ["devup", "stockpot restock"] {
             let text = help("restock", typed);
             assert!(text.starts_with("restock: keep this machine's dev toolchain up to date.\n"));
-            let usage: Vec<&str> =
-                text.lines().skip_while(|line| *line != "Usage:").skip(1).take(8).collect();
+            let usage: Vec<&str> = text
+                .lines()
+                .skip_while(|line| *line != "Usage:")
+                .skip(1)
+                .take(USAGE_LINES.len())
+                .collect();
             let columns: Vec<Option<usize>> =
                 USAGE_LINES.iter().zip(&usage).map(|((_, what), line)| line.find(what)).collect();
             assert!(columns.iter().all(|column| column.is_some() && *column == columns[0]));
             assert!(usage.iter().all(|line| line.starts_with(&format!("  {typed} "))), "{text}");
-            for flag in ["--apply", "--plan", "--clean", "--json", "--list", "--no-self-update"] {
+            for flag in [
+                "--apply",
+                "--plan",
+                "--install",
+                "--clean",
+                "--json",
+                "--list",
+                "--no-self-update",
+            ] {
                 assert!(text.contains(flag), "{flag}");
             }
             assert!(!text.contains('\u{2014}') && !text.contains('\u{2013}'));
@@ -353,6 +475,10 @@ mod tests {
         assert_eq!(scan("--apply go --json"), Err(USAGE));
         assert_eq!(scan("--clean --json --apply"), Err(USAGE));
         assert_eq!(scan("--bogus"), Err(USAGE));
+        assert_eq!(scan("--install --clean"), Err(USAGE));
+        assert_eq!(scan("--install --apply"), Err(USAGE), "nothing is installed unnamed");
+        assert!(scan("--install --apply go").unwrap().install);
+        assert!(scan("--install --json").unwrap().json);
         let plan = scan("go --plan node").unwrap();
         assert!(plan.plan && !plan.apply);
         assert_eq!(plan.names, ["go", "node"]);

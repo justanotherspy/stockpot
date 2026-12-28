@@ -20,6 +20,7 @@ use tempfile::TempDir;
 use crate::{
     env::Env,
     format::{self, BOLD, DIM, GREEN, RED, RESET, YELLOW, shell_quote},
+    install::{self, INSTALLERS, Machine, Way},
     interrupt::Interrupt,
     manifest::{Manifest, Module, SCRIPTS, Script},
     plan,
@@ -145,6 +146,127 @@ impl<'a> Engine<'a> {
         Some(failed)
     }
 
+    /// Installs the tools of `modules`, which come in the order they need each
+    /// other, and prints the summary. Returns as [`Self::run`] does.
+    pub fn install(&mut self, modules: &[&Module], machine: Machine) -> Option<usize> {
+        let mut results: HashMap<&str, (Outcome, u64)> = HashMap::new();
+        let mut looked_up = false;
+        for module in modules {
+            if self.interrupt.seen() {
+                return None;
+            }
+            print(&format::header(&module.name));
+            let start = Instant::now();
+            let Ended::With(outcome) = self.install_one(module, machine, &mut looked_up) else {
+                return None;
+            };
+            if outcome == Outcome::Ok
+                && let Err(error) = self.stamp(&module.name)
+            {
+                eprintln!("{}: cannot record the run of {}: {error}", crate::me(), module.name);
+            }
+            results.insert(&module.name, (outcome, start.elapsed().as_secs()));
+        }
+        let (text, failed) = summary(modules, &results);
+        print(&text);
+        print(&self.not_on_the_path(modules));
+        Some(failed)
+    }
+
+    /// Installs one tool, after the packages it needs. `looked_up` says
+    /// whether apt has read its lists in this run.
+    fn install_one(&mut self, module: &Module, machine: Machine, looked_up: &mut bool) -> Ended {
+        let failed = |why: &str| {
+            eprintln!("{}: {}: {why}", crate::me(), module.name);
+            Ended::With(Outcome::Failed)
+        };
+        let Some(steps) = install::steps(module, self.manifest, self.env, machine) else {
+            return failed("there is no way to install it here");
+        };
+        // They came first, so one that is still named did not make it.
+        if let Some(before) = steps.before.first() {
+            return failed(&format!("it needs {}, which is not here", before.name));
+        }
+        let mut packages = steps.packages;
+        if let Way::Apt(name) | Way::Brew(name) = steps.way {
+            packages.push(name);
+        }
+        let mut commands: Vec<Vec<&str>> = Vec::new();
+        if !packages.is_empty() && machine.mac {
+            commands.push([vec!["brew", "install"], packages].concat());
+        } else if !packages.is_empty() {
+            if !*looked_up {
+                commands.push(vec!["sudo", "apt-get", "update", "-qq"]);
+                *looked_up = true;
+            }
+            commands.push([vec!["sudo", "apt-get", "install", "-y"], packages].concat());
+        }
+        for command in commands {
+            print(&format!("+ {}\n", command.join(" ")));
+            let Some((program, args)) = command.split_first() else { continue };
+            let status = self.start(program).args(args).status();
+            if let Some(ended) = self.unless_done(module, status) {
+                return ended;
+            }
+        }
+        let status = match steps.way {
+            Way::Apt(_) | Way::Brew(_) => None,
+            Way::Installer(name) => {
+                Some(self.script(INSTALLERS, |command| command.arg(name).env(INSTALL, "1")))
+            }
+            Way::Script(script) => Some(self.script(script, |command| command.env(INSTALL, "1"))),
+        };
+        if let Some(ended) = status.and_then(|status| self.unless_done(module, status)) {
+            return ended;
+        }
+        if plan::absent(module, self.manifest, self.env) {
+            return failed("its installer said nothing went wrong, but the tool is not here");
+        }
+        Ended::With(Outcome::Ok)
+    }
+
+    /// How a step that did not succeed ends the module, `None` when it did.
+    fn unless_done(&self, module: &Module, status: io::Result<ExitStatus>) -> Option<Ended> {
+        match status {
+            Ok(status) if self.interrupt.stops_after(status) => Some(Ended::Interrupted),
+            Ok(status) if status.success() => None,
+            Ok(_) => Some(Ended::With(Outcome::Failed)),
+            Err(error) => {
+                eprintln!("{}: cannot install {}: {error}", crate::me(), module.name);
+                Some(Ended::With(Outcome::Failed))
+            }
+        }
+    }
+
+    /// What to add to the shell's startup file for the tools that are here
+    /// now but that the terminal this was typed in would not find.
+    fn not_on_the_path(&self, modules: &[&Module]) -> String {
+        let given: Vec<PathBuf> = self
+            .env
+            .given_path
+            .as_ref()
+            .map(|p| std::env::split_paths(p).collect())
+            .unwrap_or_default();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for tool in modules.iter().flat_map(|module| plan::commands(module, self.manifest)) {
+            let folder = self.env.find(&tool).and_then(|p| p.parent().map(Path::to_path_buf));
+            folders.extend(folder.filter(|dir| !given.contains(dir) && !folders.contains(dir)));
+        }
+        if folders.is_empty() {
+            return String::new();
+        }
+        let mut text = "\n  This terminal does not look in every folder something went to. \
+                        Open a new one.\n  If a tool is not found there either, add this to your \
+                        shell's startup file:\n"
+            .to_owned();
+        for folder in folders {
+            let folder = crate::plain(&self.env.show(&folder));
+            let folder = folder.strip_prefix("~/").map_or(folder.clone(), |f| format!("$HOME/{f}"));
+            text += &format!("    export PATH=\"{folder}:$PATH\"\n");
+        }
+        text
+    }
+
     /// Runs one module's process.
     fn run_module(&mut self, module: &Module) -> Ended {
         if module.own.as_deref().is_some_and(|own| self.env.from_brew(own)) {
@@ -186,6 +308,8 @@ impl<'a> Engine<'a> {
     /// happens to stand in can name the cargo, and more, that would run there.
     fn start(&self, program: impl AsRef<OsStr>) -> Command {
         let mut command = Command::new(program);
+        // Only `--install` says this, never the shell it was typed in.
+        command.env_remove(INSTALL);
         if let Some(path) = &self.env.path {
             command.env("PATH", path);
         }
@@ -198,18 +322,27 @@ impl<'a> Engine<'a> {
     /// Runs a script module: a file on disk by itself, an embedded one through
     /// bash, which also works where the temp directory may not hold programs.
     fn run_script(&mut self, script: &str) -> io::Result<ExitStatus> {
+        self.script(script, |command| command)
+    }
+
+    /// [`Self::run_script`] with the last touches of `ready` on the command.
+    fn script(
+        &mut self,
+        script: &str,
+        ready: impl Fn(&mut Command) -> &mut Command,
+    ) -> io::Result<ExitStatus> {
         /// `ENOEXEC`: an executable without a `#!` line, which a shell runs.
         const NO_EXEC: i32 = 8;
         match self.manifest.script(script) {
-            Script::Disk(path) => match self.start(&path).status() {
+            Script::Disk(path) => match ready(&mut self.start(&path)).status() {
                 Err(error) if error.raw_os_error() == Some(NO_EXEC) => {
-                    self.start("bash").arg(&path).status()
+                    ready(self.start("bash").arg(&path)).status()
                 }
                 result => result,
             },
             Script::Embedded(path, _) => {
                 let path = self.embedded_dir()?.join(path);
-                self.start("bash").arg(path).status()
+                ready(self.start("bash").arg(path)).status()
             }
             Script::Missing(path) => Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -253,12 +386,14 @@ pub fn lock(state_dir: &Path) -> Result<File> {
     }
 }
 
-/// Runs one embedded script with `variable=1`, which tells it to install a
-/// tool that is not there instead of skipping it.
-pub fn install(script: &str, variable: &str) -> io::Result<ExitStatus> {
+/// Tells a script to install a tool that is not there instead of skipping it.
+const INSTALL: &str = "DEVUP_INSTALL";
+
+/// Runs one embedded script so that it installs its tool.
+pub fn install(script: &str) -> io::Result<ExitStatus> {
     let scripts = write_scripts()?;
     let mut command = Command::new("bash");
-    command.arg(scripts.path().join(script)).env(variable, "1");
+    command.arg(scripts.path().join(script)).env(INSTALL, "1");
     if let Some(path) = Env::from_process().path {
         command.env("PATH", path);
     }

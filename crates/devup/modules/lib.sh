@@ -18,13 +18,18 @@ intel_only() { # intel_only <module>
     return 1
 }
 
+# Whether this run is to put a tool in place that is not here yet, which only
+# `restock --install --apply` asks for. A plain run updates what is there.
+installing() { [ "${DEVUP_INSTALL:-}" = 1 ]; }
+
 # Whether the tool that runs is the one a module puts in place. One from apt,
 # snap, mise or the home directory has its own way to stay up to date, and a
-# second copy beside it would never be the one that runs. The plan reads these
+# second copy beside it would never be the one that runs. One that is not here
+# at all is nobody's yet. The plan reads these
 # lines too, so keep them as `ours <tool> <path>... || return 90`.
 ours() { # ours <tool> <path>...
     local tool="$1" found path
-    found="$(command -v "$tool")"
+    found="$(command -v "$tool")" || return 0
     shift
     for path in "$@"; do
         [ "$(readlink -f "$found")" != "$(readlink -f "$path")" ] || return 0
@@ -57,12 +62,18 @@ ver_norm() { # ver_norm <version-string>
 # Download an installer completely, then run it with sh. Never `curl | sh`:
 # without pipefail a failed download feeds sh an empty script, which exits 0
 # and gets the module recorded as a success.
-run_installer() { # run_installer <url> [args...]
-    local url="$1" tmp rc=0
-    shift
+# run_installer <url> [args...]
+run_installer() { run_fetched sh "$@"; }
+
+# The same for an installer that is written for bash.
+run_bash_installer() { run_fetched bash "$@"; }
+
+run_fetched() { # run_fetched <shell> <url> [args...]
+    local shell="$1" url="$2" tmp rc=0
+    shift 2
     tmp="$(mktemp)" || return 1
     if curl -fsSL "$url" -o "$tmp" && [ -s "$tmp" ]; then
-        sh "$tmp" "$@" || rc=$?
+        "$shell" "$tmp" "$@" || rc=$?
     else
         echo "could not download installer: $url" >&2
         rc=1

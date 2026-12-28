@@ -9,19 +9,31 @@
     "description": "Homebrew: installs what your Brewfile lists and is not there yet, then upgrades every formula and app it installed",
     "on": "macos",
     "cadence": "1d",
-    "script": "modules/brew.sh"
+    "script": "modules/brew.sh",
+    "install": {
+      "installer": "brew",
+      "how": "its maker's own installer from brew.sh, which is not checked first and asks for your password",
+      "sudo": true
+    }
   },
   "flatpak": {
     "description": "Flatpak apps, and an offer to remove unused runtimes",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/flatpak.sh"
+    "script": "modules/flatpak.sh",
+    "install": { "apt": "flatpak" }
   },
   "rust": {
     "description": "Rust toolchains via rustup",
     "cadence": "1d",
     "requires": "rustup",
-    "update": ["rustup update"]
+    "update": ["rustup update"],
+    "install": {
+      "installer": "rust",
+      "how": "its maker's own installer from rustup.rs, which is not checked first",
+      "wants": ["curl"],
+      "unless": "cargo"
+    }
   },
   "cargobins": {
     "description": "Every cargo-installed crate, from crates.io, git or a local checkout",
@@ -32,7 +44,12 @@
     "description": "Go toolchain in /usr/local/go (manual install)",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/go.sh"
+    "script": "modules/go.sh",
+    "install": {
+      "how": "the official release, checked against its checksum, into /usr/local/go",
+      "wants": ["curl", "jq"],
+      "brew": "go"
+    }
   },
   "gobin": {
     "description": "Every go-installed binary in GOPATH/bin (gopls, yq, kind, ...)",
@@ -44,111 +61,199 @@
     "description": "gocryptfs built from source into /usr/local/bin",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/gocryptfs.sh"
+    "script": "modules/gocryptfs.sh",
+    "install": {
+      "how": "built from source with Go, into /usr/local/bin",
+      "wants": ["go", "curl", "fusermount3"]
+    }
   },
   "restic": {
     "description": "restic, which stockpot freeze and thaw run (in ~/.local/share/stockpot)",
     "cadence": "1d",
     "needs": "$DATA/stockpot/bin/restic",
-    "script": "modules/restic.sh"
+    "script": "modules/restic.sh",
+    "install": {
+      "how": "the release from GitHub, checked against its maker's signature, into ~/.local/share/stockpot",
+      "wants": ["curl", "jq", "gpg", "gpgv", "bunzip2"]
+    }
   },
   "golangci-lint": {
     "description": "golangci-lint via its official install script",
     "cadence": "1d",
     "own": "golangci-lint",
-    "script": "modules/golangci-lint.sh"
+    "script": "modules/golangci-lint.sh",
+    "install": {
+      "how": "its official install script, into ~/.local/bin",
+      "wants": ["curl"],
+      "brew": "golangci-lint"
+    }
   },
   "node": {
     "description": "nvm itself + Node LTS + ~/.local/bin symlink refresh",
     "cadence": "1d",
     "needs": "$NVM/nvm.sh",
-    "script": "modules/node.sh"
+    "script": "modules/node.sh",
+    "install": {
+      "how": "nvm cloned into ~/.nvm, and the Node LTS it installs",
+      "wants": ["git", "curl"],
+      "unless": "node"
+    }
   },
   "uv": {
     "description": "uv itself and every uv-managed tool",
     "cadence": "1d",
     "update": ["brewed uv || uv self update", "uv tool upgrade --all"],
-    "completions": { "generate": "uv generate-shell-completion bash" }
+    "completions": { "generate": "uv generate-shell-completion bash" },
+    "install": {
+      "installer": "uv",
+      "how": "its maker's own installer from astral.sh, which is not checked first",
+      "wants": ["curl"],
+      "brew": "uv"
+    }
   },
   "bun": {
     "description": "Bun runtime",
     "cadence": "1d",
     "own": "bun",
-    "update": ["bun upgrade"]
+    "update": ["bun upgrade"],
+    "install": {
+      "installer": "bun",
+      "how": "the release from GitHub, checked against its checksum, into ~/.bun/bin",
+      "wants": ["curl", "jq", "unzip"]
+    }
   },
   "kubectl": {
     "description": "kubectl stable binary from dl.k8s.io",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/kubectl.sh"
+    "script": "modules/kubectl.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl"],
+      "brew": "kubernetes-cli"
+    }
   },
   "helm": {
     "description": "Helm release tarball from get.helm.sh",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/helm.sh"
+    "script": "modules/helm.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl"],
+      "brew": "helm"
+    }
   },
   "kustomize": {
     "description": "kustomize release tarball from GitHub",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/kustomize.sh"
+    "script": "modules/kustomize.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl", "jq"],
+      "brew": "kustomize"
+    }
   },
   "lazygit": {
     "description": "lazygit release tarball from GitHub",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/lazygit.sh"
+    "script": "modules/lazygit.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl", "jq"],
+      "brew": "lazygit"
+    }
   },
   "hadolint": {
     "description": "hadolint release binary from GitHub",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/hadolint.sh"
+    "script": "modules/hadolint.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl", "jq"],
+      "brew": "hadolint"
+    }
   },
   "shellcheck": {
     "description": "shellcheck upstream release binary (apt's is pinned old)",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/shellcheck.sh"
+    "script": "modules/shellcheck.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl", "jq", "xz"],
+      "brew": "shellcheck"
+    }
   },
   "starship": {
     "description": "starship prompt via its official installer",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/starship.sh"
+    "script": "modules/starship.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /usr/local/bin",
+      "wants": ["curl", "jq"],
+      "brew": "starship"
+    }
   },
   "nvim": {
     "description": "Neovim release tarball in /opt/nvim",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/nvim.sh"
+    "script": "modules/nvim.sh",
+    "install": {
+      "how": "the release from its maker, checked against its checksum, into /opt/nvim",
+      "wants": ["curl", "jq"],
+      "brew": "neovim"
+    }
   },
   "ollama": {
     "description": "Ollama via the install script from ollama.com, which is not checked and runs sudo itself",
     "on": "linux",
     "cadence": "1d",
     "sudo": true,
-    "script": "modules/ollama.sh"
+    "script": "modules/ollama.sh",
+    "install": {
+      "how": "its maker's own installer from ollama.com, which is not checked first and runs sudo itself; more than 1 GB",
+      "wants": ["curl", "zstd"],
+      "brew": "ollama"
+    }
   },
   "awscli": {
     "description": "AWS CLI v2 via its official installer",
     "on": "linux",
     "cadence": "1d",
-    "script": "modules/awscli.sh"
+    "script": "modules/awscli.sh",
+    "install": {
+      "how": "the official installer, checked against its maker's signature, into /usr/local/aws-cli",
+      "wants": ["curl", "unzip", "gpg", "gpgv"],
+      "brew": "awscli"
+    }
   },
   "blesh": {
     "description": "ble.sh line editor from its git clone",
     "cadence": "1d",
     "needs": "~/.local/src/blesh",
-    "script": "modules/blesh.sh"
+    "script": "modules/blesh.sh",
+    "install": {
+      "how": "its git clone, built into ~/.local/share/blesh",
+      "wants": ["git", "make", "gawk"]
+    }
   },
   "nerd-fonts": {
     "description": "JetBrainsMono Nerd Font in ~/.local/share/fonts",
     "on": "linux",
     "cadence": "1d",
-    "needs": "$DATA/fonts/JetBrainsMonoNerdFont-Regular.ttf",
-    "script": "modules/nerd-fonts.sh"
+    "needs": ["$DATA/fonts/JetBrainsMonoNerdFont-Regular.ttf", "~/Library/Fonts/JetBrainsMonoNerdFont-Regular.ttf"],
+    "script": "modules/nerd-fonts.sh",
+    "install": {
+      "how": "the release from GitHub, checked against its checksum, into ~/.local/share/fonts",
+      "wants": ["curl", "jq", "xz", "fc-cache"],
+      "brew": "font-jetbrains-mono-nerd-font"
+    }
   },
   "gh-extensions": {
     "description": "gh CLI extensions (gh itself comes from apt or Homebrew)",
@@ -161,12 +266,22 @@
     "description": "Sprites CLI",
     "cadence": "1d",
     "own": "sprite",
-    "update": ["sprite upgrade"]
+    "update": ["sprite upgrade"],
+    "install": {
+      "installer": "sprite",
+      "how": "its maker's own installer from sprites.dev, which is not checked first",
+      "wants": ["curl"]
+    }
   },
   "hey": {
     "description": "HEY email CLI; re-runs its setup (agent skill, completions, agent integrations) after an upgrade",
     "cadence": "1d",
-    "script": "modules/hey.sh"
+    "script": "modules/hey.sh",
+    "install": {
+      "installer": "hey",
+      "how": "its maker's own installer from hey.com, which is not checked first",
+      "wants": ["curl", "jq"]
+    }
   },
   "skills": {
     "description": "Claude skills symlinked from repo checkouts",
@@ -179,12 +294,22 @@
     "cadence": "1d",
     "own": "claude",
     "needs": ["claude", "~/.claude/local/claude"],
-    "script": "modules/claude.sh"
+    "script": "modules/claude.sh",
+    "install": {
+      "installer": "claude",
+      "how": "its maker's own installer from claude.ai, which is not checked first",
+      "wants": ["curl"]
+    }
   },
   "grok": {
     "description": "Grok CLI",
     "cadence": "1d",
     "own": "grok",
-    "update": ["grok update"]
+    "update": ["grok update"],
+    "install": {
+      "installer": "grok",
+      "how": "its maker's own installer from x.ai, which is not checked first",
+      "wants": ["curl"]
+    }
   }
 }

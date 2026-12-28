@@ -50,6 +50,18 @@ pub fn with_brew(path: &OsStr) -> OsString {
     if mac() { with_folders(path, &BREW) } else { path.to_owned() }
 }
 
+/// Where installers put programs, under the home directory.
+const HOME_BINS: [&str; 4] = [".local/bin", ".cargo/bin", ".bun/bin", ".grok/bin"];
+
+/// `path` with the folders that installers use at its end. A tool that was
+/// just installed is in one of them, and only a new terminal looks there.
+pub fn with_installed(path: &OsStr, home: Option<&Path>) -> OsString {
+    let home = home.into_iter().flat_map(|home| HOME_BINS.iter().map(|bin| home.join(bin)));
+    let folders: Vec<PathBuf> = home.chain([PathBuf::from("/usr/local/go/bin")]).collect();
+    let folders: Vec<&str> = folders.iter().filter_map(|folder| folder.to_str()).collect();
+    with_folders(path, &folders)
+}
+
 fn with_folders(path: &OsStr, folders: &[&str]) -> OsString {
     let mut all: Vec<PathBuf> = std::env::split_paths(path).collect();
     for folder in folders.iter().map(PathBuf::from) {

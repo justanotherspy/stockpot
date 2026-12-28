@@ -201,6 +201,158 @@ fn a_tool_somebody_else_keeps_is_left_alone() {
     }
 }
 
+/// A home whose `bin` has the everyday programs and nothing else, so that no
+/// tool of this machine is found.
+fn bare() -> TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for name in [
+        "awk",
+        "bash",
+        "cat",
+        "cp",
+        "cut",
+        "dirname",
+        "grep",
+        "head",
+        "install",
+        "ln",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "readlink",
+        "rm",
+        "sed",
+        "sh",
+        "sha256sum",
+        "sort",
+        "tar",
+        "touch",
+        "tr",
+    ] {
+        let real = ["/usr/bin", "/bin"].map(|dir| Path::new(dir).join(name));
+        let real = real.iter().find(|path| path.exists()).unwrap();
+        std::os::unix::fs::symlink(real, bin.join(name)).unwrap();
+    }
+    write_script(&bin.join("uname"), "#!/bin/sh\n[ \"$1\" = -s ] && echo Linux || echo x86_64\n");
+    home
+}
+
+/// Runs a module of `dir` with only what [`bare`] and the module put there.
+fn run_bare(
+    dir: &Path,
+    home: &Path,
+    module: &str,
+    tool: &str,
+    install: bool,
+) -> (Option<i32>, String) {
+    let bins = [home.join("bin"), home.join("usr/local/bin"), home.join(".local/bin")];
+    let mut command = Command::new("/bin/bash");
+    command.arg(dir.join(module)).arg(tool).env_clear().env("HOME", home);
+    command.env("PATH", std::env::join_paths(bins).unwrap()).stdin(Stdio::null());
+    if install {
+        command.env("DEVUP_INSTALL", "1");
+    }
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    (output.status.code(), text.into_owned())
+}
+
+/// Every script that can put its tool in place does so only when it is told
+/// to: a plain run asks nobody for anything.
+#[test]
+fn a_tool_that_is_not_here_is_only_fetched_when_told_to() {
+    let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules");
+    let mut seen = 0;
+    for file in fs::read_dir(modules).unwrap() {
+        let file = file.unwrap();
+        let name = file.file_name().into_string().unwrap();
+        let text = fs::read_to_string(file.path()).unwrap();
+        if name == "lib.sh" || !text.contains("installing") || !text.contains("return 90") {
+            continue;
+        }
+        seen += 1;
+        let home = bare();
+        for asks in
+            ["curl", "gh", "git", "sudo", "unzip", "jq", "gpg", "gpgv", "zstd", "xz", "make"]
+        {
+            let note = format!("#!/bin/sh\necho \"{asks} $*\" >> \"$HOME/asked\"\nexit 1\n");
+            write_script(&home.path().join("bin").join(asks), &note);
+        }
+        if name == "gocryptfs.sh" {
+            // It is built, and says so before it asks for the source.
+            write_script(&home.path().join("bin/go"), "#!/bin/sh\nexit 1\n");
+        }
+        let dir = moved_modules(home.path());
+        let asked = || fs::read_to_string(home.path().join("asked")).unwrap_or_default();
+        let (code, text) = run_bare(&dir, home.path(), &name, "", false);
+        assert_eq!((code, asked().as_str()), (Some(90), ""), "{name}: {text}");
+        let (code, text) = run_bare(&dir, home.path(), &name, "", true);
+        assert!(!matches!(code, Some(0 | 90)), "{name} said {code:?} with no network: {text}");
+        assert!(asked().contains("http"), "{name}: {text}");
+    }
+    assert_eq!(seen, 17);
+}
+
+/// One of them from nothing to the tool in its place.
+#[test]
+fn a_first_kubectl_is_checked_and_put_in_place() {
+    let curl = |sum: &str| {
+        format!(
+            r#"#!/bin/bash
+[ "${{*: -1}}" != https://dl.k8s.io/release/stable.txt ] || {{ echo v1.2.3; exit 0; }}
+tool='#!/bin/sh
+echo "Client Version: v1.2.3"'
+case "$*" in
+    *.sha256\ *) echo "$tool" | {sum} >"${{*: -1}}" ;;
+    *) echo "$tool" >"${{*: -1}}" ;;
+esac
+"#
+        )
+    };
+    for (sum, works) in [("sha256sum | cut -d' ' -f1", true), ("cut -c1-9", false)] {
+        let home = bare();
+        write_script(&home.path().join("bin/curl"), &curl(sum));
+        write_script(&home.path().join("bin/sudo"), "#!/bin/sh\nexec \"$@\"\n");
+        fs::create_dir_all(home.path().join("usr/local/bin")).unwrap();
+        let dir = moved_modules(home.path());
+        let (code, text) = run_bare(&dir, home.path(), "kubectl.sh", "", true);
+        assert_eq!(code == Some(0), works, "{text}");
+        assert_eq!(home.path().join("usr/local/bin/kubectl").exists(), works, "{text}");
+        assert_eq!(text.contains("kubectl updated to v1.2.3"), works, "{text}");
+    }
+}
+
+/// The makers' own installers: each is asked from its own address, and none
+/// is run when the download failed.
+#[test]
+fn the_makers_installers_are_fetched_from_the_makers() {
+    let modules = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules");
+    for (tool, from) in [
+        ("brew", "https://raw.githubusercontent.com/Homebrew/install/"),
+        ("rust", "https://sh.rustup.rs"),
+        ("uv", "https://astral.sh/uv/install.sh"),
+        ("bun", "https://github.com/oven-sh/bun/releases/latest"),
+        ("sprite", "https://sprites.dev/install.sh"),
+        ("hey", "https://hey.com/install-cli"),
+        ("claude", "https://claude.ai/install.sh"),
+        ("grok", "https://x.ai/cli/install.sh"),
+    ] {
+        let home = bare();
+        let note = "#!/bin/sh\necho \"$*\" >> \"$HOME/asked\"\nexit 22\n";
+        write_script(&home.path().join("bin/curl"), note);
+        let (code, text) = run_bare(&modules, home.path(), "install.sh", tool, true);
+        assert_eq!(code, Some(1), "{tool}: {text}");
+        let asked = fs::read_to_string(home.path().join("asked")).unwrap();
+        assert!(asked.contains(from) && asked.contains("--proto =https"), "{tool}: {asked}");
+    }
+    let home = bare();
+    let (code, text) = run_bare(&modules, home.path(), "install.sh", "nope", true);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("no installer for nope"), "{text}");
+}
+
 /// The builds these modules fetch are made for Intel and AMD processors. On
 /// another one each stops before it asks the network or sudo for anything, so
 /// the tool that works is left as it is.

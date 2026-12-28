@@ -9,7 +9,7 @@ kubectl_version() { kubectl version --client 2>/dev/null | sed -n 's/^Client Ver
 section_kubectl() {
     # Official binary install method: fetch the stable version marker,
     # download the binary plus its sha256, verify, then install.
-    command -v kubectl >/dev/null || return 90
+    command -v kubectl >/dev/null || installing || return 90
     ours kubectl /usr/local/bin/kubectl || return 90
     intel_only kubectl || return 1
     local current latest tmp rc=0
@@ -22,7 +22,7 @@ section_kubectl() {
         echo "kubectl already up to date ($current)"
         return 0
     fi
-    echo "updating kubectl: $current -> $latest"
+    echo "updating kubectl: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     curl -fsSL "https://dl.k8s.io/release/${latest}/bin/linux/amd64/kubectl" -o "$tmp/kubectl" &&
         curl -fsSL "https://dl.k8s.io/release/${latest}/bin/linux/amd64/kubectl.sha256" -o "$tmp/kubectl.sha256" &&

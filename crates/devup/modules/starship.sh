@@ -8,7 +8,7 @@ starship_version() { starship --version 2>/dev/null | awk 'NR==1 {print $2}'; }
 
 section_starship() {
     # The same file that starship's installer fetches, put where it puts it.
-    command -v starship >/dev/null || return 90
+    command -v starship >/dev/null || installing || return 90
     ours starship /usr/local/bin/starship || return 90
     intel_only starship || return 1
     local current latest tmp rc=0
@@ -18,7 +18,7 @@ section_starship() {
         echo "starship already up to date ($current)"
         return 0
     fi
-    echo "updating starship: $current -> $latest"
+    echo "updating starship: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     github_fetch starship/starship "$latest" starship-x86_64-unknown-linux-gnu.tar.gz "$tmp/starship.tar.gz" &&
         tar -C "$tmp" -xzf "$tmp/starship.tar.gz" starship &&

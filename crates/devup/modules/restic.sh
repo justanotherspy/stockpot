@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # devup module: restic — release binary from GitHub, checksum-verified, in
-# stockpot's own directory. `stockpot freeze` runs this with RESTIC_INSTALL=1
+# stockpot's own directory. `stockpot freeze` runs this with DEVUP_INSTALL=1
 # the first time; a plain run only updates what is there.
 set -u
 # shellcheck disable=SC1091
@@ -10,7 +10,7 @@ restic_version() { "$1" version 2>/dev/null | awk 'NR==1 {print $2}'; }
 
 section_restic() {
     local dest="${XDG_DATA_HOME:-$HOME/.local/share}/stockpot/bin/restic"
-    [ -x "$dest" ] || [ "${RESTIC_INSTALL:-}" = 1 ] || return 90
+    [ -x "$dest" ] || installing || return 90
     local os arch current="" tag version tmp rc=0
     case "$(uname -m)" in
         x86_64) arch=amd64 ;;

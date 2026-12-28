@@ -1,15 +1,16 @@
 //! The Software tab: the toolchains and tools restock keeps fresh, and the disk they take.
 //!
-//! Its first two pages are plans: what `stockpot restock` would update, and
-//! what `stockpot restock --clean` could free. Each is made off the screen's
+//! Its first three pages are plans: what `stockpot restock` would update, what
+//! `--install` could add to it, and what `--clean` could free. Each is made off the screen's
 //! thread, shown as steps to choose from, and run only after a yes, as the
 //! same command a person would type with `--apply`.
 
+mod install;
 mod plan_page;
 mod space;
 mod updates;
 
-use self::{plan_page::PlanPage, space::DiskSpace, updates::Updates};
+use self::{install::Install, plan_page::PlanPage, space::DiskSpace, updates::Updates};
 use super::menu::Menu;
 use crate::ui::{kit::sections::Sections, view::View};
 
@@ -25,6 +26,7 @@ pub fn page() -> Box<dyn View> {
         "Software",
         vec![
             Box::new(PlanPage::<Updates>::new(updates::look)),
+            Box::new(PlanPage::<Install>::new(install::look)),
             Box::new(PlanPage::<DiskSpace>::new(space::look)),
             Box::new(Menu::new(super::SOFTWARE, ABOUT, SCENE)),
         ],
@@ -54,6 +56,7 @@ mod tests {
             "Software",
             vec![
                 Box::new(PlanPage::<Updates>::new(|| Look::Found(updates::tests::plan()))),
+                Box::new(PlanPage::<Install>::new(|| Look::Found(install::tests::found()))),
                 Box::new(PlanPage::<DiskSpace>::new(|| Look::Found(space::tests::found()))),
                 Box::new(Menu::new(tabs::SOFTWARE, ABOUT, SCENE)),
             ],
@@ -84,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn updates_then_disk_space_then_the_commands() {
+    fn updates_then_install_then_disk_space_then_the_commands() {
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
         let mut page = stocked();
@@ -92,9 +95,13 @@ mod tests {
         page.shown(&cx);
         settle(&mut page, &cx);
         let text = drawn(&mut page, 100, 24, &cx);
-        assert!(text.starts_with("  Updates 2   Disk space   Commands"), "{text}");
+        assert!(text.starts_with("  Updates 2   Install   Disk space   Commands"), "{text}");
         assert!(text.contains("  UPDATES  2 to check · all 2 chosen"), "{text}");
-        // The second page looks when it comes into sight, not before.
+        // The other pages look when they come into sight, not before.
+        press(&mut page, KeyCode::Right, &cx);
+        assert_eq!(page.title(), "Software › Install");
+        assert!(page.busy());
+        settle(&mut page, &cx);
         press(&mut page, KeyCode::Right, &cx);
         assert_eq!(page.title(), "Software › Disk space");
         assert!(page.busy());
@@ -131,11 +138,16 @@ mod tests {
         let mut page = stocked();
         let names: Vec<String> = page.commands().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
-            names.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
-            ["Plan the updates again", "Check everything that is due", "See what can be freed"]
+            names.iter().take(4).map(String::as_str).collect::<Vec<_>>(),
+            [
+                "Plan the updates again",
+                "Check everything that is due",
+                "See which tools can be installed",
+                "See what can be freed"
+            ]
         );
         // Measuring goes to the page that shows it.
-        page.command(2, &cx);
+        page.command(3, &cx);
         assert_eq!(page.title(), "Software › Disk space");
         assert!(page.busy());
         settle(&mut page, &cx);
@@ -197,7 +209,7 @@ mod tests {
         let mut page = page();
         page.shown(&cx);
         settle(page.as_mut(), &cx);
-        for _ in 0..2 {
+        for _ in 0..3 {
             let text = drawn(page.as_mut(), 100, 24, &cx);
             assert!(text.contains(devup::ELSEWHERE), "{text}");
             for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('*')]

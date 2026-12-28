@@ -13,7 +13,7 @@ section_go() {
     # the officially documented way: fetch the latest version string, and if it
     # differs, replace /usr/local/go with the new tarball's tree.
     restore_tree /usr/local/go || return 1
-    command -v go >/dev/null || return 90
+    command -v go >/dev/null || installing || return 90
     ours go /usr/local/go/bin/go || return 90
     intel_only go || return 1
     local current latest release sha tarball tmp rc=0
@@ -28,7 +28,7 @@ section_go() {
         echo "Go already up to date ($current)"
         return 0
     fi
-    echo "updating Go: $current -> $latest"
+    echo "updating Go: ${current:-not installed} -> $latest"
     tarball="${latest}.linux-amd64.tar.gz"
     tmp="$(mktemp -d)" || return 1
     # No RETURN trap here: bash traps are global, so one set inside this

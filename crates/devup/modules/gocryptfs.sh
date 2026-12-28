@@ -10,7 +10,7 @@ section_gocryptfs() {
     # A static build without OpenSSL. It is not in GOPATH/bin, so the gobin
     # module never sees it (and would drop the build tag). Must run after
     # the go module.
-    command -v gocryptfs >/dev/null || return 90
+    command -v gocryptfs >/dev/null || installing || return 90
     ours gocryptfs /usr/local/bin/gocryptfs || return 90
     command -v go >/dev/null || { echo "go is required to build gocryptfs" >&2; return 1; }
     local current latest tmp rc=0
@@ -20,7 +20,7 @@ section_gocryptfs() {
         echo "gocryptfs already up to date ($current)"
         return 0
     fi
-    echo "updating gocryptfs: $current -> $latest"
+    echo "updating gocryptfs: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     CGO_ENABLED=0 GOBIN="$tmp" go install -tags without_openssl \
         "github.com/rfjakob/gocryptfs/v2@$latest" &&

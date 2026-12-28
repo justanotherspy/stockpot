@@ -28,6 +28,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/hadolint.sh", include_str!("../modules/hadolint.sh")),
     ("modules/helm.sh", include_str!("../modules/helm.sh")),
     ("modules/hey.sh", include_str!("../modules/hey.sh")),
+    ("modules/install.sh", include_str!("../modules/install.sh")),
     ("modules/kubectl.sh", include_str!("../modules/kubectl.sh")),
     ("modules/kustomize.sh", include_str!("../modules/kustomize.sh")),
     ("modules/lazygit.sh", include_str!("../modules/lazygit.sh")),
@@ -76,6 +77,27 @@ impl Script {
     }
 }
 
+/// How `--install` puts a tool in place that is not there. The module's own
+/// script does it, unless this names another way.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Install {
+    /// The maker's own installer, by its name in `modules/install.sh`.
+    pub installer: Option<String>,
+    /// Where the tool comes from and where it goes, for people.
+    pub how: String,
+    /// The commands that must be there first. One that a module installs
+    /// brings that module along, the others come from the system's packages.
+    pub wants: Vec<String>,
+    /// A tool that stands for this one: with it here, nothing is missing.
+    pub unless: Option<String>,
+    /// The system package it is on Linux, instead of a script.
+    pub apt: Option<String>,
+    /// What Homebrew calls it, which is how a Mac gets it.
+    pub brew: Option<String>,
+    /// Whether it asks for the password, where only the entry can tell.
+    pub sudo: bool,
+}
+
 /// One entry of the manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Module {
@@ -106,6 +128,8 @@ pub struct Module {
     /// Whether it asks for the password, where the entry says so. Without
     /// that, the plan reads it from the commands and the script.
     pub sudo: Option<bool>,
+    /// How to put the tool in place, where restock can.
+    pub install: Option<Install>,
 }
 
 impl Module {
@@ -133,6 +157,18 @@ impl Module {
             script: text(field("script")).filter(|script| !script.is_empty()),
             completions: text(field("completions").get("generate").unwrap_or(&Value::Null)),
             sudo: field("sudo").as_bool(),
+            install: field("install").as_object().map(|install| {
+                let field = |key: &str| install.get(key).unwrap_or(&Value::Null);
+                Install {
+                    installer: text(field("installer")),
+                    how: text(field("how")).unwrap_or_default(),
+                    wants: given(field("wants")).map(lines).unwrap_or_default(),
+                    unless: text(field("unless")),
+                    apt: text(field("apt")),
+                    brew: text(field("brew")),
+                    sudo: field("sudo").as_bool().unwrap_or_default(),
+                }
+            }),
         }
     }
 
@@ -173,6 +209,16 @@ impl Manifest {
     /// When the chosen file cannot be read or is not a JSON object of objects.
     pub fn load(env: &Env) -> Result<Self> {
         Ok(Self::read(Source::find(env)?)?.for_this_system(crate::mac()))
+    }
+
+    /// The manifest with the modules for every system. What only a Linux
+    /// module updates can be installed on a Mac too, by Homebrew.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Manifest::load`].
+    pub fn whole(env: &Env) -> Result<Self> {
+        Self::read(Source::find(env)?)
     }
 
     /// The manifest without the modules that are for another system.
@@ -316,7 +362,8 @@ mod tests {
                         "cadence",
                         "sudo",
                         "on",
-                        "own"
+                        "own",
+                        "install"
                     ]
                     .contains(&key.as_str()),
                     "{name}.{key}"
@@ -410,6 +457,35 @@ mod tests {
         assert_eq!(found, ["ollama"]);
     }
 
+    /// What `--install` needs to know is there, and what it says is true.
+    #[test]
+    fn every_way_to_install_is_complete() {
+        let manifest = embedded();
+        let installers = SCRIPTS.iter().find(|(path, _)| *path == "modules/install.sh").unwrap().1;
+        let mut without = Vec::new();
+        for module in &manifest.modules {
+            let name = &module.name;
+            let Some(install) = &module.install else {
+                without.push(name.as_str());
+                continue;
+            };
+            assert_eq!(install.how.is_empty(), install.apt.is_some(), "{name}");
+            if let Some(installer) = &install.installer {
+                let line = installers
+                    .lines()
+                    .find(|line| line.trim_start().starts_with(&format!("{installer}) ")))
+                    .unwrap_or_else(|| panic!("no installer for {name}"));
+                let unchecked = line.contains("installer http");
+                assert_eq!(install.how.contains("not checked"), unchecked, "{name}");
+            } else if install.apt.is_none() {
+                let text = manifest.script(module.script.as_deref().unwrap()).text().unwrap();
+                assert!(text.contains("installing"), "{name}'s script never installs");
+            }
+        }
+        // These only refresh what something else put there.
+        assert_eq!(without, ["apt", "cargobins", "gobin", "gh-extensions", "skills"]);
+    }
+
     #[test]
     fn every_script_in_the_manifest_is_embedded() {
         let manifest = embedded();
@@ -426,7 +502,9 @@ mod tests {
         // And the other way round: nothing embedded is left over.
         for (path, _) in SCRIPTS {
             assert!(
-                path.ends_with(".asc") || *path == "modules/lib.sh" || scripts.contains(path),
+                path.ends_with(".asc")
+                    || ["modules/lib.sh", "modules/install.sh"].contains(path)
+                    || scripts.contains(path),
                 "{path} is unused"
             );
         }

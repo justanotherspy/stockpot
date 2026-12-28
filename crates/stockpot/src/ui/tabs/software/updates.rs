@@ -235,12 +235,15 @@ fn stands(item: &PlanItem) -> String {
             )
         }
         PlanState::Missing => {
+            // The page to the right of this one, by its name.
+            let offer = if item.install { " The Install page can install it." } else { "" };
             if let Some(why) = &item.skip {
-                return format!("Skipped, because there is nothing here for it: {}.", plain(why));
+                let why = plain(why);
+                return format!("Skipped, because there is nothing here for it: {why}.{offer}");
             }
             let verb = if item.needs.len() == 1 { "is" } else { "are" };
             format!(
-                "Skipped: {} {verb} not installed, so there is nothing to update.",
+                "Skipped: {} {verb} not installed, so there is nothing to update.{offer}",
                 plain(&item.needs.join(", "))
             )
         }
@@ -269,6 +272,7 @@ pub mod tests {
     fn item(name: &str, state: PlanState) -> PlanItem {
         PlanItem {
             name: name.to_owned(),
+            install: false,
             description: format!("All of {name}"),
             state,
             age_seconds: None,
@@ -374,6 +378,8 @@ pub mod tests {
             about("bun").last().map(String::as_str),
             Some("Skipped: bun is not installed, so there is nothing to update.")
         );
+        let can = PlanItem { install: true, ..plan()[3].clone() };
+        assert!(stands(&can).ends_with("nothing to update. The Install page can install it."));
         let stale = PlanItem {
             age_seconds: Some(90_000),
             cadence: Some("1d".to_owned()),

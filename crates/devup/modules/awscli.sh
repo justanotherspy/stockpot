@@ -11,7 +11,7 @@ section_awscli() {
     # v2 changelog (no GitHub releases, and the tags API is rate-limited).
     # Skip when current, otherwise run the official installer over the
     # existing /usr/local/aws-cli install.
-    command -v aws >/dev/null || return 90
+    command -v aws >/dev/null || installing || return 90
     ours aws /usr/local/bin/aws || return 90
     intel_only awscli || return 1
     command -v unzip >/dev/null || { echo "unzip is required (sudo apt install unzip)" >&2; return 1; }
@@ -28,7 +28,7 @@ section_awscli() {
         echo "aws-cli already up to date ($current)"
         return 0
     fi
-    echo "updating aws-cli: $current -> $latest"
+    echo "updating aws-cli: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "$tmp/awscliv2.zip" &&
         curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig" -o "$tmp/awscliv2.sig" &&

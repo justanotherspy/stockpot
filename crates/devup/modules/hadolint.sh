@@ -7,7 +7,7 @@ set -u
 hadolint_version() { hadolint --version 2>/dev/null | awk '{print $NF}'; }
 
 section_hadolint() {
-    command -v hadolint >/dev/null || return 90
+    command -v hadolint >/dev/null || installing || return 90
     ours hadolint /usr/local/bin/hadolint || return 90
     intel_only hadolint || return 1
     local current tag tmp rc=0
@@ -17,7 +17,7 @@ section_hadolint() {
         echo "hadolint already up to date ($current)"
         return 0
     fi
-    echo "updating hadolint: $current -> $tag"
+    echo "updating hadolint: ${current:-not installed} -> $tag"
     tmp="$(mktemp -d)" || return 1
     github_fetch hadolint/hadolint "$tag" hadolint-linux-x86_64 "$tmp/hadolint" &&
         sudo install -m 0755 "$tmp/hadolint" /usr/local/bin/hadolint &&

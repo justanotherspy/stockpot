@@ -25,8 +25,11 @@ pub struct Env {
     /// `GOPATH`.
     pub gopath: Option<PathBuf>,
     /// `PATH`, searched for the tools a module requires and handed to what is
-    /// run. In WSL without the folders of Windows, on a Mac with Homebrew's.
+    /// run. In WSL without the folders of Windows, on a Mac with Homebrew's, and
+    /// with the folders that installers put programs in.
     pub path: Option<OsString>,
+    /// `PATH` as it was given, for telling which tools a terminal finds.
+    pub given_path: Option<OsString>,
     /// `DEVUP_MANIFEST`: a manifest file that wins over every other.
     pub manifest: Option<PathBuf>,
     /// `DEVUP_DIR`: a devup checkout to read (and self-update).
@@ -41,15 +44,19 @@ impl Env {
     pub fn from_process() -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         let path = |name: &str| var(name).map(PathBuf::from);
+        let home = path("HOME");
         Self {
-            home: path("HOME"),
+            path: var("PATH").map(|path| {
+                let path = crate::system::with_brew(&crate::system::linux_path(&path));
+                crate::system::with_installed(&path, home.as_deref())
+            }),
+            given_path: var("PATH"),
+            home,
             state_home: path("XDG_STATE_HOME"),
             config_home: path("XDG_CONFIG_HOME"),
             data_home: path("XDG_DATA_HOME"),
             nvm_dir: path("NVM_DIR"),
             gopath: path("GOPATH"),
-            path: var("PATH")
-                .map(|path| crate::system::with_brew(&crate::system::linux_path(&path))),
             manifest: path("DEVUP_MANIFEST"),
             dir: path("DEVUP_DIR"),
             self_updated: var("DEVUP_SELF_UPDATED").is_some_and(|value| value == "1"),

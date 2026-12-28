@@ -106,6 +106,12 @@ fn modules() -> Vec<String> {
     devup::modules().unwrap_or_default()
 }
 
+/// The tools that are not here and can be installed.
+fn installable() -> Vec<String> {
+    let items = devup::installs().unwrap_or_default();
+    items.into_iter().filter(|item| item.cannot.is_none()).map(|item| item.name).collect()
+}
+
 fn cleanable() -> Vec<String> {
     devup::CLEANABLE.iter().map(ToString::to_string).collect()
 }
@@ -239,6 +245,26 @@ pub const ENTRIES: &[Entry] = &[
             ],
         ),
         "Update the toolchain on this machine?",
+        &[],
+    ),
+    show(
+        SOFTWARE,
+        "Missing tools",
+        &["restock", "--install", "--plan"],
+        "The tools that are not on this machine, and how each would be installed. It changes \
+         nothing.",
+        &[field("tools", Kind::Many(None, installable), "only these; none picked means all"), JSON],
+    ),
+    asking(
+        show(
+            SOFTWARE,
+            "Install tools",
+            &["restock", "--install", "--apply"],
+            "Install the tools you pick and what they need, from Homebrew, apt or their makers. \
+             Some ask for your password.",
+            &[needed("tools", Kind::Many(None, installable), "the ones to install")],
+        ),
+        "Install these tools on this machine?",
         &[],
     ),
     show(

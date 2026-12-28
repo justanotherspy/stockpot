@@ -11,7 +11,7 @@ section_nvim() {
     # /opt/nvim with /usr/local/bin/nvim symlinked to /opt/nvim/bin/nvim.
     # Download and verify the tarball first, replace the tree second.
     restore_tree /opt/nvim || return 1
-    command -v nvim >/dev/null || return 90
+    command -v nvim >/dev/null || installing || return 90
     ours nvim /opt/nvim/bin/nvim || return 90
     intel_only nvim || return 1
     local current latest tmp rc=0
@@ -21,10 +21,11 @@ section_nvim() {
         echo "nvim already up to date ($current)"
         return 0
     fi
-    echo "updating nvim: $current -> $latest"
+    echo "updating nvim: ${current:-not installed} -> $latest"
     tmp="$(mktemp -d)" || return 1
     github_fetch neovim/neovim "$latest" nvim-linux-x86_64.tar.gz "$tmp/nvim.tar.gz" &&
         swap_tree "$tmp/nvim.tar.gz" nvim-linux-x86_64 /opt/nvim &&
+        { command -v nvim >/dev/null || sudo ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim; } &&
         expect_version nvim "$(nvim_version)" "$latest" || rc=$?
     rm -rf "$tmp"
     return "$rc"
