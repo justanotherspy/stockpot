@@ -115,6 +115,8 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   minutes for a slow link. Half an emoji no longer blanks the status line.
 - `stockpot drop` only says "dropped" when the server took the message.
   `drop queue` and `drop retry` fail for a `--data-dir` that is not there.
+- The Homebrew cask's note after an install gives `stockpot link --apply` and
+  `stockpot setup --apply`. Without `--apply` each only printed its plan.
 
 ## 0.1.0 (2026-12-25)
 
