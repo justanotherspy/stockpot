@@ -44,7 +44,7 @@ impl Kind for Updates {
     const LOOKING: &'static str = "Planning the updates";
     const VERB: &'static str = "update";
     const AGAIN: &'static str = "plan again";
-    const IDLE: &'static str = "Nothing is due. The pantry is stocked.";
+    const IDLE: &'static str = "Everything was checked lately. The pantry is stocked.";
     const EMPTY: (&'static str, &'static str) =
         ("Nothing to keep fresh", "The manifest lists no modules, so there is nothing to plan.");
     const ASK: &'static str = "software.updates.apply";
@@ -60,8 +60,8 @@ impl Kind for Updates {
             Do::Again,
         ),
         (
-            "Update everything that is due",
-            "Choose every module that is due, then ask before anything runs.",
+            "Check everything that is due",
+            "Choose every tool not checked lately, then ask before anything runs.",
             Do::All,
         ),
     ];
@@ -82,14 +82,16 @@ impl Kind for Updates {
         if due == 0 {
             return vec![toned(Self::IDLE, Tone::Good)];
         }
-        let rest: Vec<String> =
-            [(count(PlanState::Fresh), "up to date"), (count(PlanState::Missing), "not installed")]
-                .into_iter()
-                .filter(|(count, _)| *count > 0)
-                .map(|(count, what)| format!(" · {count} {what}"))
-                .collect();
+        let rest: Vec<String> = [
+            (count(PlanState::Fresh), "checked lately"),
+            (count(PlanState::Missing), "not installed"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!(" · {count} {what}"))
+        .collect();
         vec![
-            toned(format!("{due} due"), Tone::Warn),
+            toned(format!("{due} to check"), Tone::Warn),
             muted(format!(" · {}", list.summary())),
             faint(rest.concat()),
         ]
@@ -116,9 +118,10 @@ impl Kind for Updates {
         if chosen.iter().any(|step| sudo(&step.id)) {
             lines.push("What is marked sudo asks for your password.".to_owned());
         }
+        lines.push("Each is updated if there is a newer version.".to_owned());
         let title = match chosen.as_slice() {
-            [one] => format!("Update {}?", one.name),
-            many => format!("Update {} things?", many.len()),
+            [one] => format!("Check {} for updates?", one.name),
+            many => format!("Check {} tools for updates?", many.len()),
         };
         Ask {
             title,
@@ -133,7 +136,7 @@ impl Kind for Updates {
     fn running(ids: &[String]) -> String {
         match ids {
             [one] => format!("Update {}", plain(one)),
-            many => format!("Update {} things", many.len()),
+            many => format!("Update {} tools", many.len()),
         }
     }
 
@@ -165,7 +168,7 @@ fn due(item: &PlanItem) -> Step {
         let why = "its name cannot be given to a command: a bare restock --apply runs it";
         return Step::shown(name, why, Tone::Warn);
     }
-    let last = item.age_seconds.map_or_else(|| "never ran".to_owned(), ran);
+    let last = item.age_seconds.map_or_else(|| "not checked yet".to_owned(), ran);
     let right = if item.sudo { format!("sudo · {last}") } else { last };
     Step::open(item.name.clone(), name, plain(&item.description)).with_right(right)
 }
@@ -174,7 +177,7 @@ fn due(item: &PlanItem) -> Step {
 fn fresh(item: &PlanItem) -> Step {
     let right = item
         .due_in_seconds
-        .map_or_else(|| "up to date".to_owned(), |left| format!("again in {}", ago(left)));
+        .map_or_else(|| "checked lately".to_owned(), |left| format!("again in {}", ago(left)));
     let step = Step::shown(plain(&item.name), plain(&item.description), Tone::Good);
     Step { id: item.name.clone(), ..step.with_right(right) }
 }
@@ -189,9 +192,9 @@ fn missing(item: &PlanItem) -> Step {
     Step { id: item.name.clone(), ..step.with_right(right) }
 }
 
-/// `ran 3 h ago`, or `ran just now` within the minute.
+/// `checked 3 h ago`, or `checked just now` within the minute.
 fn ran(age: u64) -> String {
-    if age < 60 { "ran just now".to_owned() } else { format!("ran {} ago", ago(age)) }
+    if age < 60 { "checked just now".to_owned() } else { format!("checked {} ago", ago(age)) }
 }
 
 /// What a run of the module would run.
@@ -209,23 +212,25 @@ fn stands(item: &PlanItem) -> String {
     match item.state {
         PlanState::Due => {
             let why = match (item.age_seconds, cadence) {
-                (None, _) => "Due: it has not run on this machine yet.".to_owned(),
-                (Some(age), Some(cadence)) => {
-                    format!("Due: it last {}, and a run counts for {cadence}.", ran(age))
+                (None, _) => {
+                    "To check: restock has not looked for a newer version here yet.".to_owned()
                 }
-                (Some(age), None) => format!("Due on every run. It last {}.", ran(age)),
+                (Some(age), Some(cadence)) => {
+                    format!("To check: it was last {}, and that counts for {cadence}.", ran(age))
+                }
+                (Some(age), None) => format!("Checked on every run. It was last {}.", ran(age)),
             };
             let sudo = if item.sudo { " It asks for your password (sudo)." } else { "" };
             format!("{why}{sudo}")
         }
         PlanState::Fresh => {
             let last =
-                item.age_seconds.map_or_else(String::new, |age| format!(": it {}", ran(age)));
-            let again = item
-                .due_in_seconds
-                .map_or_else(String::new, |left| format!(" It is due again in {}.", ago(left)));
+                item.age_seconds.map_or_else(String::new, |age| format!(": it was {}", ran(age)));
+            let again = item.due_in_seconds.map_or_else(String::new, |left| {
+                format!(" The next check is due in {}.", ago(left))
+            });
             format!(
-                "Up to date{last}.{again} To run it now anyway: stockpot restock --apply {}",
+                "Nothing to do{last}.{again} To check it now anyway: stockpot restock --apply {}",
                 plain(&item.name)
             )
         }
@@ -313,8 +318,8 @@ pub mod tests {
         assert_eq!(
             brief,
             [
-                ("rustup", true, true, "ran 2 days ago"),
-                ("go", true, true, "sudo · never ran"),
+                ("rustup", true, true, "checked 2 days ago"),
+                ("go", true, true, "sudo · not checked yet"),
                 ("apt", false, false, "again in 21 h"),
                 ("bun", false, false, "needs bun"),
             ]
@@ -333,16 +338,18 @@ pub mod tests {
         let mut page = looked::<Updates>(found, &cx);
         let text = drawn(&mut page, 100, 14, &cx);
         assert!(
-            text.contains("  UPDATES  2 due · all 2 chosen · 1 up to date · 1 not installed"),
+            text.contains(
+                "  UPDATES  2 to check · all 2 chosen · 1 checked lately · 1 not installed"
+            ),
             "{text}"
         );
         assert!(text.contains("▌◉ rustup  All of rustup"), "{text}");
-        assert!(text.contains("ran 2 days ago"), "{text}");
+        assert!(text.contains("checked 2 days ago"), "{text}");
         assert!(text.contains(" ◉ go      All of go"), "{text}");
         assert!(text.contains(" ✓ apt     All of apt"), "{text}");
         assert!(text.contains(" · bun     All of bun"), "{text}");
         assert!(text.contains("  Runs: rustup update"), "{text}");
-        assert!(text.contains("  Due on every run. It last ran 2 days ago."), "{text}");
+        assert!(text.contains("  Checked on every run. It was last checked 2 days ago."), "{text}");
         assert_eq!(page.title(), "Updates");
         // The rest of what there is to say, a step at a time.
         let about = |id: &str| Updates::about(&plan(), id);
@@ -351,7 +358,7 @@ pub mod tests {
             [
                 "All of go",
                 "Runs the script modules/go.sh.",
-                "Due: it has not run on this machine yet. It asks for your password (sudo).",
+                "To check: restock has not looked for a newer version here yet. It asks for your password (sudo).",
             ]
         );
         assert_eq!(
@@ -359,7 +366,7 @@ pub mod tests {
             [
                 "All of apt",
                 "Runs: sudo apt-get update, then sudo apt-get upgrade",
-                "Up to date: it ran 3 h ago. It is due again in 21 h. To run it now anyway: \
+                "Nothing to do: it was checked 3 h ago. The next check is due in 21 h. To check it now anyway: \
                  stockpot restock --apply apt",
             ]
         );
@@ -372,10 +379,13 @@ pub mod tests {
             cadence: Some("1d".to_owned()),
             ..item("flatpak", PlanState::Due)
         };
-        assert_eq!(stands(&stale), "Due: it last ran 25 h ago, and a run counts for 1d.");
+        assert_eq!(
+            stands(&stale),
+            "To check: it was last checked 25 h ago, and that counts for 1d."
+        );
         let hot = PlanItem { age_seconds: Some(4), ..item("rustup", PlanState::Due) };
-        assert_eq!(due(&hot).right, "ran just now");
-        assert_eq!(stands(&hot), "Due on every run. It last ran just now.");
+        assert_eq!(due(&hot).right, "checked just now");
+        assert_eq!(stands(&hot), "Checked on every run. It was last checked just now.");
         assert!(about("nope").is_empty());
     }
 
@@ -385,13 +395,14 @@ pub mod tests {
         let cx = tabs::test_cx(&snapshot);
         let mut page = looked::<Updates>(found, &cx);
         let Act::Ask(ask) = press(&mut page, KeyCode::Char('a'), &cx) else { panic!("it asks") };
-        assert_eq!(ask.title, "Update 2 things?");
+        assert_eq!(ask.title, "Check 2 tools for updates?");
         assert_eq!(
             ask.lines,
             [
                 "rustup: All of rustup",
                 "go (sudo): All of go",
                 "What is marked sudo asks for your password.",
+                "Each is updated if there is a newer version.",
             ]
         );
         assert_eq!(
@@ -402,12 +413,12 @@ pub mod tests {
             panic!("it runs")
         };
         assert_eq!(run.args, ["restock", "--apply", "rustup", "go"]);
-        assert_eq!((run.title.as_str(), run.tag), ("Update 2 things", "software.updates.ran"));
+        assert_eq!((run.title.as_str(), run.tag), ("Update 2 tools", "software.updates.ran"));
         assert!(run.program.is_none() && run.party && !run.quiet);
         // One module, by its name.
         press(&mut page, KeyCode::Char(' '), &cx);
         let Act::Ask(ask) = press(&mut page, KeyCode::Char('a'), &cx) else { panic!("it asks") };
-        assert_eq!((ask.title.as_str(), ask.lines.len()), ("Update go?", 2));
+        assert_eq!((ask.title.as_str(), ask.lines.len()), ("Check go for updates?", 3));
         let Act::Run(run) = page.reply(&Reply::Yes("software.updates.apply"), &cx) else {
             panic!("it runs")
         };
@@ -427,10 +438,16 @@ pub mod tests {
             || Look::Found(vec![item("apt", PlanState::Fresh), item("bun", PlanState::Missing)]);
         let mut page = looked::<Updates>(look, &cx);
         let text = drawn(&mut page, 90, 12, &cx);
-        assert!(text.contains("  UPDATES  Nothing is due. The pantry is stocked."), "{text}");
+        assert!(
+            text.contains("  UPDATES  Everything was checked lately. The pantry is stocked."),
+            "{text}"
+        );
         assert!(text.contains("▌✓ apt  All of apt"), "{text}");
         let Act::Say(said, tone) = press(&mut page, KeyCode::Char('a'), &cx) else { panic!() };
-        assert_eq!((said.as_str(), tone), ("Nothing is due. The pantry is stocked.", Tone::Good));
+        assert_eq!(
+            (said.as_str(), tone),
+            ("Everything was checked lately. The pantry is stocked.", Tone::Good)
+        );
         assert_eq!(page.badge(&cx), None);
         // And a manifest with nothing in it.
         let mut page = looked::<Updates>(|| Look::Found(Vec::new()), &cx);

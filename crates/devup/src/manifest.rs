@@ -324,9 +324,9 @@ mod tests {
             }
             let on = entry.get("on").map(|on| on.as_str().unwrap());
             assert!(matches!(on, None | Some("linux" | "macos")), "{name}");
-            if let Some(cadence) = entry.get("cadence") {
-                assert!(crate::format::cadence_seconds(cadence.as_str().unwrap()).is_some());
-            }
+            // Without one it would be due again the moment it had run.
+            let cadence = entry.get("cadence").and_then(Value::as_str).unwrap_or_default();
+            assert!(crate::format::cadence_seconds(cadence).is_some(), "{name}");
         }
     }
 

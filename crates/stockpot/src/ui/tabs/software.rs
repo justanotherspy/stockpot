@@ -93,7 +93,7 @@ mod tests {
         settle(&mut page, &cx);
         let text = drawn(&mut page, 100, 24, &cx);
         assert!(text.starts_with("  Updates 2   Disk space   Commands"), "{text}");
-        assert!(text.contains("  UPDATES  2 due · all 2 chosen"), "{text}");
+        assert!(text.contains("  UPDATES  2 to check · all 2 chosen"), "{text}");
         // The second page looks when it comes into sight, not before.
         press(&mut page, KeyCode::Right, &cx);
         assert_eq!(page.title(), "Software › Disk space");
@@ -132,7 +132,7 @@ mod tests {
         let names: Vec<String> = page.commands().into_iter().map(|(name, _)| name).collect();
         assert_eq!(
             names.iter().take(3).map(String::as_str).collect::<Vec<_>>(),
-            ["Plan the updates again", "Update everything that is due", "See what can be freed"]
+            ["Plan the updates again", "Check everything that is due", "See what can be freed"]
         );
         // Measuring goes to the page that shows it.
         page.command(2, &cx);
@@ -149,7 +149,7 @@ mod tests {
             _ => None,
         });
         let ask = ask.unwrap();
-        assert_eq!((ask.title.as_str(), ask.lines.len()), ("Update 2 things?", 3));
+        assert_eq!((ask.title.as_str(), ask.lines.len()), ("Check 2 tools for updates?", 4));
         // And the yes is the command a person would type.
         let Act::Many(acts) = page.reply(&Reply::Yes("software.updates.apply"), &cx) else {
             panic!("it runs")

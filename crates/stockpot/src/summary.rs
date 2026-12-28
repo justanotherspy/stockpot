@@ -131,7 +131,14 @@ fn text(s: &Snapshot, paint: Paint) -> String {
     row(
         "toolchain",
         k.note.clone().map_or_else(
-            || format!("{} due · {} fresh · {} not installed", k.due.len(), k.fresh, k.missing),
+            || {
+                format!(
+                    "{} to check for updates · {} checked lately · {} not installed",
+                    k.due.len(),
+                    k.fresh,
+                    k.missing
+                )
+            },
             |n| paint.dim(&n),
         ),
     );

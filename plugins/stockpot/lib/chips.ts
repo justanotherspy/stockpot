@@ -32,7 +32,7 @@ export function chips(look: StockpotLook, agents: FieldAgent[]): Chip[] {
     agentChip(agents),
     pins.unpinned > 0 && { key: 'pins', name: 'Pins', value: `${pins.unpinned} loose`, tone: 'warning' },
     laptop !== undefined && laptop.urgent > 0 && { key: 'firmware', name: 'Firmware', value: `${laptop.urgent} urgent`, tone: 'warning' },
-    toolchain.due.length > 0 && { key: 'tools', name: 'Tools', value: `${toolchain.due.length} due`, tone: 'suggestion' },
+    toolchain.due.length > 0 && { key: 'tools', name: 'Tools', value: `${toolchain.due.length} to check`, tone: 'suggestion' },
     drops.dead > 0 && { key: 'drops', name: 'Drops', value: `${drops.dead} dead`, tone: 'error' },
     mail.unseen !== undefined && mail.unseen > 0 && { key: 'mail', name: 'Imbox', value: `${mail.unseen} unseen`, tone: 'suggestion' },
   ]

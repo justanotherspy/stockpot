@@ -127,7 +127,13 @@ impl<'a> Engine<'a> {
             print(&format::header(&module.name));
             let start = Instant::now();
             let Ended::With(outcome) = self.run_module(module) else { return None };
-            if outcome == Outcome::Ok
+            // One with a cadence that found nothing to do counts as looked at
+            // too, unless the plan can say why it is skipped. Otherwise it
+            // would be in every plan and never do anything.
+            let looked = module.cadence.is_some()
+                && matches!(outcome, Outcome::Skipped(_))
+                && plan::why_skipped(module, self.manifest, self.env).is_none();
+            if (outcome == Outcome::Ok || looked)
                 && let Err(error) = self.stamp(&module.name)
             {
                 eprintln!("{}: cannot record the run of {}: {error}", crate::me(), module.name);
@@ -397,6 +403,9 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
         text += &format!(" · {YELLOW}{missing} to skip{RESET}");
     }
     text.push('\n');
+    if due > 0 {
+        text += "  A run looks for a newer version of each and installs what it finds.\n";
+    }
     text
 }
 

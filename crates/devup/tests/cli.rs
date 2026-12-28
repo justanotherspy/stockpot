@@ -64,7 +64,8 @@ fn a_plan_says_what_would_run_and_runs_nothing() {
              · fresh            fresh (ran 3h ago, cadence 1d)\n  \
              > stale            run (ran 2h ago)\n  \
              - no-such-tool-xyz skip (no-such-tool-xyz not installed)\n\n  \
-             4 modules · 2 to run · 1 fresh · 1 to skip\n\n\
+             4 modules · 2 to run · 1 fresh · 1 to skip\n  \
+             A run looks for a newer version of each and installs what it finds.\n\n\
              Nothing was changed. To run this plan: devup --apply\n",
             "{args:?}"
         );
@@ -139,6 +140,28 @@ fn only_apply_changes_anything() {
         "{}",
         idle.stdout
     );
+}
+
+/// What was run is not offered again at once: not one that had no newer
+/// version to install, and not one whose script found nothing to do, which no
+/// plan can foresee.
+#[test]
+fn a_run_leaves_nothing_due() {
+    let manifest = r#"{"same": {"cadence": "1d", "requires": "sh", "update": ["echo up to date"]},
+                       "none": {"cadence": "1d", "script": "none.sh"},
+                       "bad": {"cadence": "1d", "requires": "sh", "update": ["false"]}}"#;
+    let world = World::new(manifest, &[("none.sh", "#!/bin/sh\nexit 90\n")]);
+    let states = || -> Vec<String> {
+        let plan = ran(&world, world.port("home", &["--json"])).stdout;
+        let items: Value = serde_json::from_str(&plan).unwrap();
+        let items = items.as_array().unwrap().iter();
+        items.map(|item| item["state"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(states(), ["due", "due", "due"]);
+    let run = ran(&world, world.port("home", &["--apply", "same", "none", "bad"]));
+    assert_eq!(run.code, Some(1), "{run:?}");
+    // The one that failed is still to do.
+    assert_eq!(states(), ["fresh", "fresh", "due"]);
 }
 
 /// Plans the manifest that ships on a machine without any tool.

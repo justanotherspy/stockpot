@@ -19,143 +19,171 @@
   },
   "rust": {
     "description": "Rust toolchains via rustup",
+    "cadence": "1d",
     "requires": "rustup",
     "update": ["rustup update"]
   },
   "cargobins": {
     "description": "Every cargo-installed crate, from crates.io, git or a local checkout",
+    "cadence": "1d",
     "script": "modules/cargobins.sh"
   },
   "go": {
     "description": "Go toolchain in /usr/local/go (manual install)",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/go.sh"
   },
   "gobin": {
     "description": "Every go-installed binary in GOPATH/bin (gopls, yq, kind, ...)",
+    "cadence": "1d",
     "needs": "$GOPATH/bin",
     "script": "modules/gobin.sh"
   },
   "gocryptfs": {
     "description": "gocryptfs built from source into /usr/local/bin",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/gocryptfs.sh"
   },
   "restic": {
     "description": "restic, which stockpot freeze and thaw run (in ~/.local/share/stockpot)",
+    "cadence": "1d",
     "needs": "$DATA/stockpot/bin/restic",
     "script": "modules/restic.sh"
   },
   "golangci-lint": {
     "description": "golangci-lint via its official install script",
+    "cadence": "1d",
     "own": "golangci-lint",
     "script": "modules/golangci-lint.sh"
   },
   "node": {
     "description": "nvm itself + Node LTS + ~/.local/bin symlink refresh",
+    "cadence": "1d",
     "needs": "$NVM/nvm.sh",
     "script": "modules/node.sh"
   },
   "uv": {
     "description": "uv itself and every uv-managed tool",
+    "cadence": "1d",
     "update": ["brewed uv || uv self update", "uv tool upgrade --all"],
     "completions": { "generate": "uv generate-shell-completion bash" }
   },
   "bun": {
     "description": "Bun runtime",
+    "cadence": "1d",
     "own": "bun",
     "update": ["bun upgrade"]
   },
   "kubectl": {
     "description": "kubectl stable binary from dl.k8s.io",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/kubectl.sh"
   },
   "helm": {
     "description": "Helm release tarball from get.helm.sh",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/helm.sh"
   },
   "kustomize": {
     "description": "kustomize release tarball from GitHub",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/kustomize.sh"
   },
   "lazygit": {
     "description": "lazygit release tarball from GitHub",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/lazygit.sh"
   },
   "hadolint": {
     "description": "hadolint release binary from GitHub",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/hadolint.sh"
   },
   "shellcheck": {
     "description": "shellcheck upstream release binary (apt's is pinned old)",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/shellcheck.sh"
   },
   "starship": {
     "description": "starship prompt via its official installer",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/starship.sh"
   },
   "nvim": {
     "description": "Neovim release tarball in /opt/nvim",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/nvim.sh"
   },
   "ollama": {
     "description": "Ollama via the install script from ollama.com, which is not checked and runs sudo itself",
     "on": "linux",
+    "cadence": "1d",
     "sudo": true,
     "script": "modules/ollama.sh"
   },
   "awscli": {
     "description": "AWS CLI v2 via its official installer",
     "on": "linux",
+    "cadence": "1d",
     "script": "modules/awscli.sh"
   },
   "blesh": {
     "description": "ble.sh line editor from its git clone",
+    "cadence": "1d",
     "needs": "~/.local/src/blesh",
     "script": "modules/blesh.sh"
   },
   "nerd-fonts": {
     "description": "JetBrainsMono Nerd Font in ~/.local/share/fonts",
     "on": "linux",
+    "cadence": "1d",
     "needs": "$DATA/fonts/JetBrainsMonoNerdFont-Regular.ttf",
     "script": "modules/nerd-fonts.sh"
   },
   "gh-extensions": {
     "description": "gh CLI extensions (gh itself comes from apt or Homebrew)",
+    "cadence": "1d",
     "needs": "$DATA/gh/extensions",
     "requires": "gh",
     "update": ["gh extension list | grep -q . || exit 90", "gh extension upgrade --all"]
   },
   "sprite": {
     "description": "Sprites CLI",
+    "cadence": "1d",
     "own": "sprite",
     "update": ["sprite upgrade"]
   },
   "hey": {
     "description": "HEY email CLI; re-runs its setup (agent skill, completions, agent integrations) after an upgrade",
+    "cadence": "1d",
     "script": "modules/hey.sh"
   },
   "skills": {
     "description": "Claude skills symlinked from repo checkouts",
+    "cadence": "1d",
     "needs": "~/repos/sprites-agent-plugin/.git",
     "script": "modules/skills.sh"
   },
   "claude": {
     "description": "Claude Code CLI",
+    "cadence": "1d",
     "own": "claude",
     "needs": ["claude", "~/.claude/local/claude"],
     "script": "modules/claude.sh"
   },
   "grok": {
     "description": "Grok CLI",
+    "cadence": "1d",
     "own": "grok",
     "update": ["grok update"]
   }
