@@ -219,6 +219,9 @@ fn look(args: &Freeze, home: &Home, all: bool) -> Result<Looked> {
     if let Some(free) = free.filter(|free| *free < load.total.bytes) {
         notes.push(restic::tight(load.total.bytes, free));
     }
+    if devup::mac() {
+        notes.push(FULL_DISK.into());
+    }
     let include = choices.include.iter().map(|rel| format!("~/{}", rel.display())).collect();
     let plan = BackupPlan {
         groups: rows(&found, &chosen),
@@ -239,6 +242,11 @@ fn look(args: &Freeze, home: &Home, all: bool) -> Result<Looked> {
     };
     Ok(Looked { choices, chosen, to, load, plan })
 }
+
+/// macOS keeps some folders from a terminal, whoever runs it.
+const FULL_DISK: &str = "macOS asks before a terminal may read some folders, and refuses others. \
+     What could not be read is listed after the backup. To let all of it in, turn your terminal on \
+     in System Settings, Privacy & Security, Full Disk Access.";
 
 /// In WSL, the drives of Windows that a folder can be on.
 fn drives_here() -> String {
@@ -681,7 +689,7 @@ fn list_packages(home: &Path) -> Result<()> {
         &["apt-mark", "showmanual"],
         &["flatpak", "list", "--app", "--columns=application,origin"],
         &["snap", "list"],
-        &["brew", "leaves"],
+        &["brew", "bundle", "dump", "--file=-"],
         &["cargo", "install", "--list"],
         &["npm", "ls", "--global", "--depth=0"],
         &["uv", "tool", "list"],

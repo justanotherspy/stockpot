@@ -30,11 +30,20 @@ const NOT_INSTALLED: i32 = 90;
 
 /// The functions behind a declarative module. The generated call follows it.
 ///
+/// `brewed` is for a command that a tool from Homebrew refuses, because
+/// Homebrew updates it.
+///
 /// The commands get the terminal as stdin: apt's confirmation must read the
 /// keyboard. There is no trap for INT on purpose: with one, bash holds the
 /// signal back until the command in the foreground ends, also when it arrives
 /// just before that command starts and so never reaches it.
 const PRELUDE: &str = r#"set -u
+brewed() { # brewed <tool>
+    case "$(readlink -f "$(command -v "$1")")" in
+        */Cellar/* | */Caskroom/*) echo "$1 is Homebrew's to update" ;;
+        *) return 1 ;;
+    esac
+}
 install_completions() { # install_completions <module> <generate command>
     local gen="$2" dest
     [ -n "$gen" ] || return 0
@@ -132,6 +141,9 @@ impl<'a> Engine<'a> {
 
     /// Runs one module's process.
     fn run_module(&mut self, module: &Module) -> Ended {
+        if module.own.as_deref().is_some_and(|own| self.env.from_brew(own)) {
+            return Ended::With(self.skipped(module));
+        }
         let status = match &module.script {
             Some(script) => {
                 // The original never looked at `requires` here. Doing so keeps
@@ -241,6 +253,9 @@ pub fn install(script: &str, variable: &str) -> io::Result<ExitStatus> {
     let scripts = write_scripts()?;
     let mut command = Command::new("bash");
     command.arg(scripts.path().join(script)).env(variable, "1");
+    if let Some(path) = Env::from_process().path {
+        command.env("PATH", path);
+    }
     if let Some(home) = std::env::home_dir().filter(|home| home.is_dir()) {
         command.current_dir(home);
     }

@@ -1,11 +1,19 @@
 {
   "apt": {
     "description": "OS packages, and with them every apt-installed tool. -qq only on update, never on upgrade (at -qq apt assumes yes and would skip the confirm)",
+    "on": "linux",
     "cadence": "1d",
     "update": ["sudo apt update -qq", "sudo apt upgrade"]
   },
+  "brew": {
+    "description": "Homebrew: installs what your Brewfile lists and is not there yet, then upgrades every formula and app it installed",
+    "on": "macos",
+    "cadence": "1d",
+    "script": "modules/brew.sh"
+  },
   "flatpak": {
     "description": "Flatpak apps, and an offer to remove unused runtimes",
+    "on": "linux",
     "cadence": "1d",
     "script": "modules/flatpak.sh"
   },
@@ -20,6 +28,7 @@
   },
   "go": {
     "description": "Go toolchain in /usr/local/go (manual install)",
+    "on": "linux",
     "script": "modules/go.sh"
   },
   "gobin": {
@@ -29,6 +38,7 @@
   },
   "gocryptfs": {
     "description": "gocryptfs built from source into /usr/local/bin",
+    "on": "linux",
     "script": "modules/gocryptfs.sh"
   },
   "restic": {
@@ -38,6 +48,7 @@
   },
   "golangci-lint": {
     "description": "golangci-lint via its official install script",
+    "own": "golangci-lint",
     "script": "modules/golangci-lint.sh"
   },
   "node": {
@@ -47,52 +58,63 @@
   },
   "uv": {
     "description": "uv itself and every uv-managed tool",
-    "update": ["uv self update", "uv tool upgrade --all"],
+    "update": ["brewed uv || uv self update", "uv tool upgrade --all"],
     "completions": { "generate": "uv generate-shell-completion bash" }
   },
   "bun": {
     "description": "Bun runtime",
+    "own": "bun",
     "update": ["bun upgrade"]
   },
   "kubectl": {
     "description": "kubectl stable binary from dl.k8s.io",
+    "on": "linux",
     "script": "modules/kubectl.sh"
   },
   "helm": {
     "description": "Helm release tarball from get.helm.sh",
+    "on": "linux",
     "script": "modules/helm.sh"
   },
   "kustomize": {
     "description": "kustomize release tarball from GitHub",
+    "on": "linux",
     "script": "modules/kustomize.sh"
   },
   "lazygit": {
     "description": "lazygit release tarball from GitHub",
+    "on": "linux",
     "script": "modules/lazygit.sh"
   },
   "hadolint": {
     "description": "hadolint release binary from GitHub",
+    "on": "linux",
     "script": "modules/hadolint.sh"
   },
   "shellcheck": {
     "description": "shellcheck upstream release binary (apt's is pinned old)",
+    "on": "linux",
     "script": "modules/shellcheck.sh"
   },
   "starship": {
     "description": "starship prompt via its official installer",
+    "on": "linux",
     "script": "modules/starship.sh"
   },
   "nvim": {
     "description": "Neovim release tarball in /opt/nvim",
+    "on": "linux",
     "script": "modules/nvim.sh"
   },
   "ollama": {
     "description": "Ollama via the install script from ollama.com, which is not checked and runs sudo itself",
+    "on": "linux",
     "sudo": true,
     "script": "modules/ollama.sh"
   },
   "awscli": {
     "description": "AWS CLI v2 via its official installer",
+    "on": "linux",
     "script": "modules/awscli.sh"
   },
   "blesh": {
@@ -102,17 +124,19 @@
   },
   "nerd-fonts": {
     "description": "JetBrainsMono Nerd Font in ~/.local/share/fonts",
+    "on": "linux",
     "needs": "$DATA/fonts/JetBrainsMonoNerdFont-Regular.ttf",
     "script": "modules/nerd-fonts.sh"
   },
   "gh-extensions": {
-    "description": "gh CLI extensions (gh itself comes from apt)",
+    "description": "gh CLI extensions (gh itself comes from apt or Homebrew)",
     "needs": "$DATA/gh/extensions",
     "requires": "gh",
     "update": ["gh extension list | grep -q . || exit 90", "gh extension upgrade --all"]
   },
   "sprite": {
     "description": "Sprites CLI",
+    "own": "sprite",
     "update": ["sprite upgrade"]
   },
   "hey": {
@@ -126,11 +150,13 @@
   },
   "claude": {
     "description": "Claude Code CLI",
+    "own": "claude",
     "needs": ["claude", "~/.claude/local/claude"],
     "script": "modules/claude.sh"
   },
   "grok": {
     "description": "Grok CLI",
+    "own": "grok",
     "update": ["grok update"]
   }
 }

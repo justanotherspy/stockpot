@@ -25,7 +25,7 @@ pub struct Env {
     /// `GOPATH`.
     pub gopath: Option<PathBuf>,
     /// `PATH`, searched for the tools a module requires and handed to what is
-    /// run. In WSL without the folders of Windows.
+    /// run. In WSL without the folders of Windows, on a Mac with Homebrew's.
     pub path: Option<OsString>,
     /// `DEVUP_MANIFEST`: a manifest file that wins over every other.
     pub manifest: Option<PathBuf>,
@@ -48,7 +48,8 @@ impl Env {
             data_home: path("XDG_DATA_HOME"),
             nvm_dir: path("NVM_DIR"),
             gopath: path("GOPATH"),
-            path: var("PATH").map(|path| crate::system::linux_path(&path)),
+            path: var("PATH")
+                .map(|path| crate::system::with_brew(&crate::system::linux_path(&path))),
             manifest: path("DEVUP_MANIFEST"),
             dir: path("DEVUP_DIR"),
             self_updated: var("DEVUP_SELF_UPDATED").is_some_and(|value| value == "1"),
@@ -97,9 +98,15 @@ impl Env {
         Some(root.join(rest))
     }
 
-    /// The `GOPATH` that `go env -w` wrote down.
+    /// The `GOPATH` that `go env -w` wrote down. On a Mac Go keeps that in the
+    /// library folder, whatever `XDG_CONFIG_HOME` says.
     fn go_env_gopath(&self) -> Option<PathBuf> {
-        let config = self.config_home.clone().or_else(|| Some(self.home.as_ref()?.join(".config")));
+        let home = |dir: &str| self.home.as_ref().map(|home| home.join(dir));
+        let config = if crate::system::mac() {
+            home("Library/Application Support")
+        } else {
+            self.config_home.clone().or_else(|| home(".config"))
+        };
         let text = std::fs::read_to_string(config?.join("go/env")).ok()?;
         let value = text.lines().find_map(|line| line.strip_prefix("GOPATH="))?.trim();
         (!value.is_empty()).then(|| value.into())
@@ -126,6 +133,18 @@ impl Env {
             return is_executable(Path::new(tool));
         }
         self.find(tool).is_some()
+    }
+
+    /// Whether the `tool` that runs is one Homebrew installed: its programs
+    /// are links into `Cellar`, those of an app into `Caskroom`.
+    #[must_use]
+    pub fn from_brew(&self, tool: &str) -> bool {
+        self.find(tool).and_then(|path| path.canonicalize().ok()).is_some_and(|path| {
+            path.components().any(|part| {
+                let part = part.as_os_str();
+                part == "Cellar" || part == "Caskroom"
+            })
+        })
     }
 
     /// The first executable called `tool` on `PATH`.

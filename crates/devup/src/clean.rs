@@ -42,8 +42,18 @@ const CODE: [&str; 5] = ["repos", "src", "code", "projects", "dev"];
 const CODE_DEPTH: usize = 7;
 
 /// The names `--clean` takes, in the order it asks.
-pub const NAMES: [&str; 9] =
-    ["apt", "npm", "uv", "go-build", "go-modules", "node", "rust-builds", "logs", "thumbnails"];
+pub const NAMES: [&str; 10] = [
+    "apt",
+    "brew",
+    "npm",
+    "uv",
+    "go-build",
+    "go-modules",
+    "node",
+    "rust-builds",
+    "logs",
+    "thumbnails",
+];
 
 /// The one of [`NAMES`] that does not come back: a cache is downloaded or
 /// built again when it is needed, old log lines are gone.
@@ -382,6 +392,12 @@ fn find(name: &'static str, env: &Env) -> Option<Item> {
             Some("/var/cache/apt/archives".into()),
             &["sudo", "apt-get", "clean"],
         ),
+        "brew" => run(
+            "brew",
+            "Homebrew's downloads, and versions a newer one replaced",
+            told(env, "brew", &["--cache"]),
+            &["brew", "cleanup", "--prune=all", "-s"],
+        ),
         "npm" => run(
             "npm",
             "npm's download cache",
@@ -471,6 +487,11 @@ fn old_nodes(home: &Path, env: &Env) -> Vec<PathBuf> {
         .into_iter()
         .filter_map(|process| fs::read_link(process.join("exe")).ok())
         .collect();
+    if used.is_empty() {
+        // macOS has no /proc. Without an answer nothing counts as left over.
+        let Some(running) = running() else { return Vec::new() };
+        used.extend(running);
+    }
     // Every version may be on PATH, but only the first one is ever run.
     let on_path = env.path.iter().flat_map(std::env::split_paths).map(|dir| dir.join("node"));
     let first = on_path.filter_map(|path| path.canonicalize().ok()).next();
@@ -502,6 +523,15 @@ fn old_nodes(home: &Path, env: &Env) -> Vec<PathBuf> {
         })
         .cloned()
         .collect()
+}
+
+/// The programs that run now, as `ps` of macOS names them: by their paths,
+/// where they were started by one.
+fn running() -> Option<Vec<PathBuf>> {
+    let output = Command::new("ps").args(["-axo", "comm="]).stdin(Stdio::null()).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let paths: Vec<PathBuf> = text.lines().map(|line| line.trim().into()).collect();
+    (output.status.success() && !paths.is_empty()).then_some(paths)
 }
 
 /// What nvm's default alias comes to, without the `v`: an alias can name

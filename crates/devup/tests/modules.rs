@@ -357,3 +357,52 @@ fn the_keys_shipped_are_the_makers() {
         assert!(text.contains(&format!("fpr:::::::::{print}:")), "{file}: {text}");
     }
 }
+
+/// Notes what Homebrew is asked to do. `brew upgrade` fails where the home has
+/// a file called `broken`.
+const BREW: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/installs"
+[ "$1" != upgrade ] || [ ! -e "$HOME/broken" ]
+"#;
+
+#[test]
+fn homebrew_installs_the_list_and_then_upgrades() {
+    let home = tempfile::tempdir().unwrap();
+    let asked = |installs: String| {
+        let _ = fs::remove_file(home.path().join("installs"));
+        installs
+    };
+    write_script(&home.path().join("bin/brew"), BREW);
+    let (code, text, installs) = run(home.path(), "brew.sh");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(asked(installs), "update\nupgrade\n", "no list, nothing to install");
+
+    let list = home.path().join(".Brewfile");
+    fs::write(&list, "brew \"ripgrep\"\n").unwrap();
+    let (code, text, installs) = run(home.path(), "brew.sh");
+    assert_eq!(code, Some(0), "{text}");
+    let bundle = format!("bundle install --no-upgrade --file={}", list.display());
+    assert_eq!(asked(installs), format!("update\n{bundle}\nupgrade\n"));
+    assert!(text.contains(&format!("+ brew {bundle}\n")), "it says what it does: {text}");
+
+    fs::write(home.path().join("broken"), "").unwrap();
+    assert_eq!(run(home.path(), "brew.sh").0, Some(1));
+}
+
+/// macOS has no `sha256sum`, and its `shasum` prints the same line.
+#[test]
+fn a_checksum_is_checked_with_what_the_system_has() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("file"), "abc").unwrap();
+    let right = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let hidden = "command() { [ \"$2\" != sha256sum ] && builtin command \"$@\"; }; \
+                  sha256sum() { return 1; }; \
+                  shasum() { shift 2; env sha256sum; }; ";
+    for before in ["", hidden] {
+        assert!(with_lib(home.path(), &format!("{before}verify_sha256 file {right}")).0);
+        let (fine, text) = with_lib(home.path(), &format!("{before}verify_sha256 file {right}0"));
+        assert!(!fine && text.contains("checksum verification failed: file"), "{text}");
+        assert!(!with_lib(home.path(), &format!("{before}verify_sha256 file ''")).0);
+        assert!(!with_lib(home.path(), &format!("{before}verify_sha256 gone {right}")).0);
+    }
+}

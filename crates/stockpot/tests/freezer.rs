@@ -78,6 +78,7 @@ impl World {
             .env("STOCKPOT_RESTIC", restic)
             .env("STOCKPOT_ROOT", self.path("sysroot"))
             .env("STOCKPOT_WSL", "0")
+            .env("STOCKPOT_MAC", "0")
             // Meant for some other backup: must not be used.
             .env("RESTIC_PASSWORD", "wrong")
             .env("RESTIC_REPOSITORY", "/nonexistent")
@@ -961,6 +962,46 @@ fn in_wsl_the_stove_and_the_backup_say_where_they_are() {
     let said = run(&["freeze", "--to", "~/back"]).good();
     assert!(said.contains("a file on the Windows drive"), "{said}");
     assert!(!world.run(&["freeze", "--to", "~/back"], "").good().contains("Windows"));
+}
+
+/// macOS brings its own firmware, keeps settings in Library, and its programs
+/// come from Homebrew.
+#[test]
+fn on_a_mac_the_library_is_taken_in_parts_and_the_stove_stays_off() {
+    let world = stove();
+    let run = |args: &[&str], input: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_stockpot"));
+        command.args(args);
+        world.dress(&mut command);
+        command.env("STOCKPOT_MAC", "1");
+        feed(command, input)
+    };
+    assert!(run(&["stove"], "").good().contains("Software Update"));
+    assert!(run(&["stove", "--apply"], "").bad().contains("Software Update"));
+    assert!(installed(&world).is_empty());
+
+    world.tool("brew", "echo \"$*\" >> \"$HOME/../brew.log\"; echo 'brew \"jq\"'");
+    world.write("Library/Preferences/com.example.app.plist", "set", 0o600);
+    world.write("Library/Caches/com.example.app/blob", "again", 0o600);
+    world.write("Library/Application Support/Example Chat/history", "hello", 0o600);
+    world.write("Library/Application Support/Firefox/profiles.ini", "me", 0o600);
+    let plan = run(&["freeze", "--to", "~/safe"], "").good();
+    assert!(plan.contains("~/Library (the rest of it)"), "{plan}");
+    assert!(plan.contains("Full Disk Access"), "{plan}");
+
+    let words = ["freeze", "--apply", "--passphrase-stdin", "--to", "~/safe"];
+    run(&words, PASS).good();
+    world.thaw(&["--from", "~/safe", "--to", "~/back"]).good();
+    let back = world.home().join("back");
+    let library = back.join("Library");
+    assert!(library.join("Preferences/com.example.app.plist").is_file());
+    assert!(library.join("Application Support/Firefox/profiles.ini").is_file());
+    assert!(!library.join("Caches").exists());
+    assert!(!library.join("Application Support/Example Chat").exists(), "apps is not usual");
+    let list = back.join(".local/state/stockpot/packages/brew.txt");
+    let list = fs::read_to_string(list).unwrap();
+    assert_eq!(list, "# brew bundle dump --file=-\nbrew \"jq\"\n");
+    assert_eq!(fs::read_to_string(world.path("brew.log")).unwrap(), "bundle dump --file=-\n");
 }
 
 #[test]

@@ -74,7 +74,10 @@ pub(crate) fn survey(
         if groups::hidden(&rel) {
             claims.entry(rel).or_insert(CONFIG);
         } else if !claims.contains_key(&rel) && !extra.contains(&rel) && !ours {
-            unclaimed.push(rel.display().to_string());
+            // Of a Mac's Library, groups take some folders and not the rest.
+            let part = claims.keys().any(|at| at.starts_with(&rel) && home.join(at).exists());
+            let rest = if part { " (the rest of it)" } else { "" };
+            unclaimed.push(format!("{}{rest}", rel.display()));
         }
     }
     claims.extend(extra.iter().map(|path| (path.clone(), EXTRA)));

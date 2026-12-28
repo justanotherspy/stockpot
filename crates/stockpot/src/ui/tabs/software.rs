@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn on_this_machine_the_real_page_offers_nothing_that_would_run() {
         // The real looks, on whatever the tests run on. Only a machine that
-        // is not Pop!_OS or Ubuntu has something to check here.
+        // is not a Mac, Pop!_OS or Ubuntu has something to check here.
         if devup::supported() {
             return;
         }

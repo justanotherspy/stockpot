@@ -165,6 +165,62 @@ fn the_built_in_plan_on_a_bare_machine() {
     assert_eq!(by("apt")["commands"][0], "sudo apt update -qq");
 }
 
+/// A home with a Homebrew that has installed `uv` and `bun`, the way it lays
+/// them out: links into its cellar.
+fn mac(world: &World) -> std::path::PathBuf {
+    let prefix = world.home("home").join("brew");
+    common::write_script(&prefix.join("bin/brew"), "#!/bin/sh\necho \"brew $*\"\n");
+    for tool in ["uv", "bun"] {
+        let kept = prefix.join(format!("Cellar/{tool}/1.0/bin/{tool}"));
+        common::write_script(&kept, &format!("#!/bin/sh\necho \"asked {tool} $*\"\n"));
+        std::os::unix::fs::symlink(kept, prefix.join("bin").join(tool)).unwrap();
+    }
+    prefix.join("bin")
+}
+
+fn on_mac(world: &World, args: &[&str], path: &Path) -> Ran {
+    let mut command = world.command(Path::new(PORT), "home", args);
+    let system = std::env::var("PATH").unwrap();
+    command.env("STOCKPOT_MAC", "1").env_remove("RESTOCK_ANY_OS");
+    command.env("PATH", format!("{}:{system}", path.display()));
+    ran(world, command)
+}
+
+#[test]
+fn on_a_mac_homebrew_leads_and_keeps_what_it_installed() {
+    let world = World::new("{}", &[]);
+    let bin = mac(&world);
+    let items: Value = serde_json::from_str(&on_mac(&world, &["--json"], &bin).stdout).unwrap();
+    let items = items.as_array().unwrap();
+    assert_eq!(items[0]["name"], "brew");
+    assert_eq!(items[0]["state"], "due");
+    assert!(!items.iter().any(|item| item["name"] == "apt" || item["name"] == "nvim"));
+    let bun = items.iter().find(|item| item["name"] == "bun").unwrap();
+    assert_eq!(bun["state"], "missing");
+    assert_eq!(bun["skip"], "bun is Homebrew's to update");
+
+    let run = on_mac(&world, &["--apply", "brew", "bun", "uv"], &bin);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains("brew update\n") && run.stdout.contains("brew upgrade\n"));
+    assert!(!run.stdout.contains("asked bun"), "{}", run.stdout);
+    assert!(run.stdout.contains("skipped (bun is Homebrew's to update)"), "{}", run.stdout);
+    assert!(!run.stdout.contains("asked uv self"), "{}", run.stdout);
+    assert!(run.stdout.contains("asked uv tool upgrade --all"), "{}", run.stdout);
+
+    let refused = on_mac(&world, &["--apply", "apt"], &bin);
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+}
+
+#[test]
+fn a_mac_without_homebrew_is_told_where_it_comes_from() {
+    let world = World::new("{}", &[]);
+    let mut command = world.command(Path::new(PORT), "home", &[]);
+    command.env("STOCKPOT_MAC", "1").env("PATH", world.home("empty"));
+    let plan = ran(&world, command).stdout;
+    assert!(plan.contains("skip (brew not installed)"), "{plan}");
+    assert!(plan.contains("https://brew.sh"), "{plan}");
+}
+
 #[test]
 fn a_list_as_json() {
     let world = World::new(PLANNED, &[]);
@@ -533,7 +589,7 @@ fn a_clean_plan_shows_what_could_go_and_removes_nothing() {
 
     let unknown = clean(&world, &["attic"]);
     assert_eq!(unknown.code, Some(2));
-    assert!(unknown.stderr.starts_with("devup: cannot clean 'attic' (one of: apt, npm, "));
+    assert!(unknown.stderr.starts_with("devup: cannot clean 'attic' (one of: apt, brew, npm, "));
     assert!(cache.join("wheels").exists() && thumbnails.join("large/one.png").exists());
 }
 

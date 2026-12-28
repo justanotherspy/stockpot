@@ -1,6 +1,6 @@
 //! What this laptop is: its model, firmware, battery, disks, memory and
-//! kernel, read from `/sys`, `/proc`, `/etc` and `df`. A fact that cannot be
-//! read is left out, never guessed.
+//! kernel, read from `/sys`, `/proc`, `/etc` and `df`, or on a Mac from the
+//! system's own tools. A fact that cannot be read is left out, never guessed.
 
 use std::{
     collections::BTreeSet,
@@ -34,19 +34,116 @@ pub struct Fact {
 
 /// The facts of this laptop. `STOCKPOT_ROOT` stands in for `/` in the tests.
 pub(crate) fn read() -> Vec<Fact> {
-    let root = std::env::var_os("STOCKPOT_ROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     // POSIX output, so that macOS and Linux read the same.
-    let df = tool("df")
-        .and_then(|mut df| {
-            df.args(["-P", "-k"])
-                .env("LC_ALL", "C")
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()
-        })
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    facts(&root, df.as_deref())
+    let df = said("df", &["-P", "-k"]);
+    match std::env::var_os("STOCKPOT_ROOT") {
+        None if devup::mac() => mac_facts(&Mac::ask(), df.as_deref()),
+        root => facts(&root.map_or_else(|| PathBuf::from("/"), PathBuf::from), df.as_deref()),
+    }
+}
+
+/// What a tool of the system prints. Nothing when it is not here.
+fn said(name: &str, args: &[&str]) -> Option<String> {
+    let mut command = tool(name)?;
+    command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null());
+    Some(String::from_utf8_lossy(&command.output().ok()?.stdout).into_owned())
+}
+
+/// What the tools of a Mac say about it.
+#[derive(Default)]
+struct Mac {
+    /// `sysctl`, as `name: value` lines.
+    sysctl: String,
+    /// `sw_vers`.
+    version: String,
+    /// `vm_stat`: how many pages of memory are used for what.
+    pages: String,
+    /// `pmset -g batt`.
+    charge: String,
+    /// `ioreg`, about the battery.
+    battery: String,
+}
+
+impl Mac {
+    fn ask() -> Self {
+        let say = |name: &str, args: &[&str]| said(name, args).unwrap_or_default();
+        Self {
+            sysctl: say(
+                "sysctl",
+                &[
+                    "hw.model",
+                    "hw.memsize",
+                    "hw.logicalcpu",
+                    "machdep.cpu.brand_string",
+                    "kern.osrelease",
+                ],
+            ),
+            version: say("sw_vers", &[]),
+            pages: say("vm_stat", &[]),
+            charge: say("pmset", &["-g", "batt"]),
+            battery: say("ioreg", &["-r", "-n", "AppleSmartBattery", "-w", "0"]),
+        }
+    }
+}
+
+/// The facts of a Mac, with the disks from the output of `df -P -k`.
+fn mac_facts(mac: &Mac, df: Option<&str>) -> Vec<Fact> {
+    let part = "Machine";
+    let known = |key: &str| keyed(&mac.sysctl, key, ':');
+    let mut out = Vec::new();
+    out.extend(known("hw.model").map(|model| fact(part, "Model", format!("Apple {model}"))));
+    if let Some(chip) = known("machdep.cpu.brand_string") {
+        let threads = known("hw.logicalcpu").map(|n| format!(", {n} thread(s)"));
+        out.push(fact(part, "Processor", chip + &threads.unwrap_or_default()));
+    }
+    if let Some(total) = known("hw.memsize").and_then(|n| n.parse().ok()).filter(|n| *n > 0) {
+        out.push(memory(total, free_pages(&mac.pages)));
+    }
+    out.extend(known("kern.osrelease").map(|kernel| fact(part, "Kernel", kernel)));
+    if let Some(version) = keyed(&mac.version, "ProductVersion", ':') {
+        let name = keyed(&mac.version, "ProductName", ':').unwrap_or_else(|| "macOS".into());
+        out.push(fact(part, "System", format!("{name} {version}")));
+    }
+    out.extend(mac_battery(mac));
+    out.extend(df.map(disks).unwrap_or_default());
+    out
+}
+
+/// The bytes that `vm_stat` says programs could have: free pages, and those
+/// that only hold what can be read again.
+fn free_pages(vm_stat: &str) -> Option<u64> {
+    let (_, size) = vm_stat.lines().next()?.split_once("page size of ")?;
+    let size: u64 = size.split_whitespace().next()?.parse().ok()?;
+    let pages =
+        |key: &str| -> Option<u64> { keyed(vm_stat, key, ':')?.trim_end_matches('.').parse().ok() };
+    let spare = [pages("Pages free")?, pages("Pages inactive")?, pages("Pages speculative")?];
+    Some(spare.iter().fold(0_u64, |sum, n| sum.saturating_add(*n)).saturating_mul(size))
+}
+
+/// The battery of a MacBook. A Mac without one says nothing here.
+fn mac_battery(mac: &Mac) -> Vec<Fact> {
+    let mut out = Vec::new();
+    // -InternalBattery-0 (id=1234)	85%; discharging; 4:12 remaining present: true
+    let line = mac.charge.lines().find(|line| line.trim_start().starts_with("-InternalBattery"));
+    let mut words = line
+        .and_then(|line| line.split_once('\t'))
+        .map(|(_, rest)| rest.split(';').map(str::trim))
+        .into_iter()
+        .flatten();
+    if let Some(charge) = words.next().and_then(|word| word.strip_suffix('%')?.parse().ok()) {
+        let status = words.next().map(|status| format!(", {status}")).unwrap_or_default();
+        let mut row = fact("Battery", "Charge", format!("{charge}%{status}"));
+        row.percent = percent(charge, 100);
+        out.push(row);
+    }
+    let number = |key: &str| -> Option<u64> {
+        keyed(&mac.battery, &format!("\"{key}\""), '=')?.parse().ok()
+    };
+    out.extend(wear(
+        number("AppleRawMaxCapacity").zip(number("DesignCapacity")),
+        number("CycleCount"),
+    ));
+    out
 }
 
 /// The facts under `root`, with the disks from the output of `df -P -k`.
@@ -110,12 +207,8 @@ fn machine(root: &Path) -> Vec<Fact> {
     let memory = fs::read_to_string(root.join("proc/meminfo")).unwrap_or_default();
     let kb = |key: &str| keyed(&memory, key, ':')?.split_whitespace().next()?.parse::<u64>().ok();
     if let Some(total) = kb("MemTotal").filter(|total| *total > 0) {
-        let mut memory = fact(part, "Memory", size(total.saturating_mul(1024)));
-        if let Some(free) = kb("MemAvailable").filter(|free| *free <= total) {
-            memory.value += &format!(", {} free", size(free.saturating_mul(1024)));
-            memory.percent = percent(total - free, total);
-        }
-        out.push(memory);
+        let free = kb("MemAvailable").map(|free| free.saturating_mul(1024));
+        out.push(self::memory(total.saturating_mul(1024), free));
     }
     let kernel = line(&root.join("proc/sys/kernel/osrelease"));
     let wsl = kernel.as_deref().is_some_and(devup::wsl_kernel);
@@ -128,6 +221,16 @@ fn machine(root: &Path) -> Vec<Fact> {
         out.push(fact(part, "System", name + inside));
     }
     out
+}
+
+/// The memory there is and what is free of it, in bytes.
+fn memory(total: u64, free: Option<u64>) -> Fact {
+    let mut memory = fact("Machine", "Memory", size(total));
+    if let Some(free) = free.filter(|free| *free <= total) {
+        memory.value += &format!(", {} free", size(free));
+        memory.percent = percent(total.saturating_sub(free), total);
+    }
+    memory
 }
 
 /// `part` of `whole` in percent, when there is a whole.
@@ -163,40 +266,64 @@ fn batteries(root: &Path) -> Vec<Fact> {
         let pair = |full: &str, design: &str| {
             Some((number(&supply.join(full))?, number(&supply.join(design))?))
         };
-        let health = pair("energy_full", "energy_full_design")
-            .or_else(|| pair("charge_full", "charge_full_design"))
-            .and_then(|(full, design)| percent(full, design));
-        if let Some(health) = health {
-            let mut row = fact(part, "Health", format!("holds {health}% of what it did when new"));
-            row.percent = Some(health);
-            row.mark = match health {
-                80.. => Mark::Good,
-                60..80 => Mark::Warn,
-                _ => Mark::Bad,
-            };
-            out.push(row);
-        }
-        if let Some(cycles) = number(&supply.join("cycle_count")).filter(|cycles| *cycles > 0) {
-            out.push(fact(part, "Cycles", format!("{cycles} charge cycle(s)")));
-        }
+        let holds = pair("energy_full", "energy_full_design")
+            .or_else(|| pair("charge_full", "charge_full_design"));
+        out.extend(wear(holds, number(&supply.join("cycle_count"))));
     }
     out
 }
 
+/// How worn a battery is: what it holds now and held when new, and how often
+/// it was charged.
+fn wear(holds: Option<(u64, u64)>, cycles: Option<u64>) -> Vec<Fact> {
+    let mut out = Vec::new();
+    if let Some(health) = holds.and_then(|(full, design)| percent(full, design)) {
+        let mut row = fact("Battery", "Health", format!("holds {health}% of what it did when new"));
+        row.percent = Some(health);
+        row.mark = match health {
+            80.. => Mark::Good,
+            60..80 => Mark::Warn,
+            _ => Mark::Bad,
+        };
+        out.push(row);
+    }
+    if let Some(cycles) = cycles.filter(|cycles| *cycles > 0) {
+        out.push(fact("Battery", "Cycles", format!("{cycles} charge cycle(s)")));
+    }
+    out
+}
+
+/// Where macOS mounts the disk with everyone's files. `/` is a small sealed
+/// one beside it with the system alone, and both draw on the same space.
+const MAC_DATA: &str = "/System/Volumes/Data";
+
 /// The disks in the output of `df -P -k`: real ones, each once.
 fn disks(df: &str) -> Vec<Fact> {
+    let mac = df.lines().any(|line| line.trim_end().ends_with(MAC_DATA));
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for line in df.lines().skip(1) {
         let mut words = line.split_whitespace();
-        let (Some(device), Some(total), Some(used), Some(_free), Some(_share)) =
+        let (Some(device), Some(total), Some(used), Some(free), Some(_share)) =
             (words.next(), words.next(), words.next(), words.next(), words.next())
         else {
             continue;
         };
         // A mount point may have spaces in it.
-        let mount = words.collect::<Vec<_>>().join(" ");
-        let (Ok(total), Ok(used)) = (total.parse::<u64>(), used.parse::<u64>()) else { continue };
+        let mut mount = words.collect::<Vec<_>>().join(" ");
+        if mac && mount == "/" {
+            continue;
+        }
+        if mount == MAC_DATA {
+            mount = "/".into();
+        }
+        let (Ok(total), Ok(mut used)) = (total.parse::<u64>(), used.parse::<u64>()) else {
+            continue;
+        };
+        // Volumes of a Mac share one disk: what the others took is not free.
+        if mac && let Ok(free) = free.parse::<u64>() {
+            used = used.max(total.saturating_sub(free));
+        }
         // In WSL the drives of Windows are here as well, as `C:\\`. The disk of
         // this Linux is a file on one, and full when that is.
         let windows = device.ends_with(":\\") && device.len() == 3;
@@ -313,6 +440,55 @@ mod tests {
         assert_eq!((health.percent, health.mark), (Some(75), Mark::Warn));
         let memory = facts.iter().find(|f| f.name == "Memory").unwrap();
         assert_eq!(memory.percent, Some(75));
+    }
+
+    #[test]
+    fn a_mac_is_read_from_what_its_tools_say() {
+        let mac = Mac {
+            sysctl: "hw.model: Mac16,1\nhw.memsize: 17179869184\nhw.logicalcpu: 10\n\
+                     machdep.cpu.brand_string: Apple M4\nkern.osrelease: 25.1.0\n"
+                .into(),
+            version: "ProductName:\t\tmacOS\nProductVersion:\t\t26.1\nBuildVersion:\t\t25B78\n"
+                .into(),
+            pages: "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n\
+                    Pages free:                               62144.\n\
+                    Pages active:                            400000.\n\
+                    Pages inactive:                          190000.\n\
+                    Pages speculative:                        10000.\n"
+                .into(),
+            charge: "Now drawing from 'Battery Power'\n \
+                     -InternalBattery-0 (id=1234567)\t85%; discharging; 4:12 remaining present: true\n"
+                .into(),
+            battery: "+-o AppleSmartBattery  <class AppleSmartBattery>\n    {\n      \
+                      \"BatteryData\" = {\"DesignCapacity\"=1,\"CycleCount\"=2}\n      \
+                      \"AppleRawMaxCapacity\" = 4560\n      \"DesignCapacity\" = 6000\n      \
+                      \"CycleCount\" = 88\n    }\n"
+                .into(),
+        };
+        let df = "Filesystem     1024-blocks      Used Available Capacity  Mounted on\n\
+                  /dev/disk3s1s1   500000000  12000000 100000000    11%    /\n\
+                  devfs                  200       200         0   100%    /dev\n\
+                  /dev/disk3s6     500000000   2000000 100000000     2%    /System/Volumes/VM\n\
+                  /dev/disk3s5     500000000 380000000 100000000    80%    /System/Volumes/Data\n\
+                  map auto_home            0         0         0   100%    /System/Volumes/Data/home\n\
+                  /dev/disk5s1    1000000000 100000000 900000000    10%    /Volumes/My Drive\n";
+        let facts = mac_facts(&mac, Some(df));
+        let of = |part, name| value(&facts, part, name);
+        assert_eq!(of("Machine", "Model"), Some("Apple Mac16,1"));
+        assert_eq!(of("Machine", "Processor"), Some("Apple M4, 10 thread(s)"));
+        assert_eq!(of("Machine", "Memory"), Some("17.2 GB, 4.3 GB free"));
+        assert_eq!(of("Machine", "Kernel"), Some("25.1.0"));
+        assert_eq!(of("Machine", "System"), Some("macOS 26.1"));
+        assert_eq!(of("Battery", "Charge"), Some("85%, discharging"));
+        assert_eq!(of("Battery", "Health"), Some("holds 76% of what it did when new"));
+        assert_eq!(of("Battery", "Cycles"), Some("88 charge cycle(s)"));
+        let disks: Vec<(&str, Option<u8>)> = facts
+            .iter()
+            .filter(|fact| fact.part == "Disks")
+            .map(|fact| (fact.name.as_str(), fact.percent))
+            .collect();
+        assert_eq!(disks, [("/", Some(80)), ("/Volumes/My Drive", Some(10))]);
+        assert_eq!(mac_facts(&Mac::default(), None), []);
     }
 
     #[test]

@@ -11,11 +11,15 @@ restic_version() { "$1" version 2>/dev/null | awk 'NR==1 {print $2}'; }
 section_restic() {
     local dest="${XDG_DATA_HOME:-$HOME/.local/share}/stockpot/bin/restic"
     [ -x "$dest" ] || [ "${RESTIC_INSTALL:-}" = 1 ] || return 90
-    local arch current="" tag version tmp rc=0
+    local os arch current="" tag version tmp rc=0
     case "$(uname -m)" in
         x86_64) arch=amd64 ;;
-        aarch64) arch=arm64 ;;
+        aarch64 | arm64) arch=arm64 ;;
         *) echo "no restic release for $(uname -m)" >&2; return 1 ;;
+    esac
+    case "$(uname -s)" in
+        Darwin) os=darwin ;;
+        *) os=linux ;;
     esac
     [ ! -x "$dest" ] || current="$(restic_version "$dest")"
     tag="$(github_latest_tag restic/restic)" || return 1
@@ -30,11 +34,11 @@ section_restic() {
     tmp="$(mktemp -d "${dest%/*}/.restic.XXXXXX")" || return 1
     # It gets every file and the passphrase, so the maker's signature counts
     # too, not only what GitHub says about the file.
-    github_fetch restic/restic "$tag" "restic_${version}_linux_${arch}.bz2" "$tmp/restic.bz2" &&
+    github_fetch restic/restic "$tag" "restic_${version}_${os}_${arch}.bz2" "$tmp/restic.bz2" &&
         github_fetch restic/restic "$tag" SHA256SUMS "$tmp/sums" &&
         github_fetch restic/restic "$tag" SHA256SUMS.asc "$tmp/sums.asc" &&
         verify_signed "$(dirname "$(readlink -f "$0")")/restic.asc" "$tmp/sums.asc" "$tmp/sums" &&
-        verify_sha256 "$tmp/restic.bz2" "$(awk -v f="restic_${version}_linux_${arch}.bz2" '$2==f {print $1}' "$tmp/sums")" &&
+        verify_sha256 "$tmp/restic.bz2" "$(awk -v f="restic_${version}_${os}_${arch}.bz2" '$2==f {print $1}' "$tmp/sums")" &&
         bunzip2 "$tmp/restic.bz2" &&
         chmod 0755 "$tmp/restic" &&
         expect_version restic "$(restic_version "$tmp/restic")" "$version" &&

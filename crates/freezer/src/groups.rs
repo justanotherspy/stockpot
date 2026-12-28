@@ -45,9 +45,29 @@ pub(crate) const GROUPS: &[Group] = &[
             ".config/age",
             ".config/sops",
             ".local/share/keyrings",
+            "Library/Keychains",
         ],
     },
-    Group { name: CONFIG, about: "dotfiles and settings", usual: true, roots: &[] },
+    Group {
+        name: CONFIG,
+        about: "dotfiles and settings",
+        usual: true,
+        // Hidden files, and where a Mac keeps the settings of its programs.
+        roots: &[
+            "Library/Fonts",
+            "Library/KeyBindings",
+            "Library/LaunchAgents",
+            "Library/Preferences",
+            "Library/Services",
+            "Library/Application Support/Claude",
+            "Library/Application Support/Code/User",
+            "Library/Application Support/Cursor/User",
+            "Library/Application Support/com.mitchellh.ghostty",
+            "Library/Application Support/go",
+            "Library/Application Support/iTerm2",
+            "Library/Application Support/lazygit",
+        ],
+    },
     Group {
         name: "repos",
         about: "code, with uncommitted and unpushed work",
@@ -85,6 +105,15 @@ pub(crate) const GROUPS: &[Group] = &[
             ".var/app/app.zen_browser.zen",
             "snap/firefox",
             "snap/chromium",
+            "Library/Safari",
+            "Library/Application Support/Arc",
+            "Library/Application Support/BraveSoftware",
+            "Library/Application Support/Chromium",
+            "Library/Application Support/Firefox",
+            "Library/Application Support/Google/Chrome",
+            "Library/Application Support/Microsoft Edge",
+            "Library/Application Support/Vivaldi",
+            "Library/Application Support/zen",
         ],
     },
     Group {
@@ -95,16 +124,16 @@ pub(crate) const GROUPS: &[Group] = &[
     },
     Group {
         name: "media",
-        about: "Pictures, Videos, Music",
+        about: "Pictures, Videos or Movies, Music",
         usual: false,
-        roots: &["Pictures", "Videos", "Music"],
+        roots: &["Pictures", "Videos", "Movies", "Music"],
     },
     Group { name: "downloads", about: "Downloads", usual: false, roots: &["Downloads"] },
     Group {
         name: "apps",
-        about: "data of Flatpak and Snap apps, such as chat history",
+        about: "data of desktop apps, such as chat history",
         usual: false,
-        roots: &[".var", "snap"],
+        roots: &[".var", "snap", "Library/Application Support"],
     },
 ];
 
@@ -130,8 +159,15 @@ pub(crate) fn hidden(rel: &Path) -> bool {
     rel.as_os_str().as_encoded_bytes().first() == Some(&b'.')
 }
 
+/// Whether programs keep their own files there, and not a person: a hidden
+/// folder, or the Library of a Mac.
+fn programs(rel: &Path) -> bool {
+    hidden(rel) || rel.starts_with("Library")
+}
+
 /// Places that programs fill again by themselves.
 const REFILLED: &[&str] = &[
+    ".Trash",
     ".cache",
     ".cargo/bin",
     ".cargo/git",
@@ -155,6 +191,7 @@ const REFILLED: &[&str] = &[
     ".local/share/mise/installs",
     ".local/share/pnpm",
     ".local/share/uv",
+    "Library/Application Support/Claude/vm_bundles",
 ];
 
 /// Folders that a build or a tool makes, wherever they are.
@@ -187,8 +224,8 @@ const VENV: &[&str] = &[
     "CACHEDIR.TAG",
 ];
 
-/// Cache folders of desktop programs. Only looked for in hidden folders: a
-/// folder of yours may well be called Cache.
+/// Cache folders of desktop programs. Only looked for where programs keep
+/// their files: a folder of yours may well be called Cache.
 const CACHES: &[&str] = &[
     "cache",
     "cache2",
@@ -240,7 +277,7 @@ pub(crate) fn skipped(rel: &Path, dir: &Path) -> Option<&'static str> {
     if of_venv(dir) && only_venv(dir) {
         return Some("build output");
     }
-    if tagged(dir) || (hidden(rel) && CACHES.contains(&name.to_lowercase().as_str())) {
+    if tagged(dir) || (programs(rel) && CACHES.contains(&name.to_lowercase().as_str())) {
         return Some("caches and downloads");
     }
     None
@@ -300,6 +337,12 @@ mod tests {
         assert_eq!(of(".local/share/keyrings/login"), "keys");
         assert_eq!(of(PACKAGES), "packages");
         assert_eq!(of("notes.txt"), EXTRA);
+        let support = |rest: &str| owner(&Path::new("Library/Application Support").join(rest));
+        assert_eq!(support("Google/Chrome/Default/Bookmarks"), "browsers");
+        assert_eq!(support("Code/User/settings.json"), CONFIG);
+        assert_eq!(support("Example Chat/history"), "apps");
+        assert_eq!(of("Library/Keychains/login.keychain-db"), "keys");
+        assert_eq!(of("Library/Mail"), EXTRA);
     }
 
     #[test]
@@ -359,9 +402,12 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_is_only_guessed_in_hidden_folders() {
+    fn a_cache_is_only_guessed_where_programs_keep_files() {
         let nowhere = Path::new("/nonexistent/Cache");
         assert_eq!(skipped(Path::new("Documents/Cache"), nowhere), None);
         assert!(skipped(Path::new(".config/App/Cache"), nowhere).is_some());
+        let app = Path::new("Library/Application Support/App/Cache");
+        assert!(skipped(app, nowhere).is_some());
+        assert!(skipped(Path::new(".Trash"), nowhere).is_some());
     }
 }

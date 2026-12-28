@@ -17,6 +17,7 @@ pub const SCRIPTS: &[(&str, &str)] = &[
     ("modules/restic.asc", include_str!("../modules/restic.asc")),
     ("modules/awscli.sh", include_str!("../modules/awscli.sh")),
     ("modules/blesh.sh", include_str!("../modules/blesh.sh")),
+    ("modules/brew.sh", include_str!("../modules/brew.sh")),
     ("modules/cargobins.sh", include_str!("../modules/cargobins.sh")),
     ("modules/claude.sh", include_str!("../modules/claude.sh")),
     ("modules/go.sh", include_str!("../modules/go.sh")),
@@ -84,6 +85,12 @@ pub struct Module {
     pub description: String,
     /// How long a success counts for in a bare run: `12h`, `1d`, `2w`.
     pub cadence: Option<String>,
+    /// The one system it is for, `linux` or `macos`, where the entry says so.
+    pub on: Option<String>,
+    /// The tool it updates where that has its own way to stay up to date. One
+    /// that Homebrew installed is Homebrew's to update, so then the module is
+    /// skipped.
+    pub own: Option<String>,
     /// The commands that must exist, when the entry names any.
     pub requires: Option<Vec<String>>,
     /// Any one of these must be there, or there is nothing to update: a file
@@ -117,6 +124,8 @@ impl Module {
             name: name.to_owned(),
             description: text(field("description")).unwrap_or_default(),
             cadence: text(field("cadence")),
+            on: text(field("on")),
+            own: text(field("own")),
             requires: given(field("requires")).map(lines),
             needs: given(field("needs")).map(lines).unwrap_or_default(),
             update: given(field("update")).map(lines).unwrap_or_default(),
@@ -163,7 +172,15 @@ impl Manifest {
     ///
     /// When the chosen file cannot be read or is not a JSON object of objects.
     pub fn load(env: &Env) -> Result<Self> {
-        Self::read(Source::find(env)?)
+        Ok(Self::read(Source::find(env)?)?.for_this_system(crate::mac()))
+    }
+
+    /// The manifest without the modules that are for another system.
+    #[must_use]
+    pub fn for_this_system(mut self, mac: bool) -> Self {
+        let here = if mac { "macos" } else { "linux" };
+        self.modules.retain(|module| module.on.as_deref().is_none_or(|on| on == here));
+        self
     }
 
     /// Reads the manifest at `source`.
@@ -283,7 +300,7 @@ mod tests {
         let manifest = embedded();
         let parsed: Vec<&str> = manifest.modules.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(parsed, names);
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 31);
         for (name, entry) in raw {
             let entry = entry.as_object().unwrap();
             assert_ne!(entry.contains_key("update"), entry.contains_key("script"), "{name}");
@@ -297,14 +314,62 @@ mod tests {
                         "script",
                         "completions",
                         "cadence",
-                        "sudo"
+                        "sudo",
+                        "on",
+                        "own"
                     ]
                     .contains(&key.as_str()),
                     "{name}.{key}"
                 );
             }
+            let on = entry.get("on").map(|on| on.as_str().unwrap());
+            assert!(matches!(on, None | Some("linux" | "macos")), "{name}");
             if let Some(cadence) = entry.get("cadence") {
                 assert!(crate::format::cadence_seconds(cadence.as_str().unwrap()).is_some());
+            }
+        }
+    }
+
+    /// Every module that needs apt, or fetches a build for Linux only, stays
+    /// off a Mac, where Homebrew leads.
+    #[test]
+    fn each_system_gets_its_own_modules() {
+        let names = |mac| -> Vec<String> {
+            embedded().for_this_system(mac).modules.into_iter().map(|module| module.name).collect()
+        };
+        let (linux, mac) = (names(false), names(true));
+        assert_eq!((linux.len(), linux[0].as_str()), (30, "apt"));
+        assert!(!linux.contains(&"brew".to_owned()));
+        assert_eq!(
+            mac,
+            [
+                "brew",
+                "rust",
+                "cargobins",
+                "gobin",
+                "restic",
+                "golangci-lint",
+                "node",
+                "uv",
+                "bun",
+                "blesh",
+                "gh-extensions",
+                "sprite",
+                "hey",
+                "skills",
+                "claude",
+                "grok"
+            ]
+        );
+        for module in embedded().for_this_system(true).modules {
+            let text = module.script.as_deref().and_then(|script| {
+                SCRIPTS.iter().find(|(path, _)| *path == script).map(|(_, text)| *text)
+            });
+            let lines = module.update.iter().map(String::as_str).chain(text);
+            for line in lines {
+                for linux in ["sudo ", "intel_only", "apt "] {
+                    assert!(!line.contains(linux), "{}: {linux}", module.name);
+                }
             }
         }
     }
@@ -350,7 +415,7 @@ mod tests {
         let manifest = embedded();
         let scripts: Vec<&str> =
             manifest.modules.iter().filter_map(|m| m.script.as_deref()).collect();
-        assert_eq!(scripts.len(), 23);
+        assert_eq!(scripts.len(), 24);
         for script in &scripts {
             let Script::Embedded(_, text) = manifest.script(script) else {
                 panic!("{script} is not embedded");

@@ -1,5 +1,5 @@
 //! Which system this is: whether restock's modules are made for it, and what
-//! is different where Linux runs inside Windows (WSL).
+//! is different on a Mac and where Linux runs inside Windows (WSL).
 
 use std::{
     ffi::{OsStr, OsString},
@@ -8,15 +8,16 @@ use std::{
 };
 
 /// What is said where restock has nothing to do.
-pub const ELSEWHERE: &str = "restock is only for Pop!_OS and Ubuntu";
+pub const ELSEWHERE: &str = "restock is only for macOS, Pop!_OS and Ubuntu";
 
-/// Whether this is a system the modules are written for: Pop!_OS or Ubuntu,
-/// on a machine of its own or in WSL. They install apt packages and Linux
-/// builds, so anywhere else a run would do harm. `RESTOCK_ANY_OS=1` skips the
-/// question, for the tests.
+/// Whether this is a system the modules are written for: macOS, or Pop!_OS or
+/// Ubuntu, on a machine of its own or in WSL. They install packages and builds
+/// made for those, so anywhere else a run would do harm. `RESTOCK_ANY_OS=1`
+/// skips the question, for the tests.
 #[must_use]
 pub fn supported() -> bool {
-    std::env::var_os("RESTOCK_ANY_OS").is_some_and(|value| value == "1")
+    mac()
+        || std::env::var_os("RESTOCK_ANY_OS").is_some_and(|value| value == "1")
         || std::fs::read_to_string("/etc/os-release").is_ok_and(|text| is_ours(&text))
 }
 
@@ -26,6 +27,37 @@ fn is_ours(os_release: &str) -> bool {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("ID="))
         .any(|id| matches!(id.trim_matches('"'), "pop" | "ubuntu"))
+}
+
+/// Whether this is a Mac. `STOCKPOT_MAC=1` or `0` answers instead, for the
+/// tests.
+#[must_use]
+pub fn mac() -> bool {
+    static MAC: OnceLock<bool> = OnceLock::new();
+    *MAC.get_or_init(|| {
+        std::env::var_os("STOCKPOT_MAC").map_or(cfg!(target_os = "macos"), |said| said == "1")
+    })
+}
+
+/// Where Homebrew puts its programs: on Apple silicon, and on Intel.
+const BREW: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// `path`, a `PATH`, with Homebrew's folders at its end on a Mac. Only a shell
+/// that read its profile has them, and a program started from the Dock or by
+/// an editor did not.
+#[must_use]
+pub fn with_brew(path: &OsStr) -> OsString {
+    if mac() { with_folders(path, &BREW) } else { path.to_owned() }
+}
+
+fn with_folders(path: &OsStr, folders: &[&str]) -> OsString {
+    let mut all: Vec<PathBuf> = std::env::split_paths(path).collect();
+    for folder in folders.iter().map(PathBuf::from) {
+        if !all.contains(&folder) {
+            all.push(folder);
+        }
+    }
+    std::env::join_paths(all).unwrap_or_else(|_| path.to_owned())
 }
 
 /// Whether this Linux runs inside Windows. `STOCKPOT_WSL=1` or `0` answers
@@ -157,6 +189,14 @@ drvfsaD /mnt/my\\040d virtiofs rw,noatime 0 0
         assert!(!is_ours("ID=arch\nVARIANT_ID=pop\n"));
         assert!(!is_ours("ID=debian\n"));
         assert!(!is_ours(""));
+    }
+
+    #[test]
+    fn homebrew_comes_last_and_once() {
+        let path = |path: &str| with_folders(OsStr::new(path), &BREW);
+        assert_eq!(path("/usr/bin:/bin"), "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin");
+        let there = "/opt/homebrew/bin:/usr/local/bin:/usr/bin";
+        assert_eq!(path(there), there);
     }
 
     #[test]

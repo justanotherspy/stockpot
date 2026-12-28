@@ -71,8 +71,14 @@ run_installer() { # run_installer <url> [args...]
     return "$rc"
 }
 
+# macOS has shasum where Linux has sha256sum.
+sha256_of() { # sha256_of <file>
+    if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi |
+        awk '{print $1}'
+}
+
 verify_sha256() { # verify_sha256 <file> <hex digest>
-    if [ -z "$2" ] || ! sha256sum --check --status <<<"$2  $1"; then
+    if [ -z "$2" ] || [ "$(sha256_of "$1")" != "$2" ]; then
         echo "checksum verification failed: ${1##*/}" >&2
         return 1
     fi
@@ -84,7 +90,9 @@ verify_sha256() { # verify_sha256 <file> <hex digest>
 verify_signed() { # verify_signed <key file> <signature> <file>
     local ring rc=0
     if ! { command -v gpg && command -v gpgv; } >/dev/null; then
-        echo "gpg is required to check ${3##*/} (sudo apt install gpg gpgv)" >&2
+        local how="sudo apt install gpg gpgv"
+        [ "$(uname -s)" != Darwin ] || how="brew install gnupg"
+        echo "gpg is required to check ${3##*/} ($how)" >&2
         return 1
     fi
     ring="$(mktemp)" || return 1
@@ -101,6 +109,7 @@ verify_signed() { # verify_signed <key file> <signature> <file>
 # because the anonymous API allows only 60 requests an hour.
 github_fetch() { # github_fetch <owner/repo> <tag> <asset> <dest>
     local api="repos/$1/releases/tags/$2" json digest
+    command -v jq >/dev/null || { echo "jq is required to check $3" >&2; return 1; }
     json="$(gh api "$api" 2>/dev/null)" ||
         json="$(curl -fsSL "https://api.github.com/$api")" || return 1
     # Asset names are matched ignoring case, as GitHub's download URLs are:

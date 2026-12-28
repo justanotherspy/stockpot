@@ -1,5 +1,5 @@
-//! `restock`: keeps a Pop!_OS or Ubuntu machine's dev toolchain up to date from a module
-//! manifest. The crate, its variables and its state keep the name of the bash
+//! `restock`: keeps the dev toolchain of a Mac, or of a Pop!_OS or Ubuntu machine,
+//! up to date from a module manifest. The crate, its variables and its state keep the name of the bash
 //! original, devup, whose stamps and lock it shares.
 //!
 //! The manifest and its module scripts are built into the binary, so there is
@@ -32,7 +32,8 @@ use std::{
 pub use clean::{NAMES as CLEANABLE, Space, comes_back, human, space};
 pub use plan::{PlanItem, PlanState};
 pub use system::{
-    ELSEWHERE, linux_path, on_windows_disk, supported, windows_drives, wsl, wsl_kernel,
+    ELSEWHERE, linux_path, mac, on_windows_disk, supported, windows_drives, with_brew, wsl,
+    wsl_kernel,
 };
 
 /// The name this process was called by, see [`me`].
@@ -127,7 +128,7 @@ pub fn modules() -> color_eyre::Result<Vec<String>> {
 
 /// Fetches restic for `stockpot freeze`, with the module that keeps it up to
 /// date from then on. It goes in the home directory, so it needs no sudo and
-/// works on any Linux. Returns whether it worked, the module says why not.
+/// works on any Linux and on a Mac. Returns whether it worked, the module says why not.
 ///
 /// # Errors
 ///

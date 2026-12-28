@@ -169,6 +169,9 @@ fn nothing_to_update(module: &Module, manifest: &Manifest, env: &Env) -> Option<
             |place| format!("no {}", env.show(&place)),
         ));
     }
+    if let Some(own) = module.own.as_deref().filter(|own| env.from_brew(own)) {
+        return Some(format!("{own} is Homebrew's to update"));
+    }
     let text = manifest.script(module.script.as_deref()?).text()?;
     let (tool, places) = text.lines().find_map(ours)?;
     let found = env.find(tool)?;
