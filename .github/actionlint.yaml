@@ -1,0 +1,11 @@
+# actionlint configuration (read from here by `just actionlint`).
+#
+# GitHub Actions added the `cache-mode` key in September 2026, after
+# actionlint 1.7.12, which still reports it as an unexpected key. The
+# release workflows use no cache and set `cache-mode: none` so no job can
+# restore or save one. Only that message is ignored; any other unknown key
+# is still an error. Drop this once an actionlint release knows the key.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'unexpected key "cache-mode" for "(workflow|job)" section'
