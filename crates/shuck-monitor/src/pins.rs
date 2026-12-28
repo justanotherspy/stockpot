@@ -186,7 +186,7 @@ fn pin_event(repo: &str, f: &Finding, now: Timestamp) -> Event {
 /// Whether a tree's branch changes a workflow or action file against the
 /// default branch. A pin is worth interrupting for only when the work at hand
 /// touches it, so anything unclear is a no, and so is a tree git does not
-/// answer for within [`GIT_LIMIT`].
+/// answer for within `GIT_LIMIT`.
 #[must_use]
 pub fn branch_touches_workflows(dir: &Path) -> bool {
     touches_workflows(dir, GIT_LIMIT)

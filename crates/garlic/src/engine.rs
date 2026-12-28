@@ -294,7 +294,7 @@ fn check_thresholds(state: &mut State, config: &Config) -> Option<i64> {
     check_thresholds_at(state, config, accumulated)
 }
 
-/// [`check_thresholds`] against an explicit total, so a caller can test a
+/// `check_thresholds` against an explicit total, so a caller can test a
 /// *live* figure (see [`live_view`]) without persisting it as the day's total.
 pub fn check_thresholds_at(state: &mut State, config: &Config, accumulated: f64) -> Option<i64> {
     day::crossed(

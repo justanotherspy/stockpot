@@ -22,7 +22,7 @@ use crate::sync::{flush, hooks_block_on_sync};
 
 /// A break nudge about to be shown: the hardcoded message plus what fired it.
 ///
-/// The classic hook relays `message` through Claude (see [`frame_nudge`]); the
+/// The classic hook relays `message` through Claude (see `frame_nudge`); the
 /// plugin's hooks module shows it to the user directly, so it wants the raw
 /// text and the kind.
 #[derive(Clone, Debug, PartialEq)]

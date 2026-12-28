@@ -3,7 +3,7 @@
 //! on-disk cache ([`cache`]). Repositories ([`repos`]), pull requests as a
 //! reviewer reads them ([`pulls`]) and what protects a repository
 //! ([`settings`]) only read. The one way to change anything on GitHub is
-//! [`write`], which needs a permit that only an applied plan has.
+//! [`mod@write`], which needs a permit that only an applied plan has.
 
 pub mod cache;
 pub mod checkout;
