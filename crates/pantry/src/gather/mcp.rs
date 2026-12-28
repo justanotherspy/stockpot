@@ -37,8 +37,7 @@ fn server(name: &str, definition: &Value, source: Source) -> McpServer {
     let args: Vec<String> = definition
         .get("args")
         .and_then(Value::as_array)
-        .map(|args| args.iter().filter_map(Value::as_str).map(one_line).collect())
-        .unwrap_or_default();
+        .map_or_default(|args| args.iter().filter_map(Value::as_str).map(one_line).collect());
     let target = match kind {
         McpKind::Stdio => mask::command_line(&one_line(text("command").unwrap_or_default()), &args),
         McpKind::Http | McpKind::Sse => mask::url(&one_line(text("url").unwrap_or_default())),

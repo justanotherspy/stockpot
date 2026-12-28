@@ -69,7 +69,7 @@ fn plugins(inventory: &Inventory, problems: &mut Vec<Problem>) {
             }
         }
         for install in plugin.installs.iter().filter(|install| install.missing) {
-            let path = install.path.as_deref().map(shown).unwrap_or_default();
+            let path = install.path.as_deref().map_or_default(shown);
             let again = Change::Install { id: plugin.id.clone(), scope: install.scope };
             problems.push(Problem {
                 level: Level::Error,
@@ -291,7 +291,6 @@ fn words(command: &str) -> Vec<String> {
     for c in command.chars() {
         match (quote, c) {
             (Some(open), _) if c == open => quote = None,
-            (Some(_), _) => word.push(c),
             (None, '"' | '\'') => {
                 quote = Some(c);
                 started = true;
@@ -303,7 +302,8 @@ fn words(command: &str) -> Vec<String> {
                     started = false;
                 }
             }
-            (None, _) => word.push(c),
+            // Anything else is part of the word, inside quotes or outside.
+            _ => word.push(c),
         }
     }
     if started || !word.is_empty() {
@@ -384,11 +384,11 @@ mod tests {
 
     #[test]
     fn a_setup_with_everything_in_place_has_only_the_ghost_to_report() {
+        use std::os::unix::fs::PermissionsExt as _;
         let (_dir, roots) = stocked(&["curl", "garlic", "bash", "garnish"]);
         // The plugin's hook script is there and can be run.
         let script = roots.config.join("plugins/cache/mk/soup/1.2.0/check.sh");
         put(&script, "#!/bin/sh\n");
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let problems = doctor(&inventory(&roots));
         assert_eq!(kinds(&problems), ["plugin-not-installed", "mcp-twice"], "{problems:#?}");

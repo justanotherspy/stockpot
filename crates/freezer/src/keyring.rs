@@ -6,6 +6,7 @@
 
 use std::{
     ffi::OsStr,
+    fmt::Write as _,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -57,9 +58,10 @@ fn find(path: &OsStr, macos: bool) -> Option<Box<dyn Keyring>> {
             .find(|file| is_program(file))
     };
     if macos {
-        program("security").map(|program| Box::new(Security { program }) as Box<dyn Keyring>)
+        program("security").map(|program| -> Box<dyn Keyring> { Box::new(Security { program }) })
     } else {
-        program("secret-tool").map(|program| Box::new(SecretTool { program }) as Box<dyn Keyring>)
+        program("secret-tool")
+            .map(|program| -> Box<dyn Keyring> { Box::new(SecretTool { program }) })
     }
 }
 
@@ -72,6 +74,7 @@ struct Said {
 
 /// Runs `program` with `input` on its stdin, for as long as [`PATIENCE`].
 fn run(program: &Path, args: &[&OsStr], input: &str) -> Result<Said> {
+    type Pipe = Box<dyn std::io::Read + Send>;
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -83,7 +86,7 @@ fn run(program: &Path, args: &[&OsStr], input: &str) -> Result<Said> {
         // A program that stopped before reading says why itself.
         let _ = stdin.write_all(input.as_bytes());
     }
-    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+    let read = |pipe: Option<Pipe>| {
         std::thread::spawn(move || {
             let mut text = Vec::new();
             if let Some(mut pipe) = pipe {
@@ -92,8 +95,8 @@ fn run(program: &Path, args: &[&OsStr], input: &str) -> Result<Said> {
             String::from_utf8_lossy(&text).into_owned()
         })
     };
-    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let out = read(child.stdout.take().map(|pipe| -> Pipe { Box::new(pipe) }));
+    let err = read(child.stderr.take().map(|pipe| -> Pipe { Box::new(pipe) }));
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -131,7 +134,9 @@ fn account(folder: &Path) -> String {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'.' | b'_' | b'-' => {
                 out.push(char::from(*byte));
             }
-            other => out.push_str(&format!("%{other:02X}")),
+            other => {
+                let _ = write!(out, "%{other:02X}");
+            }
         }
     }
     out
@@ -205,7 +210,10 @@ impl Keyring for Security {
     fn put(&self, folder: &Path, passphrase: &str) -> Result<()> {
         // As a command on its stdin, so the passphrase is in nobody's list of
         // processes. In hex, so no character of it can end the command.
-        let hex: String = passphrase.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let hex = passphrase.bytes().fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
         let command =
             format!("add-generic-password -U -s {SERVICE} -a {} -X {hex}\n", account(folder));
         let said = run(&self.program, &[OsStr::new("-i")], &command)?;

@@ -56,7 +56,7 @@ pub(crate) struct File {
 
 impl File {
     /// The value at a JSON pointer.
-    pub fn at(&self, pointer: &str) -> Option<&Value> {
+    pub(crate) fn at(&self, pointer: &str) -> Option<&Value> {
         self.doc.as_ref()?.pointer(pointer)
     }
 }
@@ -123,7 +123,7 @@ impl Loaded {
     }
 
     /// The files that count in a repository, the weightiest last.
-    pub fn for_project(&self, project: &Path) -> Vec<&File> {
+    pub(crate) fn for_project(&self, project: &Path) -> Vec<&File> {
         let mut files: Vec<&File> =
             self.files.iter().filter(|file| file.source.applies_to(project)).collect();
         files.sort_by_key(|file| file.source.scope.weight());
@@ -131,7 +131,7 @@ impl Loaded {
     }
 
     /// The value the weightiest file in a repository gives a key, and that file.
-    pub fn effective<'a, T>(
+    pub(crate) fn effective<'a, T>(
         &'a self,
         project: &Path,
         get: impl Fn(&'a File) -> Option<T>,
@@ -143,13 +143,13 @@ impl Loaded {
     }
 
     /// Whether all hooks are switched off in a repository, and by which file.
-    pub fn hooks_off(&self, project: &Path) -> Option<&Source> {
+    pub(crate) fn hooks_off(&self, project: &Path) -> Option<&Source> {
         self.effective(project, |file| file.at("/disableAllHooks")?.as_bool())
             .and_then(|(off, source)| off.then_some(source))
     }
 
     /// What the state file keeps for a repository.
-    pub fn state_of(&self, project: &Path) -> Option<&Value> {
+    pub(crate) fn state_of(&self, project: &Path) -> Option<&Value> {
         let projects = self.state.as_ref()?.get("projects")?.as_object()?;
         projects.get(project.to_string_lossy().as_ref()).or_else(|| {
             let real = std::fs::canonicalize(project).ok()?;
@@ -162,8 +162,7 @@ impl Loaded {
 pub(crate) fn strings(doc: Option<&Value>, pointer: &str) -> Vec<String> {
     doc.and_then(|doc| doc.pointer(pointer))
         .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 /// What one settings file says, for the list.
@@ -183,8 +182,7 @@ pub(crate) fn summary(file: &File) -> Settings {
     let env = file
         .at("/env")
         .and_then(Value::as_object)
-        .map(|env| env.keys().map(|name| one_line(name)).collect())
-        .unwrap_or_default();
+        .map_or_default(|env| env.keys().map(|name| one_line(name)).collect());
     Settings {
         source: file.source.clone(),
         exists: file.exists,
@@ -222,7 +220,7 @@ fn members(value: &Value) -> Option<String> {
 
 /// Every status line that is set, with the one in use marked.
 pub(crate) fn status_lines(loaded: &Loaded, roots: &Roots) -> Vec<StatusLine> {
-    let line = |file: &File| file.at("/statusLine").filter(|line| line.is_object()).is_some();
+    let line = |file: &File| file.at("/statusLine").is_some_and(Value::is_object);
     loaded
         .files
         .iter()
@@ -233,7 +231,7 @@ pub(crate) fn status_lines(loaded: &Loaded, roots: &Roots) -> Vec<StatusLine> {
             // managed files are judged in the main one.
             let project = file.source.project.as_deref().unwrap_or(&roots.project);
             let winner =
-                loaded.effective(project, |other| line(other).then_some(())).map(|(_, s)| s);
+                loaded.effective(project, |other| line(other).then_some(())).map(|((), s)| s);
             let off_because = match (winner, loaded.hooks_off(project)) {
                 (Some(winner), _) if *winner != file.source => Some(format!(
                     "the {} settings set their own, and the weightier file wins",

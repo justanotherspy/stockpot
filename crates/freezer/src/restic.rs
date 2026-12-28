@@ -82,21 +82,21 @@ const GROUP: &str = "group=";
 
 impl Snapshot {
     /// The home directory it was made of.
-    pub fn home(&self) -> Option<&str> {
+    pub(crate) fn home(&self) -> Option<&str> {
         self.tags.iter().find_map(|tag| tag.strip_prefix(HOME))
     }
 
-    pub fn groups(&self) -> Vec<&str> {
+    pub(crate) fn groups(&self) -> Vec<&str> {
         self.tags.iter().filter_map(|tag| tag.strip_prefix(GROUP)).collect()
     }
 
     /// Whether it says it was made after `now`: a clock was wrong.
-    pub fn is_ahead(&self, now: jiff::Timestamp) -> bool {
+    pub(crate) fn is_ahead(&self, now: jiff::Timestamp) -> bool {
         self.time.parse::<jiff::Timestamp>().is_ok_and(|made| made > now)
     }
 
     /// The time, to the minute.
-    pub fn when(&self) -> String {
+    pub(crate) fn when(&self) -> String {
         self.time.get(..16).unwrap_or(&self.time).replace('T', " ")
     }
 }
@@ -121,6 +121,8 @@ pub(crate) struct Made {
     pub unreadable: Vec<String>,
 }
 
+// The fields are the keys of restic's JSON lines.
+#[allow(clippy::struct_field_names)]
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Message {
@@ -144,12 +146,12 @@ struct Reason {
 }
 
 impl Restic {
-    pub fn new(program: PathBuf, repo: PathBuf, passphrase: String) -> Self {
+    pub(crate) const fn new(program: PathBuf, repo: PathBuf, passphrase: String) -> Self {
         Self { program, repo, passphrase }
     }
 
     /// The way in, for the keyring the person asked to keep it in.
-    pub fn passphrase(&self) -> &str {
+    pub(crate) fn passphrase(&self) -> &str {
         &self.passphrase
     }
 
@@ -229,7 +231,7 @@ impl Restic {
     }
 
     /// Makes the repository.
-    pub fn init(&self) -> Result<()> {
+    pub(crate) fn init(&self) -> Result<()> {
         self.output(self.command(&["init", "--json"])).map(drop).inspect_err(|_| {
             // Half a repository would be in the way of the next try. It is only
             // made in an empty folder, so there is nothing else in it.
@@ -238,7 +240,7 @@ impl Restic {
     }
 
     /// Whether the passphrase opens the repository.
-    pub fn opens(&self) -> Result<bool> {
+    pub(crate) fn opens(&self) -> Result<bool> {
         let out = self.start(self.command(&["cat", "config", "--no-lock"]))?.wait_with_output()?;
         match out.status.code() {
             Some(0) => Ok(true),
@@ -249,12 +251,12 @@ impl Restic {
 
     /// Clears the lock of a run that was cut off. restic leaves alone the
     /// lock of one that is still going.
-    pub fn unlock(&self) -> Result<()> {
+    pub(crate) fn unlock(&self) -> Result<()> {
         self.output(self.command(&["unlock"])).map(drop)
     }
 
     /// Backs up `targets` without what `excludes` matches.
-    pub fn backup(
+    pub(crate) fn backup(
         &self,
         home: &Path,
         groups: &[&str],
@@ -322,7 +324,7 @@ impl Restic {
 
     /// Reads the whole repository back and checks every byte of it. The
     /// progress is restic's own, when someone is watching.
-    pub fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         let mut command = self.command(&["check", "--read-data"]);
         if !std::io::stdout().is_terminal() {
             return self.output(command).map(drop);
@@ -333,13 +335,13 @@ impl Restic {
     }
 
     /// Every backup, the oldest first.
-    pub fn snapshots(&self) -> Result<Vec<Snapshot>> {
+    pub(crate) fn snapshots(&self) -> Result<Vec<Snapshot>> {
         let text = self.output(self.command(&["snapshots", "--json", "--no-lock"]))?;
         serde_json::from_str(&text).wrap_err("reading restic's list of backups")
     }
 
     /// Everything in a backup.
-    pub fn list(&self, of: &Snapshot) -> Result<Vec<Node>> {
+    pub(crate) fn list(&self, of: &Snapshot) -> Result<Vec<Node>> {
         let mut command = self.command(&["ls", "--json", "--no-lock"]);
         command.arg(root(of)?);
         let mut nodes = Vec::new();
@@ -361,7 +363,7 @@ impl Restic {
 
     /// Restores what `includes` matches into `to`, and checks what it wrote.
     /// How far it is shows as it goes, when someone is watching.
-    pub fn restore(
+    pub(crate) fn restore(
         &self,
         from: &Snapshot,
         includes: &Path,

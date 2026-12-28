@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeSet,
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -105,7 +106,7 @@ fn mac_facts(mac: &Mac, df: Option<&str>) -> Vec<Fact> {
         out.push(fact(part, "System", format!("{name} {version}")));
     }
     out.extend(mac_battery(mac));
-    out.extend(df.map(disks).unwrap_or_default());
+    out.extend(df.map_or_default(disks));
     out
 }
 
@@ -120,7 +121,7 @@ fn free_pages(vm_stat: &str) -> Option<u64> {
     Some(spare.iter().fold(0_u64, |sum, n| sum.saturating_add(*n)).saturating_mul(size))
 }
 
-/// The battery of a MacBook. A Mac without one says nothing here.
+/// The battery of a `MacBook`. A Mac without one says nothing here.
 fn mac_battery(mac: &Mac) -> Vec<Fact> {
     let mut out = Vec::new();
     // -InternalBattery-0 (id=1234)	85%; discharging; 4:12 remaining present: true
@@ -131,7 +132,7 @@ fn mac_battery(mac: &Mac) -> Vec<Fact> {
         .into_iter()
         .flatten();
     if let Some(charge) = words.next().and_then(|word| word.strip_suffix('%')?.parse().ok()) {
-        let status = words.next().map(|status| format!(", {status}")).unwrap_or_default();
+        let status = words.next().map_or_default(|status| format!(", {status}"));
         let mut row = fact("Battery", "Charge", format!("{charge}%{status}"));
         row.percent = percent(charge, 100);
         out.push(row);
@@ -150,7 +151,7 @@ fn mac_battery(mac: &Mac) -> Vec<Fact> {
 fn facts(root: &Path, df: Option<&str>) -> Vec<Fact> {
     let mut out = machine(root);
     out.extend(batteries(root));
-    out.extend(df.map(disks).unwrap_or_default());
+    out.extend(df.map_or_default(disks));
     out
 }
 
@@ -192,8 +193,8 @@ fn machine(root: &Path) -> Vec<Fact> {
         out.push(fact(part, "Model", model.join(" ")));
     }
     if let Some(version) = dmi("bios_version") {
-        let maker = dmi("bios_vendor").map(|maker| format!("{maker} ")).unwrap_or_default();
-        let date = dmi("bios_date").map(|date| format!(", {date}")).unwrap_or_default();
+        let maker = dmi("bios_vendor").map_or_default(|maker| format!("{maker} "));
+        let date = dmi("bios_date").map_or_default(|date| format!(", {date}"));
         out.push(fact(part, "BIOS", format!("{maker}{version}{date}")));
     }
     if let Some(release) = dmi("ec_firmware_release") {
@@ -227,7 +228,7 @@ fn machine(root: &Path) -> Vec<Fact> {
 fn memory(total: u64, free: Option<u64>) -> Fact {
     let mut memory = fact("Machine", "Memory", size(total));
     if let Some(free) = free.filter(|free| *free <= total) {
-        memory.value += &format!(", {} free", size(free));
+        let _ = write!(memory.value, ", {} free", size(free));
         memory.percent = percent(total.saturating_sub(free), total);
     }
     memory

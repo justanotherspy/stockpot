@@ -71,14 +71,14 @@ pub(crate) struct Mounts {
 
 impl Mounts {
     /// What is mounted now, from `/proc/self/mountinfo` where there is one.
-    pub fn read() -> Self {
+    pub(crate) fn read() -> Self {
         let points = fs::read_to_string("/proc/self/mountinfo").ok().map(|text| points(&text));
         Self { roots: DRIVES.iter().map(PathBuf::from).collect(), points }
     }
 
     /// With these roots and mount points, for a test.
     #[cfg(test)]
-    pub fn of(roots: &[&Path], points: &[&Path]) -> Self {
+    pub(crate) fn of(roots: &[&Path], points: &[&Path]) -> Self {
         Self {
             roots: roots.iter().map(|p| p.to_path_buf()).collect(),
             points: Some(points.iter().map(|p| p.to_path_buf()).collect()),
@@ -86,14 +86,14 @@ impl Mounts {
     }
 
     fn mounted(&self, dir: &Path) -> bool {
-        match &self.points {
-            Some(points) => points.iter().any(|point| point == dir),
+        self.points.as_ref().map_or_else(
             // No list (macOS): a mount point is on another disk than its parent.
-            None => {
+            || {
                 let disk = |path: &Path| path.metadata().map(|meta| meta.dev()).ok();
                 dir.parent().is_some_and(|up| disk(dir).is_some() && disk(dir) != disk(up))
-            }
-        }
+            },
+            |points| points.iter().any(|point| point == dir),
+        )
     }
 
     /// The place for drives that `path` is under, when no drive is mounted

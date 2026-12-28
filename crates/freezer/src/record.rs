@@ -2,7 +2,8 @@
 //! last try that failed.
 
 use std::{
-    fmt, fs,
+    fmt::{self, Write as _},
+    fs,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -74,18 +75,18 @@ fn load<T: DeserializeOwned>(file: &Path) -> Result<Option<T>> {
 }
 
 impl Choices {
-    pub fn load(home: &Home) -> Result<Self> {
+    pub(crate) fn load(home: &Home) -> Result<Self> {
         Ok(load(&home.choices())?.unwrap_or_default())
     }
 
-    pub fn save(&self, home: &Home) -> Result<()> {
+    pub(crate) fn save(&self, home: &Home) -> Result<()> {
         write_private(&home.choices(), &(serde_json::to_string_pretty(self)? + "\n"))
     }
 }
 
 impl Record {
     /// Writes it, and forgets a failure from before it.
-    pub fn save(&self, home: &Home) -> Result<()> {
+    pub(crate) fn save(&self, home: &Home) -> Result<()> {
         write_private(&home.record(), &(serde_json::to_string_pretty(self)? + "\n"))?;
         Failure::clear(home);
         Ok(())
@@ -95,7 +96,7 @@ impl Record {
 impl Failure {
     /// Notes that a backup into `to` failed just now. Best effort: the
     /// failure itself is what the person is told about.
-    pub fn note(home: &Home, to: &Path, why: &str) {
+    pub(crate) fn note(home: &Home, to: &Path, why: &str) {
         let failure = Self { at: now(), to: to.to_path_buf(), why: why.to_owned() };
         if let Ok(text) = serde_json::to_string_pretty(&failure) {
             let _ = write_private(&home.failed(), &(text + "\n"));
@@ -145,12 +146,12 @@ pub(crate) enum Standing {
 }
 
 impl Standing {
-    pub fn is_good(&self) -> bool {
+    pub(crate) const fn is_good(&self) -> bool {
         matches!(self, Self::Good(..) | Self::Moved(_))
     }
 
     /// The same in a few words, for a row of a table.
-    pub fn brief(&self) -> String {
+    pub(crate) fn brief(&self) -> String {
         match self {
             Self::None => "none yet".into(),
             Self::Damaged(_) => "unknown (stockpot doctor)".into(),
@@ -186,11 +187,11 @@ pub(crate) fn standing(home: &Home) -> Standing {
 fn judge(home: &Home, record: &Record, now: u64) -> Standing {
     let mut rest = format!("{} ({})", home.show(&record.to), record.groups.join(", "));
     if record.unreadable > 0 {
-        rest += &format!(", without {} unreadable file(s)", record.unreadable);
+        let _ = write!(rest, ", without {} unreadable file(s)", record.unreadable);
     }
     let what = What { ago: ago(now.saturating_sub(record.at)), rest };
     // A time in the future is a clock that was wrong, then or now.
-    if record.at > now || now - record.at > RECENT.as_secs() {
+    if record.at > now || now.saturating_sub(record.at) > RECENT.as_secs() {
         return Standing::Old(what);
     }
     let without = groups::left_out(&home.dir, &record.groups);

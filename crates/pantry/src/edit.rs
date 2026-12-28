@@ -3,7 +3,7 @@
 //! through a temporary file and leaves a backup beside the original.
 
 use std::{
-    fmt,
+    fmt::{self, Write as _},
     io::Write as _,
     path::{Path, PathBuf},
 };
@@ -16,7 +16,10 @@ use crate::mask;
 
 /// A JSON pointer (RFC 6901) to the place these keys lead to.
 pub(crate) fn pointer(parts: &[&str]) -> String {
-    parts.iter().map(|part| format!("/{}", part.replace('~', "~0").replace('/', "~1"))).collect()
+    parts.iter().fold(String::new(), |mut pointer, part| {
+        let _ = write!(pointer, "/{}", part.replace('~', "~0").replace('/', "~1"));
+        pointer
+    })
 }
 
 /// The keys a JSON pointer is made of.
@@ -26,7 +29,10 @@ pub(crate) fn parts(pointer: &str) -> Vec<String> {
 
 /// The sha256 of a file's bytes, in hex.
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    Sha256::digest(bytes).iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 /// One change to one place in a file.
@@ -164,7 +170,7 @@ fn level(
     for (key, old) in was {
         match (old, will.get(key)) {
             (_, None) => {
-                ops.push(Op { pointer: at(key), before: Some(mask::json(old)), after: None })
+                ops.push(Op { pointer: at(key), before: Some(mask::json(old)), after: None });
             }
             (old, Some(new)) if old == new => {}
             (Value::Object(old), Some(Value::Object(new))) if deeper => {
@@ -203,7 +209,7 @@ fn child<'a>(at: &'a Value, key: &str) -> Option<&'a Value> {
 pub(crate) fn carry_out(doc: &mut Option<Value>, op: &Op) -> Result<(), String> {
     let keys = parts(&op.pointer);
     let Some((last, way)) = keys.split_last() else {
-        *doc = op.after.clone();
+        doc.clone_from(&op.after);
         return Ok(());
     };
     let gone = || format!("{} is no longer there", op.pointer);
@@ -216,13 +222,13 @@ pub(crate) fn carry_out(doc: &mut Option<Value>, op: &Op) -> Result<(), String> 
         (Value::Object(map), None) => {
             map.shift_remove(last).ok_or_else(gone)?;
         }
-        (Value::Array(list), after) => {
+        (Value::Array(items), after) => {
             let at = last.parse::<usize>().map_err(|_| gone())?;
             match after {
-                Some(value) if at == list.len() => list.push(value.clone()),
-                Some(value) => *list.get_mut(at).ok_or_else(gone)? = value.clone(),
-                None if at < list.len() => {
-                    list.remove(at);
+                Some(value) if at == items.len() => items.push(value.clone()),
+                Some(value) => *items.get_mut(at).ok_or_else(gone)? = value.clone(),
+                None if at < items.len() => {
+                    items.remove(at);
                 }
                 None => return Err(gone()),
             }
@@ -249,7 +255,7 @@ impl Default for Style {
 
 impl Style {
     /// The layout of a file that is there.
-    pub fn of(bytes: &[u8]) -> Self {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
         let text = String::from_utf8_lossy(bytes);
         if text.trim().is_empty() {
             return Self::default();
@@ -270,7 +276,7 @@ impl Style {
     /// # Errors
     ///
     /// When the document cannot be written as JSON, which a parsed one always can.
-    pub fn render(&self, doc: &Value) -> Result<Vec<u8>, String> {
+    pub(crate) fn render(&self, doc: &Value) -> Result<Vec<u8>, String> {
         let mut bytes = Vec::new();
         if self.indent.is_empty() {
             serde_json::to_writer(&mut bytes, doc).map_err(|e| e.to_string())?;
@@ -330,8 +336,7 @@ pub(crate) fn replace(
         return Err(moved());
     }
 
-    let mut kept = None;
-    if let (Some(_), true) = (&old, backup) {
+    let kept = if let (Some(_), true) = (&old, backup) {
         let was = seen.unwrap_or_default();
         let copy = (0..100_u32)
             .map(|n| {
@@ -346,8 +351,10 @@ pub(crate) fn replace(
             .find(|candidate| !candidate.exists())
             .ok_or_else(|| format!("too many backups beside {}", target.display()))?;
         write_new(&copy, was, mode).map_err(|e| said("write", &copy, e))?;
-        kept = Some(copy);
-    }
+        Some(copy)
+    } else {
+        None
+    };
 
     let mut temp = name.to_os_string();
     temp.push(format!(".tmp.{}", std::process::id()));
@@ -421,7 +428,7 @@ mod tests {
         assert_eq!(pointer(&["enabledPlugins", "a/b~c@m"]), "/enabledPlugins/a~1b~0c@m");
         assert_eq!(parts("/enabledPlugins/a~1b~0c@m"), ["enabledPlugins", "a/b~c@m"]);
         assert_eq!(pointer(&[]), "");
-        assert!(parts("").is_empty());
+        assert_eq!(parts(""), Vec::<String>::new());
     }
 
     #[test]
@@ -623,7 +630,7 @@ mod tests {
             carry_out(&mut doc, op).unwrap();
         }
         assert_eq!(doc.unwrap(), after);
-        assert!(diff(Some(&after), &after).is_empty());
+        assert_eq!(diff(Some(&after), &after), Vec::<Op>::new());
         // No file: the whole document is the change.
         let whole = diff(None, &after);
         assert_eq!((whole.len(), whole[0].pointer.as_str()), (1, ""));

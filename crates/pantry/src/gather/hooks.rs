@@ -1,7 +1,7 @@
 //! Hooks: what a `hooks` object wires to which event, each one with a
 //! short name of its own and the place in the file it sits at.
 
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, fmt::Write as _, path::Path};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -31,7 +31,8 @@ pub(crate) fn in_object(hooks: &Value, source: &Source, base: &str) -> Vec<Hook>
                 let kind = entry.get("type").and_then(Value::as_str).unwrap_or("command");
                 let (raw, runs) = what_runs(kind, entry);
                 let key = [event, matcher.unwrap_or_default(), kind, &raw].join("\0");
-                let nth = seen.entry(key.clone()).and_modify(|n| *n += 1).or_insert(0);
+                let nth =
+                    seen.entry(key.clone()).and_modify(|n| *n = n.saturating_add(1)).or_insert(0);
                 found.push(Hook {
                     id: id(&source.file, &key, *nth),
                     event: one_line(event),
@@ -79,7 +80,10 @@ fn id(file: &Path, key: &str, nth: usize) -> String {
     hash.update(key.as_bytes());
     hash.update([0]);
     hash.update(nth.to_string().as_bytes());
-    hash.finalize().iter().take(4).map(|byte| format!("{byte:02x}")).collect()
+    hash.finalize().iter().take(4).fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 #[cfg(test)]
@@ -152,10 +156,10 @@ mod tests {
     #[test]
     fn a_hooks_object_of_another_shape_is_no_hooks() {
         let source = Source::user("/cfg/settings.json");
-        assert!(in_object(&json!([1, 2]), &source, "/hooks").is_empty());
-        assert!(
-            in_object(&json!({"Stop": "nope", "Start": [{"hooks": 3}, 7]}), &source, "/hooks")
-                .is_empty()
+        assert_eq!(in_object(&json!([1, 2]), &source, "/hooks"), Vec::<Hook>::new());
+        assert_eq!(
+            in_object(&json!({"Stop": "nope", "Start": [{"hooks": 3}, 7]}), &source, "/hooks"),
+            Vec::<Hook>::new()
         );
     }
 }

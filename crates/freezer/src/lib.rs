@@ -13,6 +13,7 @@ mod freeze;
 mod groups;
 mod home;
 mod keyring;
+mod num;
 mod place;
 mod record;
 mod restic;
@@ -39,6 +40,8 @@ pub use thaw::{Contents, Inside, Kept, Opened, RestorePlan, Vault};
 const FWUPD_PATIENCE: Duration = Duration::from_secs(5);
 
 /// What `stockpot freeze` takes.
+// One field for each flag of the command line, and each is a switch.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, Clone, Args)]
 pub struct Freeze {
     /// The groups to back up (documents,keys,config,...) instead of the ones from last time
@@ -74,6 +77,8 @@ pub struct Freeze {
 }
 
 /// What `stockpot thaw` takes.
+// One field for each flag of the command line, and each is a switch.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, Clone, Args)]
 pub struct Thaw {
     /// Groups or paths to restore (default: everything), such as keys or .config/nvim
