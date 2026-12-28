@@ -2495,7 +2495,6 @@ dependencies = [
  "jiff",
  "regex",
  "serde",
- "serde_json",
  "shuck-core",
  "shuck-gh",
  "shuck-monitor",
