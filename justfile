@@ -5,6 +5,10 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# `just setup` installs 1.59.0, and nothing older than this was tried. An
+# older just stops here with a plain message, not at a recipe it cannot read.
+set minimum-version := "1.56.0"
+
 default:
     @just --list --unsorted
 
