@@ -3,20 +3,20 @@
 use std::borrow::Cow;
 
 /// Bold.
-pub const BOLD: &str = "\x1b[1m";
+pub(crate) const BOLD: &str = "\x1b[1m";
 /// Green.
-pub const GREEN: &str = "\x1b[32m";
+pub(crate) const GREEN: &str = "\x1b[32m";
 /// Red.
-pub const RED: &str = "\x1b[31m";
+pub(crate) const RED: &str = "\x1b[31m";
 /// Yellow.
-pub const YELLOW: &str = "\x1b[33m";
+pub(crate) const YELLOW: &str = "\x1b[33m";
 /// Dim.
-pub const DIM: &str = "\x1b[2m";
+pub(crate) const DIM: &str = "\x1b[2m";
 /// Back to normal.
-pub const RESET: &str = "\x1b[0m";
+pub(crate) const RESET: &str = "\x1b[0m";
 
 /// `text` without the colours above, for a file, a pipe or `NO_COLOR`.
-pub fn uncoloured(text: &str) -> Cow<'_, str> {
+pub(crate) fn uncoloured(text: &str) -> Cow<'_, str> {
     if !text.contains('\x1b') {
         return Cow::Borrowed(text);
     }
@@ -25,13 +25,13 @@ pub fn uncoloured(text: &str) -> Cow<'_, str> {
 }
 
 /// The section line above a module's output.
-pub fn header(name: &str) -> String {
+pub(crate) fn header(name: &str) -> String {
     format!("\n{BOLD}== {name} =={RESET}\n")
 }
 
 /// A cadence such as `12h`, `1d` or `2w` in seconds, or `None` when it is not
 /// one.
-pub fn cadence_seconds(cadence: &str) -> Option<i64> {
+pub(crate) fn cadence_seconds(cadence: &str) -> Option<i64> {
     let unit = match cadence.chars().next_back()? {
         'h' => 3600,
         'd' => 86_400,
@@ -46,7 +46,7 @@ pub fn cadence_seconds(cadence: &str) -> Option<i64> {
 }
 
 /// A duration: `42s` or `2m08s`.
-pub fn duration(seconds: u64) -> String {
+pub(crate) fn duration(seconds: u64) -> String {
     if seconds >= 60 {
         format!("{}m{:02}s", seconds / 60, seconds % 60)
     } else {
@@ -55,7 +55,7 @@ pub fn duration(seconds: u64) -> String {
 }
 
 /// An age in its largest whole unit: `45s`, `12m`, `3h` or `2d`.
-pub fn human_age(seconds: i64) -> String {
+pub(crate) fn human_age(seconds: i64) -> String {
     match seconds {
         86_400.. => format!("{}d", seconds / 86_400),
         3600.. => format!("{}h", seconds / 3600),
@@ -65,7 +65,7 @@ pub fn human_age(seconds: i64) -> String {
 }
 
 /// `text` as one single-quoted shell word.
-pub fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

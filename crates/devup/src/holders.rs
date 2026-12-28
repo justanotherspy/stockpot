@@ -27,7 +27,7 @@ const SHOWN: usize = 60;
 
 /// An app that has the file open, itself or through what it started.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Holder {
+pub(crate) struct Holder {
     pid: u32,
     app: String,
     /// The command lines of the processes that have it open.
@@ -36,7 +36,7 @@ pub struct Holder {
 
 impl Holder {
     /// `notes-app (pid 1234): uv tool uvx ladle, and 4 more`.
-    pub fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         let first = self.commands.first().map_or("", String::as_str);
         let mut shown: String = first.chars().take(SHOWN).collect();
         if shown.len() < first.len() {
@@ -44,7 +44,7 @@ impl Holder {
         }
         let more = match self.commands.len() {
             0 | 1 => String::new(),
-            count => format!(", and {} more", count - 1),
+            count => format!(", and {} more", count.saturating_sub(1)),
         };
         format!("{} (pid {}): {shown}{more}", self.app, self.pid)
     }
@@ -52,7 +52,7 @@ impl Holder {
 
 /// The apps that have `file` open, as far as this user may see. `proc` is
 /// `/proc`, but for the tests.
-pub fn holders(file: &Path, proc: &Path) -> Vec<Holder> {
+pub(crate) fn holders(file: &Path, proc: &Path) -> Vec<Holder> {
     let Ok(file) = file.canonicalize() else { return Vec::new() };
     let mut found: Vec<Holder> = Vec::new();
     let mut pids: Vec<u32> =
@@ -90,8 +90,8 @@ impl Process {
         let stat = String::from_utf8_lossy(&bytes);
         // `pid (name) state parent group session terminal …`, and the name
         // may hold brackets and spaces of its own.
-        let (start, rest) = stat.rsplit_once(')')?;
-        let (_, name) = start.split_once('(')?;
+        let (before, rest) = stat.rsplit_once(')')?;
+        let (_, name) = before.split_once('(')?;
         let mut fields = rest.split_whitespace().skip(1);
         let parent = fields.next()?.parse().ok()?;
         let session: u32 = fields.nth(1)?.parse().ok()?;
@@ -188,8 +188,8 @@ mod tests {
                 "npm (pid 63): uv sync",
             ]
         );
-        assert!(holders(&root.join("missing"), &proc).is_empty());
-        assert!(holders(&lock, &root.join("no-proc")).is_empty());
+        assert_eq!(holders(&root.join("missing"), &proc), []);
+        assert_eq!(holders(&lock, &root.join("no-proc")), []);
     }
 
     #[test]

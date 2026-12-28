@@ -11,9 +11,10 @@ use std::{
 pub const ELSEWHERE: &str = "restock is only for macOS, Pop!_OS and Ubuntu";
 
 /// Whether this is a system the modules are written for: macOS, or Pop!_OS or
-/// Ubuntu, on a machine of its own or in WSL. They install packages and builds
-/// made for those, so anywhere else a run would do harm. `RESTOCK_ANY_OS=1`
-/// skips the question, for the tests.
+/// Ubuntu, on a machine of its own or in WSL.
+///
+/// They install packages and builds made for those, so anywhere else a run
+/// would do harm. `RESTOCK_ANY_OS=1` skips the question, for the tests.
 #[must_use]
 pub fn supported() -> bool {
     mac()
@@ -55,7 +56,7 @@ const HOME_BINS: [&str; 4] = [".local/bin", ".cargo/bin", ".bun/bin", ".grok/bin
 
 /// `path` with the folders that installers use at its end. A tool that was
 /// just installed is in one of them, and only a new terminal looks there.
-pub fn with_installed(path: &OsStr, home: Option<&Path>) -> OsString {
+pub(crate) fn with_installed(path: &OsStr, home: Option<&Path>) -> OsString {
     let home = home.into_iter().flat_map(|home| HOME_BINS.iter().map(|bin| home.join(bin)));
     let folders: Vec<PathBuf> = home.chain([PathBuf::from("/usr/local/go/bin")]).collect();
     let folders: Vec<&str> = folders.iter().filter_map(|folder| folder.to_str()).collect();
@@ -109,7 +110,7 @@ fn drives() -> Vec<Drive> {
     if !wsl() {
         return Vec::new();
     }
-    std::fs::read_to_string("/proc/mounts").map(|text| drives_in(&text)).unwrap_or_default()
+    std::fs::read_to_string("/proc/mounts").map_or_default(|text| drives_in(&text))
 }
 
 /// Where the Windows drives are mounted now, `/mnt/c` first where there is

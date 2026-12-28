@@ -122,10 +122,10 @@ impl Env {
     /// A path for people: `~` for the home directory.
     #[must_use]
     pub fn show(&self, path: &Path) -> String {
-        match self.home.as_ref().and_then(|home| path.strip_prefix(home).ok()) {
-            Some(rest) => format!("~/{}", rest.display()),
-            None => path.display().to_string(),
-        }
+        self.home
+            .as_ref()
+            .and_then(|home| path.strip_prefix(home).ok())
+            .map_or_else(|| path.display().to_string(), |rest| format!("~/{}", rest.display()))
     }
 
     /// Whether `tool` is an executable on `PATH` (or, with a slash in it, an

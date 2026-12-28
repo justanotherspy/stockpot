@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::interrupt::Interrupt;
+use crate::{engine::complain, interrupt::Interrupt};
 
 /// How long a fetch may take.
 const FETCH_LIMIT: Duration = Duration::from_secs(15);
@@ -24,7 +24,7 @@ const STOP_LIMIT: Duration = Duration::from_secs(1);
 
 /// Fast-forwards `dir` from origin/main, or says on stderr why not. Returns
 /// the line to print when that changed anything.
-pub fn pull(dir: &Path, interrupt: &Interrupt) -> Option<String> {
+pub(crate) fn pull(dir: &Path, interrupt: &Interrupt) -> Option<String> {
     match try_pull(dir, interrupt) {
         Ok(None) => None,
         Ok(Some((before, after))) => {
@@ -33,7 +33,7 @@ pub fn pull(dir: &Path, interrupt: &Interrupt) -> Option<String> {
         Err(why) => {
             // Ctrl-C ends the run, which says so itself.
             if !interrupt.seen() {
-                eprintln!("{}: self-update skipped ({why})", crate::me());
+                complain(&format!("{}: self-update skipped ({why})", crate::me()));
             }
             None
         }
@@ -109,11 +109,11 @@ fn fetch(dir: &Path, interrupt: &Interrupt) -> bool {
 
 /// Waits for `child` for at most `limit`, or until `stop`.
 fn wait(child: &mut Child, limit: Duration, stop: impl Fn() -> bool) -> Option<ExitStatus> {
-    let deadline = Instant::now() + limit;
+    let start = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline && !stop() => {
+            Ok(None) if start.elapsed() < limit && !stop() => {
                 thread::sleep(Duration::from_millis(20));
             }
             _ => return None,

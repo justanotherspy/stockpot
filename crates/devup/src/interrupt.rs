@@ -13,11 +13,11 @@ use std::{
 use signal_hook::{consts::SIGINT, flag};
 
 /// The exit code of an interrupted run.
-pub const EXIT: i32 = 130;
+pub(crate) const EXIT: i32 = 130;
 
 /// Records whether SIGINT has arrived since [`Interrupt::watch`].
 #[derive(Debug, Clone, Default)]
-pub struct Interrupt(Arc<AtomicBool>);
+pub(crate) struct Interrupt(Arc<AtomicBool>);
 
 impl Interrupt {
     /// Catches SIGINT from here on. When no handler can be installed the
@@ -26,19 +26,19 @@ impl Interrupt {
     /// The handler itself sets the flag. The whole group is signalled at once,
     /// so by the time a child has reacted and been waited for, the flag is up.
     /// A second thread told by the handler could still be on its way there.
-    pub fn watch() -> Self {
+    pub(crate) fn watch() -> Self {
         let interrupt = Self::default();
         let _ = flag::register(SIGINT, Arc::clone(&interrupt.0));
         interrupt
     }
 
     /// Whether SIGINT has arrived.
-    pub fn seen(&self) -> bool {
+    pub(crate) fn seen(&self) -> bool {
         self.0.load(Ordering::SeqCst)
     }
 
     /// Whether the run must stop after a child ended with `status`.
-    pub fn stops_after(&self, status: ExitStatus) -> bool {
+    pub(crate) fn stops_after(&self, status: ExitStatus) -> bool {
         killed_by_interrupt(status) || status.code() == Some(EXIT) || self.seen()
     }
 }

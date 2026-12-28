@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{PORT, Ran, World, has, tree, write_script};
+use common::{PORT, Ran, World, has, skip, tree, write_script};
 use serde_json::Value;
 
 /// Runs a command and reads what it printed.
@@ -577,7 +577,7 @@ fn commit(world: &World, dir: &Path, name: &str) {
 #[test]
 fn the_checkout_is_pulled_only_when_that_is_safe() {
     if !has("git") {
-        eprintln!("skipped: no git");
+        skip("no git");
         return;
     }
     let world = World::new("{}", &[("keep.sh", "")]);
@@ -585,7 +585,7 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
     let origin = world.home("origin");
     let skipped = |why: &str| format!("devup: self-update skipped ({why})\n");
     let run = |args: &[&str]| {
-        let args: Vec<&str> = ["--apply"].iter().chain(args).copied().collect();
+        let args: Vec<&str> = std::iter::once("--apply").chain(args.iter().copied()).collect();
         ran(&world, world.port("home", &args))
     };
 
@@ -657,7 +657,7 @@ fn the_checkout_is_pulled_only_when_that_is_safe() {
 #[test]
 fn a_fetch_is_stopped_with_everything_it_started() {
     if !has("git") {
-        eprintln!("skipped: no git");
+        skip("no git");
         return;
     }
     let world = World::new("{}", &[]);
@@ -721,7 +721,7 @@ fn cluttered() -> (World, std::path::PathBuf) {
 
 /// `--clean` with `args` in the home of [`cluttered`].
 fn clean(world: &World, args: &[&str]) -> Ran {
-    let args: Vec<&str> = ["--clean"].iter().chain(args).copied().collect();
+    let args: Vec<&str> = std::iter::once("--clean").chain(args.iter().copied()).collect();
     let mut command = world.command(Path::new(PORT), "home", &args);
     command.env("PATH", world.home("home").join("bin"));
     ran(world, command)

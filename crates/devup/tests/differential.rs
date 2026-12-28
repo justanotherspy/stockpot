@@ -21,7 +21,7 @@ mod common;
 
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
 
-use common::{Ran, World, has, tree, write_script};
+use common::{Ran, World, has, skip, tree, write_script};
 
 /// Modules of every kind, none of which touches the system.
 const MANIFEST: &str = r#"{
@@ -69,12 +69,12 @@ const SCRIPTS: &[(&str, &str)] = &[
 /// The checkout with the original in it, or `None` where it cannot run.
 fn world() -> Option<World> {
     if !has("bash") || !has("jq") {
-        eprintln!("skipped: the original needs bash and jq");
+        skip("the original needs bash and jq");
         return None;
     }
     let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devup-original.sh");
     let Ok(text) = std::fs::read_to_string(original) else {
-        eprintln!("skipped: no copy of the original");
+        skip("no copy of the original");
         return None;
     };
     let world = World::new(MANIFEST, SCRIPTS);
@@ -82,15 +82,15 @@ fn world() -> Option<World> {
     std::fs::write(world.repo().join("modules/data.sh"), "echo never\n").unwrap();
     for home in ["bash", "rust"] {
         world.stamp(home, "fresh", Duration::from_secs(3 * 3600 + 30));
-        world.stamp(home, "stale", Duration::from_secs(2 * 3600));
+        world.stamp(home, "stale", Duration::from_hours(2));
         world.stamp(home, "bad-cadence", Duration::from_secs(5));
         let completions = world.home(home).join(".local/share/bash-completion/completions");
         std::fs::create_dir_all(&completions).unwrap();
         std::fs::write(completions.join("comp-there"), "old").unwrap();
         let dir = world.home(home).join(".local/state/devup");
         let file = std::fs::File::create(dir.join("fresh-future")).unwrap();
-        let later = std::time::SystemTime::now() + Duration::from_secs(2 * 86_400 + 60);
-        file.set_modified(later).unwrap();
+        let ahead = Duration::from_mins(2 * 24 * 60 + 1);
+        file.set_modified(std::time::SystemTime::now().checked_add(ahead).unwrap()).unwrap();
     }
     Some(world)
 }
@@ -222,13 +222,12 @@ fn usage() {
 #[test]
 fn a_second_run_is_refused() {
     let Some(world) = world() else { return };
-    let mut locks = Vec::new();
-    for home in ["bash", "rust"] {
+    let _locks = ["bash", "rust"].map(|home| {
         let path = world.home(home).join(".local/state/devup/.lock");
         let file = std::fs::File::create(path).unwrap();
         file.lock().unwrap();
-        locks.push(file);
-    }
+        file
+    });
     let (bash, rust) = both(&world, &["ok"], "");
     assert_eq!(rust, bash);
     assert_eq!(rust.code, Some(1));

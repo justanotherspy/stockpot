@@ -7,8 +7,9 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
+    fmt::Write as _,
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, Write},
+    io::{self, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     time::{Instant, SystemTime},
@@ -84,7 +85,7 @@ enum Ended {
 }
 
 /// A run in progress.
-pub struct Engine<'a> {
+pub(crate) struct Engine<'a> {
     manifest: &'a Manifest,
     env: &'a Env,
     state_dir: PathBuf,
@@ -99,7 +100,7 @@ pub struct Engine<'a> {
 
 impl<'a> Engine<'a> {
     /// Prepares a run. Fails when another one is under way.
-    pub fn new(
+    pub(crate) fn new(
         manifest: &'a Manifest,
         env: &'a Env,
         interrupt: &'a Interrupt,
@@ -112,7 +113,7 @@ impl<'a> Engine<'a> {
 
     /// Runs `selected` in order and prints the summary. Returns the number of
     /// failed modules, or `None` when Ctrl-C stopped the run.
-    pub fn run(&mut self, selected: &[&Module]) -> Option<usize> {
+    pub(crate) fn run(&mut self, selected: &[&Module]) -> Option<usize> {
         let mut results: HashMap<&str, (Outcome, u64)> = HashMap::new();
         for module in selected {
             if self.interrupt.seen() {
@@ -137,7 +138,11 @@ impl<'a> Engine<'a> {
             if (outcome == Outcome::Ok || looked)
                 && let Err(error) = self.stamp(&module.name)
             {
-                eprintln!("{}: cannot record the run of {}: {error}", crate::me(), module.name);
+                complain(&format!(
+                    "{}: cannot record the run of {}: {error}",
+                    crate::me(),
+                    module.name
+                ));
             }
             results.insert(&module.name, (outcome, start.elapsed().as_secs()));
         }
@@ -148,7 +153,7 @@ impl<'a> Engine<'a> {
 
     /// Installs the tools of `modules`, which come in the order they need each
     /// other, and prints the summary. Returns as [`Self::run`] does.
-    pub fn install(&mut self, modules: &[&Module], machine: Machine) -> Option<usize> {
+    pub(crate) fn install(&mut self, modules: &[&Module], machine: Machine) -> Option<usize> {
         let mut results: HashMap<&str, (Outcome, u64)> = HashMap::new();
         let mut looked_up = false;
         for module in modules {
@@ -163,7 +168,11 @@ impl<'a> Engine<'a> {
             if outcome == Outcome::Ok
                 && let Err(error) = self.stamp(&module.name)
             {
-                eprintln!("{}: cannot record the run of {}: {error}", crate::me(), module.name);
+                complain(&format!(
+                    "{}: cannot record the run of {}: {error}",
+                    crate::me(),
+                    module.name
+                ));
             }
             results.insert(&module.name, (outcome, start.elapsed().as_secs()));
         }
@@ -177,7 +186,7 @@ impl<'a> Engine<'a> {
     /// whether apt has read its lists in this run.
     fn install_one(&mut self, module: &Module, machine: Machine, looked_up: &mut bool) -> Ended {
         let failed = |why: &str| {
-            eprintln!("{}: {}: {why}", crate::me(), module.name);
+            complain(&format!("{}: {}: {why}", crate::me(), module.name));
             Ended::With(Outcome::Failed)
         };
         let Some(steps) = install::steps(module, self.manifest, self.env, machine) else {
@@ -232,7 +241,7 @@ impl<'a> Engine<'a> {
             Ok(status) if status.success() => None,
             Ok(_) => Some(Ended::With(Outcome::Failed)),
             Err(error) => {
-                eprintln!("{}: cannot install {}: {error}", crate::me(), module.name);
+                complain(&format!("{}: cannot install {}: {error}", crate::me(), module.name));
                 Some(Ended::With(Outcome::Failed))
             }
         }
@@ -241,12 +250,8 @@ impl<'a> Engine<'a> {
     /// What to add to the shell's startup file for the tools that are here
     /// now but that the terminal this was typed in would not find.
     fn not_on_the_path(&self, modules: &[&Module]) -> String {
-        let given: Vec<PathBuf> = self
-            .env
-            .given_path
-            .as_ref()
-            .map(|p| std::env::split_paths(p).collect())
-            .unwrap_or_default();
+        let given: Vec<PathBuf> =
+            self.env.given_path.as_ref().map_or_default(|p| std::env::split_paths(p).collect());
         let mut folders: Vec<PathBuf> = Vec::new();
         for tool in modules.iter().flat_map(|module| plan::commands(module, self.manifest)) {
             let folder = self.env.find(&tool).and_then(|p| p.parent().map(Path::to_path_buf));
@@ -261,8 +266,9 @@ impl<'a> Engine<'a> {
             .to_owned();
         for folder in folders {
             let folder = crate::plain(&self.env.show(&folder));
-            let folder = folder.strip_prefix("~/").map_or(folder.clone(), |f| format!("$HOME/{f}"));
-            text += &format!("    export PATH=\"{folder}:$PATH\"\n");
+            let folder =
+                folder.strip_prefix("~/").map_or_else(|| folder.clone(), |f| format!("$HOME/{f}"));
+            let _ = writeln!(text, "    export PATH=\"{folder}:$PATH\"");
         }
         text
     }
@@ -292,7 +298,7 @@ impl<'a> Engine<'a> {
                 _ => Outcome::Failed,
             }),
             Err(error) => {
-                eprintln!("{}: cannot run {}: {error}", crate::me(), module.name);
+                complain(&format!("{}: cannot run {}: {error}", crate::me(), module.name));
                 Ended::With(Outcome::Failed)
             }
         }
@@ -371,7 +377,7 @@ impl<'a> Engine<'a> {
 
 /// Takes the lock that allows one run at a time: two would race on the same
 /// trees in /usr/local and /opt. The original takes the same one.
-pub fn lock(state_dir: &Path) -> Result<File> {
+pub(crate) fn lock(state_dir: &Path) -> Result<File> {
     let cannot = || format!("cannot write to {}", state_dir.display());
     fs::create_dir_all(state_dir).wrap_err_with(cannot)?;
     let file = OpenOptions::new()
@@ -390,7 +396,7 @@ pub fn lock(state_dir: &Path) -> Result<File> {
 const INSTALL: &str = "DEVUP_INSTALL";
 
 /// Runs one embedded script so that it installs its tool.
-pub fn install(script: &str) -> io::Result<ExitStatus> {
+pub(crate) fn install(script: &str) -> io::Result<ExitStatus> {
     let scripts = write_scripts()?;
     let mut command = Command::new("bash");
     command.arg(scripts.path().join(script)).env(INSTALL, "1");
@@ -449,56 +455,57 @@ declarative_module {name}
 /// The summary block and the number of failed modules.
 fn summary(selected: &[&Module], results: &HashMap<&str, (Outcome, u64)>) -> (String, usize) {
     let width = selected.iter().map(|module| module.name.chars().count()).max().unwrap_or(0);
-    let (mut ok, mut fresh, mut skipped, mut failed, mut total) = (0, 0, 0, 0, 0);
+    let (mut ok, mut fresh, mut skipped, mut failed) = (0_usize, 0_usize, 0_usize, 0_usize);
+    let mut total = 0_u64;
     let mut text = format::header("summary");
     for module in selected {
         let name = module.name.as_str();
         let Some((outcome, seconds)) = results.get(name) else { continue };
         let took = format::duration(*seconds);
-        total += seconds;
+        total = total.saturating_add(*seconds);
         let (glyph, note) = match outcome {
             Outcome::Ok => {
-                ok += 1;
+                ok = ok.saturating_add(1);
                 (format!("{GREEN}✓{RESET}"), took)
             }
             Outcome::Fresh(note) => {
-                fresh += 1;
+                fresh = fresh.saturating_add(1);
                 (format!("{DIM}·{RESET}"), format!("{DIM}fresh ({note}){RESET}"))
             }
             Outcome::Skipped(why) => {
-                skipped += 1;
+                skipped = skipped.saturating_add(1);
                 let why = crate::plain(why);
                 (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skipped ({why}){RESET}"))
             }
             Outcome::Failed => {
-                failed += 1;
+                failed = failed.saturating_add(1);
                 (
                     format!("{RED}✗{RESET}"),
                     format!("{RED}FAILED{RESET} after {took} \u{2014} see output above"),
                 )
             }
         };
-        text += &format!("  {glyph} {name:<width$} {note}\n");
+        let _ = writeln!(text, "  {glyph} {name:<width$} {note}");
     }
-    text += &format!("\n  {} modules · {GREEN}{ok} ok{RESET}", selected.len());
+    let _ = write!(text, "\n  {} modules · {GREEN}{ok} ok{RESET}", selected.len());
     if fresh > 0 {
-        text += &format!(" · {fresh} fresh");
+        let _ = write!(text, " · {fresh} fresh");
     }
     if skipped > 0 {
-        text += &format!(" · {YELLOW}{skipped} skipped{RESET}");
+        let _ = write!(text, " · {YELLOW}{skipped} skipped{RESET}");
     }
     if failed > 0 {
-        text += &format!(" · {RED}{failed} failed{RESET}");
+        let _ = write!(text, " · {RED}{failed} failed{RESET}");
     }
-    text += &format!(" · {}\n", format::duration(total));
+    let _ = writeln!(text, " · {}", format::duration(total));
     (text, failed)
 }
 
 /// Prints a plan the way the summary prints a run.
-pub fn plan_text(items: &[plan::PlanItem]) -> String {
+pub(crate) fn plan_text(items: &[plan::PlanItem]) -> String {
     use plan::PlanState;
     let width = items.iter().map(|item| item.name.chars().count()).max().unwrap_or(0);
-    let (mut due, mut fresh, mut missing) = (0, 0, 0);
+    let (mut due, mut fresh, mut missing) = (0_usize, 0_usize, 0_usize);
     let mut text = format::header("plan");
     for item in items {
         let ago = item.age_seconds.map(|age| {
@@ -506,7 +513,7 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
         });
         let (glyph, note) = match item.state {
             PlanState::Due => {
-                due += 1;
+                due = due.saturating_add(1);
                 // The password is the one thing a run stops and waits for.
                 let notes: Vec<String> =
                     item.sudo.then(|| "sudo".to_owned()).into_iter().chain(ago).collect();
@@ -517,25 +524,25 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
                 (format!("{GREEN}>{RESET}"), format!("{BOLD}run{RESET}{notes}"))
             }
             PlanState::Fresh => {
-                fresh += 1;
+                fresh = fresh.saturating_add(1);
                 let cadence = item.cadence.as_deref().unwrap_or_default();
                 let ago = ago.unwrap_or_default();
                 (format!("{DIM}·{RESET}"), format!("{DIM}fresh ({ago}, cadence {cadence}){RESET}"))
             }
             PlanState::Missing => {
-                missing += 1;
+                missing = missing.saturating_add(1);
                 let why = crate::plain(&item.why().unwrap_or_default());
                 (format!("{YELLOW}-{RESET}"), format!("{YELLOW}skip ({why}){RESET}"))
             }
         };
-        text += &format!("  {glyph} {:<width$} {note}\n", crate::plain(&item.name));
+        let _ = writeln!(text, "  {glyph} {:<width$} {note}", crate::plain(&item.name));
     }
-    text += &format!("\n  {} modules · {GREEN}{due} to run{RESET}", items.len());
+    let _ = write!(text, "\n  {} modules · {GREEN}{due} to run{RESET}", items.len());
     if fresh > 0 {
-        text += &format!(" · {fresh} fresh");
+        let _ = write!(text, " · {fresh} fresh");
     }
     if missing > 0 {
-        text += &format!(" · {YELLOW}{missing} to skip{RESET}");
+        let _ = write!(text, " · {YELLOW}{missing} to skip{RESET}");
     }
     text.push('\n');
     if due > 0 {
@@ -546,12 +553,19 @@ pub fn plan_text(items: &[plan::PlanItem]) -> String {
 
 /// Writes to stdout at once, so that a child's output comes after it. A closed
 /// stdout is not worth stopping an update for.
-pub fn print(text: &str) {
+pub(crate) fn print(text: &str) {
     let mut out = io::stdout().lock();
     let colours = io::IsTerminal::is_terminal(&out)
         && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let text = if colours { text.into() } else { format::uncoloured(text) };
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Writes one line to stderr, where what went wrong is said. A stderr that
+/// cannot be written to is no reason to stop either: the line is dropped and
+/// the run goes on.
+pub(crate) fn complain(line: &str) {
+    let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
 #[cfg(test)]

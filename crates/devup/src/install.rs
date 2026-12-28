@@ -2,6 +2,8 @@
 //! are, how each would be installed, and in what order. Nothing here runs
 //! anything, [`crate::engine`] does.
 
+use std::fmt::Write as _;
+
 use serde::Serialize;
 
 use crate::{
@@ -12,7 +14,7 @@ use crate::{
 };
 
 /// The script that holds the makers' own installers.
-pub const INSTALLERS: &str = "modules/install.sh";
+pub(crate) const INSTALLERS: &str = "modules/install.sh";
 
 /// A tool that is not here and how it would be installed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,7 +37,7 @@ pub struct InstallItem {
 
 /// What kind of machine this is, as far as installing goes.
 #[derive(Debug, Clone, Copy)]
-pub struct Machine {
+pub(crate) struct Machine {
     /// Whether it is a Mac, where Homebrew installs what it has.
     pub mac: bool,
     /// Whether its processor is Intel's or AMD's.
@@ -44,14 +46,14 @@ pub struct Machine {
 
 impl Machine {
     /// This one.
-    pub fn this() -> Self {
+    pub(crate) fn this() -> Self {
         Self { mac: crate::mac(), intel: std::env::consts::ARCH == "x86_64" }
     }
 }
 
 /// What puts one tool in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way<'a> {
+pub(crate) enum Way<'a> {
     /// Homebrew, by the name it has there.
     Brew(&'a str),
     /// apt, by the name of the package.
@@ -64,7 +66,7 @@ pub enum Way<'a> {
 
 /// The steps for one tool, those of the tools it needs left out.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Steps<'a> {
+pub(crate) struct Steps<'a> {
     pub way: Way<'a>,
     /// The modules that have to be installed before it.
     pub before: Vec<&'a Module>,
@@ -87,7 +89,7 @@ fn way<'a>(module: &'a Module, install: &'a Install, machine: Machine) -> Option
 }
 
 /// The steps that put `module` in place, as things are now.
-pub fn steps<'a>(
+pub(crate) fn steps<'a>(
     module: &'a Module,
     manifest: &'a Manifest,
     env: &Env,
@@ -127,7 +129,7 @@ fn package(tool: &str, machine: Machine) -> &str {
 }
 
 /// `modules` with what each of them needs before it, every one once.
-pub fn in_order<'a>(
+pub(crate) fn in_order<'a>(
     modules: &[&'a Module],
     manifest: &'a Manifest,
     env: &Env,
@@ -156,7 +158,7 @@ fn add<'a>(
         return;
     }
     open.push(&module.name);
-    for before in steps(module, manifest, env, machine).map(|s| s.before).unwrap_or_default() {
+    for before in steps(module, manifest, env, machine).map_or_default(|s| s.before) {
         add(before, manifest, env, machine, open, found);
     }
     open.pop();
@@ -164,7 +166,7 @@ fn add<'a>(
 }
 
 /// The tools that are not here and have a way to be installed.
-pub fn missing(manifest: &Manifest, env: &Env) -> Vec<InstallItem> {
+pub(crate) fn missing(manifest: &Manifest, env: &Env) -> Vec<InstallItem> {
     let machine = Machine::this();
     let modules = manifest.modules.iter().filter(|module| plan::absent(module, manifest, env));
     modules.filter_map(|module| item(module, manifest, env, machine)).collect()
@@ -172,7 +174,7 @@ pub fn missing(manifest: &Manifest, env: &Env) -> Vec<InstallItem> {
 
 /// How `module` would be installed. `None` when restock does not install it
 /// on this kind of machine.
-pub fn item(
+pub(crate) fn item(
     module: &Module,
     manifest: &Manifest,
     env: &Env,
@@ -217,7 +219,7 @@ pub fn item(
         Way::Brew(name) => format!("Homebrew's {name}"),
         Way::Apt(name) => format!("the {name} package, with apt"),
         Way::Installer(_) | Way::Script(_) => {
-            module.install.as_ref().map(|install| install.how.clone()).unwrap_or_default()
+            module.install.as_ref().map_or_default(|install| install.how.clone())
         }
     };
     let also = order.iter().filter(|other| other.name != module.name);
@@ -233,18 +235,18 @@ pub fn item(
 }
 
 /// The list as `--install` prints it.
-pub fn text(items: &[InstallItem]) -> String {
+pub(crate) fn text(items: &[InstallItem]) -> String {
     let width = items.iter().map(|item| item.name.chars().count()).max().unwrap_or(0);
     let mut text = format::header("install");
     for item in items {
         let name = crate::plain(&item.name);
         if let Some(cannot) = &item.cannot {
             let cannot = crate::plain(cannot);
-            text += &format!("  {YELLOW}-{RESET} {name:<width$} {YELLOW}{cannot}{RESET}\n");
+            let _ = writeln!(text, "  {YELLOW}-{RESET} {name:<width$} {YELLOW}{cannot}{RESET}");
             continue;
         }
         let how = crate::plain(&item.how);
-        text += &format!("  {GREEN}+{RESET} {BOLD}{name:<width$}{RESET} {how}\n");
+        let _ = writeln!(text, "  {GREEN}+{RESET} {BOLD}{name:<width$}{RESET} {how}");
         let mut notes = Vec::new();
         if !item.also.is_empty() {
             notes.push(format!("installs {} first", item.also.join(", ")));
@@ -257,7 +259,7 @@ pub fn text(items: &[InstallItem]) -> String {
         }
         if !notes.is_empty() {
             let notes = crate::plain(&notes.join("; "));
-            text += &format!("    {:<width$} {DIM}{notes}{RESET}\n", "");
+            let _ = writeln!(text, "    {:<width$} {DIM}{notes}{RESET}", "");
         }
     }
     text
@@ -323,7 +325,7 @@ mod tests {
         let kubectl = get("kubectl", &env, MAC).unwrap();
         assert_eq!(kubectl.also, ["brew"]);
         assert!(kubectl.sudo, "Homebrew's own installer asks");
-        assert!(get("claude", &env, MAC).unwrap().also.is_empty());
+        assert_eq!(get("claude", &env, MAC).unwrap().also, Vec::<String>::new());
     }
 
     #[test]

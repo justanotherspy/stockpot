@@ -62,7 +62,7 @@ pub(crate) fn typed() -> &'static str {
 /// or a binary of its own), else the program and then the name.
 fn typed_as(program: Option<&OsStr>, name: &str) -> String {
     let stem = program.and_then(|program| Path::new(program).file_stem());
-    let stem = plain(&stem.map(|stem| stem.to_string_lossy()).unwrap_or_default());
+    let stem = plain(&stem.map_or_default(|stem| stem.to_string_lossy()));
     if stem.is_empty() || stem == name || stem.contains(char::is_whitespace) {
         name.to_owned()
     } else {
@@ -93,9 +93,12 @@ pub fn run(args: Vec<OsString>) -> i32 {
     run_with(args, None)
 }
 
-/// [`run`], with something to say after a plan or a run of the modules: the
-/// lines `also` returns are printed under the table, before the line that says
-/// how to go on. It is only asked when there is a table to put them under.
+/// [`run`], with something to say after a plan or a run of the modules.
+///
+/// The lines `also` returns are printed under the table, before the line that
+/// says how to go on. It is only asked when there is a table to put them under.
+// Public signature, used by stockpot.
+#[allow(clippy::needless_pass_by_value)]
 #[must_use]
 pub fn run_with(args: Vec<OsString>, also: Option<&dyn Fn() -> String>) -> i32 {
     let called = args.first().and_then(|name| Path::new(name).file_stem());
@@ -141,8 +144,10 @@ pub fn modules() -> color_eyre::Result<Vec<String>> {
 }
 
 /// Fetches restic for `stockpot freeze`, with the module that keeps it up to
-/// date from then on. It goes in the home directory, so it needs no sudo and
-/// works on any Linux and on a Mac. Returns whether it worked, the module says why not.
+/// date from then on.
+///
+/// It goes in the home directory, so it needs no sudo and works on any Linux
+/// and on a Mac. Returns whether it worked, the module says why not.
 ///
 /// # Errors
 ///

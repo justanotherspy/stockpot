@@ -12,16 +12,16 @@ use std::{
 use tempfile::TempDir;
 
 /// The port.
-pub const PORT: &str = env!("CARGO_BIN_EXE_devup");
+pub(crate) const PORT: &str = env!("CARGO_BIN_EXE_devup");
 
 /// A checkout with a manifest and scripts, in a temp dir with the homes.
-pub struct World {
+pub(crate) struct World {
     root: TempDir,
 }
 
 /// What a run printed, with durations and the home path made comparable.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Ran {
+pub(crate) struct Ran {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
@@ -29,7 +29,7 @@ pub struct Ran {
 
 impl World {
     /// Lays out `manifest` and `scripts` (paths relative to the checkout).
-    pub fn new(manifest: &str, scripts: &[(&str, &str)]) -> Self {
+    pub(crate) fn new(manifest: &str, scripts: &[(&str, &str)]) -> Self {
         let world = Self { root: tempfile::tempdir().unwrap() };
         fs::create_dir_all(world.repo().join("modules")).unwrap();
         fs::write(world.repo().join("modules.json"), manifest).unwrap();
@@ -40,28 +40,28 @@ impl World {
     }
 
     /// The checkout.
-    pub fn repo(&self) -> PathBuf {
+    pub(crate) fn repo(&self) -> PathBuf {
         self.root.path().join("repo")
     }
 
     /// One of the homes.
-    pub fn home(&self, name: &str) -> PathBuf {
+    pub(crate) fn home(&self, name: &str) -> PathBuf {
         let home = self.root.path().join(name);
         fs::create_dir_all(&home).unwrap();
         home
     }
 
     /// Records a success of `module` that long ago.
-    pub fn stamp(&self, home: &str, module: &str, age: Duration) {
+    pub(crate) fn stamp(&self, home: &str, module: &str, age: Duration) {
         let dir = self.home(home).join(".local/state/devup");
         fs::create_dir_all(&dir).unwrap();
         let file = fs::File::create(dir.join(module)).unwrap();
-        file.set_modified(SystemTime::now() - age).unwrap();
+        file.set_modified(SystemTime::now().checked_sub(age).unwrap()).unwrap();
     }
 
     /// `program` with an environment of its own: a fake home, the system PATH
     /// and nothing of the caller's.
-    pub fn command(&self, program: &Path, home: &str, args: &[&str]) -> Command {
+    pub(crate) fn command(&self, program: &Path, home: &str, args: &[&str]) -> Command {
         let mut command = Command::new(program);
         command
             .args(args)
@@ -78,14 +78,14 @@ impl World {
     }
 
     /// The port, reading this checkout's manifest.
-    pub fn port(&self, home: &str, args: &[&str]) -> Command {
+    pub(crate) fn port(&self, home: &str, args: &[&str]) -> Command {
         let mut command = self.command(Path::new(PORT), home, args);
         command.env("DEVUP_DIR", self.repo());
         command
     }
 
     /// Makes an output comparable between two homes and two moments.
-    pub fn read(&self, home: &str, output: &Output) -> Ran {
+    pub(crate) fn read(&self, home: &str, output: &Output) -> Ran {
         let home = self.home(home).display().to_string();
         let clean =
             |bytes: &[u8]| mask_durations(&String::from_utf8_lossy(bytes).replace(&home, "$HOME"));
@@ -98,14 +98,14 @@ impl World {
 }
 
 /// Writes an executable file.
-pub fn write_script(path: &Path, text: &str) {
+pub(crate) fn write_script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Every file under `dir` with its contents, sorted.
-pub fn tree(dir: &Path) -> Vec<(PathBuf, String)> {
+pub(crate) fn tree(dir: &Path) -> Vec<(PathBuf, String)> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(next) = pending.pop() {
@@ -145,8 +145,15 @@ fn mask_durations(text: &str) -> String {
     out + &digits
 }
 
+/// Says in the test's own output why it checked nothing.
+// The harness captures what `eprintln!` writes and shows it with its test.
+#[allow(clippy::print_stderr)]
+pub(crate) fn skip(why: &str) {
+    eprintln!("skipped: {why}");
+}
+
 /// Whether `tool` can be run here.
-pub fn has(tool: &str) -> bool {
+pub(crate) fn has(tool: &str) -> bool {
     Command::new(tool)
         .arg("--version")
         .stdout(Stdio::null())
