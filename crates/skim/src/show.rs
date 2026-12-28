@@ -111,6 +111,8 @@ fn alerts_cell(alerts: &Alerts) -> String {
 }
 
 fn posture_cell(repo: &Repo) -> String {
+    use std::fmt::Write as _;
+
     if repo.posture.is_empty() {
         return "-".to_owned();
     }
@@ -121,7 +123,7 @@ fn posture_cell(repo: &Repo) -> String {
     {
         let n = repo.count(verdict);
         if n > 0 {
-            cell.push_str(&format!(", {n} {word}"));
+            let _ = write!(cell, ", {n} {word}");
         }
     }
     cell
@@ -142,9 +144,10 @@ fn updates_cell(repo: &Repo) -> String {
 }
 
 /// What could not be read: repositories that did not answer at all, and
-/// the sources of the others that refused. A refusal that hit several
-/// repositories is said once, with their names. Nothing is printed when
-/// everything was read.
+/// the sources of the others that refused.
+///
+/// A refusal that hit several repositories is said once, with their names.
+/// Nothing is printed when everything was read.
 ///
 /// # Errors
 /// When `out` cannot be written.
@@ -212,7 +215,7 @@ pub fn repos(out: &mut impl Write, repos: &[Repo], failed: &[(String, String)]) 
             )?;
         }
         (Some(_), false) => {
-            writeln!(out, "{}\n", plural(sorted.len(), "repository", "repositories"))?
+            writeln!(out, "{}\n", plural(sorted.len(), "repository", "repositories"))?;
         }
     }
     if !sorted.is_empty() {
@@ -393,6 +396,8 @@ fn reviews_of(out: &mut impl Write, reviews: &[Review], note: &str) -> io::Resul
 ///
 /// # Errors
 /// When `out` cannot be written.
+// One page printed top to bottom, a block for each part of the pull request.
+#[allow(clippy::too_many_lines)]
 pub fn pull(out: &mut impl Write, detail: &PullDetail, diff: Option<&str>) -> io::Result<()> {
     let p = &detail.summary;
     let state = if detail.merged { "merged" } else { detail.state.as_str() };
@@ -753,11 +758,11 @@ pub fn report(out: &mut impl Write, plan: &Plan, steps: &[StepReport]) -> io::Re
         )?;
         match &step.outcome {
             Outcome::Done { status, now } => {
-                writeln!(out, "      done   ({status}) {}", one_line(now))?
+                writeln!(out, "      done   ({status}) {}", one_line(now))?;
             }
             Outcome::Refused { why } => writeln!(out, "      refused  {}", one_line(why))?,
             Outcome::Failed { status, why } => {
-                writeln!(out, "      failed ({status}) {}", one_line(why))?
+                writeln!(out, "      failed ({status}) {}", one_line(why))?;
             }
             Outcome::Skipped => writeln!(out, "      skipped  An earlier step did not succeed.")?,
         }
@@ -806,8 +811,7 @@ mod tests {
             ..Alerts::default()
         };
         assert_eq!(alerts_cell(&all_ok), "none");
-        let one_unread =
-            Alerts { code_scanning_source: source(SourceStatus::Forbidden), ..all_ok.clone() };
+        let one_unread = Alerts { code_scanning_source: source(SourceStatus::Forbidden), ..all_ok };
         assert_eq!(alerts_cell(&one_unread), "none seen, 1 unread");
         // The default source is an error: nothing was read.
         assert_eq!(alerts_cell(&Alerts { asked: true, ..Alerts::default() }), "unread");

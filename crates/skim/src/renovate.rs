@@ -1,7 +1,8 @@
 //! What skim can tell about Renovate without running it: which config
 //! file a repository has and what it extends, what kind of update each of
-//! its pull requests is, and what looks off. Everything here is a pure
-//! function of text that was already read.
+//! its pull requests is, and what looks off.
+//!
+//! Everything here is a pure function of text that was already read.
 
 use regex::Regex;
 use serde_json::Value;
@@ -83,8 +84,7 @@ fn relaxed(text: &str) -> String {
                 }
             }
             (',', _) => {
-                let mut ahead = chars.clone();
-                let next = ahead.find(|c| !c.is_whitespace());
+                let next = chars.clone().find(|c| !c.is_whitespace());
                 if !matches!(next, Some('}' | ']')) {
                     out.push(c);
                 }
@@ -132,8 +132,7 @@ pub fn extends(config: &Value) -> Vec<String> {
     config
         .get("extends")
         .and_then(Value::as_array)
-        .map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        .unwrap_or_default()
+        .map_or_default(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 /// Where a `local>owner/repo` or `github>owner/repo` preset lives: the
@@ -195,9 +194,10 @@ pub fn effect(config: &Value, presets: &[(String, Option<Value>)]) -> Effect {
             Some(body) => {
                 automerge |= automerges_patches(body);
                 schedule |= has_schedule(body);
-                all.extend(
-                    extends(body).into_iter().filter(|e| !all.contains(e)).collect::<Vec<_>>(),
-                );
+                // Gathered before `all` grows: the filter reads it.
+                let new: Vec<String> =
+                    extends(body).into_iter().filter(|e| !all.contains(e)).collect();
+                all.extend(new);
             }
             None => unread.push(name.clone()),
         }
@@ -263,13 +263,13 @@ pub fn findings(seen: &Seen<'_>) -> Vec<String> {
                 "No rule merges patch updates by itself: every one waits for a person.".to_owned(),
             ),
             Tri::Unknown => {
-                out.push("Whether patch updates are merged by themselves is not known.".to_owned())
+                out.push("Whether patch updates are merged by themselves is not known.".to_owned());
             }
             Tri::Yes => {}
         }
         match effect.schedule {
             Tri::No => {
-                out.push("No schedule: updates are opened at any time of the week.".to_owned())
+                out.push("No schedule: updates are opened at any time of the week.".to_owned());
             }
             Tri::Unknown => out.push("Whether there is a schedule is not known.".to_owned()),
             Tri::Yes => {}
@@ -530,7 +530,7 @@ mod tests {
 
         let good = effect(&json!({"automerge": true, "schedule": ["before 5am"]}), &[]);
         let fine = Seen { effect: Some(&good), dashboard: 81, ..set_up.clone() };
-        assert!(findings(&fine).is_empty());
+        assert_eq!(findings(&fine), Vec::<String>::new());
         let unsearched = Seen { effect: Some(&good), issues_read: false, ..set_up };
         assert_eq!(findings(&unsearched), ["The dependency dashboard could not be looked for."]);
     }

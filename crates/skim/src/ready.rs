@@ -1,6 +1,10 @@
 //! Whether a pull request can be merged now, worked out from what GitHub
-//! said about it. A pure function: the same facts always give the same
-//! verdict, and a fact that is missing gives `unknown`, never `ready`.
+//! said about it.
+//!
+//! A pure function: the same facts always give the same verdict, and a
+//! fact that is missing gives `unknown`, never `ready`.
+
+use std::fmt::Write as _;
 
 use shuck_gh::{
     pulls::{Checks, Pull},
@@ -41,14 +45,14 @@ pub fn tally(checks: &Checks, rules: Option<&BranchRules>) -> Tally {
         if run.status != "completed" || run.conclusion.is_empty() {
             out.pending.push(named(&run.name, run.app_id));
         } else if matches!(run.conclusion.as_str(), "success" | "neutral" | "skipped") {
-            out.passed += 1;
+            out.passed = out.passed.saturating_add(1);
         } else {
             out.failed.push(named(&run.name, run.app_id));
         }
     }
     for status in &checks.statuses {
         match status.state.as_str() {
-            "success" => out.passed += 1,
+            "success" => out.passed = out.passed.saturating_add(1),
             "pending" if status.context.starts_with("renovate/") => {
                 out.renovate.push(if status.description.is_empty() {
                     status.context.clone()
@@ -77,7 +81,7 @@ pub fn tally(checks: &Checks, rules: Option<&BranchRules>) -> Tally {
 #[must_use]
 pub fn ci(checks: &Checks) -> Ci {
     let t = tally(checks, None);
-    let pending = t.pending.len() + t.renovate.len();
+    let pending = t.pending.len().saturating_add(t.renovate.len());
     let state = match (t.failed.len(), pending, t.passed) {
         (1.., _, _) => CiState::Failing,
         (0, 1.., _) => CiState::Pending,
@@ -112,7 +116,7 @@ fn list(names: &[String]) -> String {
     const SHOWN: usize = 4;
     let mut out = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
     if names.len() > SHOWN {
-        out.push_str(&format!(" and {} more", names.len() - SHOWN));
+        let _ = write!(out, " and {} more", names.len().saturating_sub(SHOWN));
     }
     out
 }

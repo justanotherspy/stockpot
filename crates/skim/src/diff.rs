@@ -1,7 +1,8 @@
-//! A pull request's patches, parsed into hunks and numbered lines. GitHub
-//! gives each changed file's patch as unified diff text without the file
-//! header; a review comment is anchored to a side and a line number, which
-//! is what a parsed line carries.
+//! A pull request's patches, parsed into hunks and numbered lines.
+//!
+//! GitHub gives each changed file's patch as unified diff text without the
+//! file header; a review comment is anchored to a side and a line number,
+//! which is what a parsed line carries.
 
 use serde::{Deserialize, Serialize};
 use shuck_gh::pulls::PullFile;
@@ -226,11 +227,11 @@ mod tests {
 
     #[test]
     fn nothing_that_is_not_a_patch_makes_it_fail() {
-        assert!(parse("").is_empty());
-        assert!(parse("Binary files differ").is_empty());
+        assert_eq!(parse(""), Vec::<Hunk>::new());
+        assert_eq!(parse("Binary files differ"), Vec::<Hunk>::new());
         let odd = parse("@@ -1,1 +1,1 @@\nno marker\n");
         assert_eq!(odd[0].lines[0].kind, LineKind::Context);
-        assert!(parse("@@ broken @@\n+x").is_empty());
+        assert_eq!(parse("@@ broken @@\n+x"), Vec::<Hunk>::new());
     }
 
     #[test]

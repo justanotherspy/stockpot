@@ -1,7 +1,8 @@
 //! The small files skim keeps between runs: where they live, and the one
-//! way they are written. A file is written whole to a temporary file beside
-//! it and renamed into place, so a reader never sees half of one, and it
-//! keeps the mode it had.
+//! way they are written.
+//!
+//! A file is written whole to a temporary file beside it and renamed into
+//! place, so a reader never sees half of one, and it keeps the mode it had.
 
 use std::{
     fs,
@@ -40,9 +41,10 @@ fn private(_file: &fs::File, _like: Option<&fs::Metadata>) -> io::Result<()> {
 }
 
 /// Writes `text` as the whole of `path`: to a temporary file in the same
-/// directory, then renamed over it. A file that was there keeps its mode;
-/// a new one is readable by its owner only. The directory is made when it
-/// is missing.
+/// directory, then renamed over it.
+///
+/// A file that was there keeps its mode; a new one is readable by its
+/// owner only. The directory is made when it is missing.
 ///
 /// # Errors
 /// When the directory cannot be made or the file cannot be written.
