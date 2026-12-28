@@ -352,9 +352,10 @@ fn stops(plan: &BackupPlan) -> Vec<String> {
     match &plan.place {
         Place::Away(why) => vec![format!(
             "The backup folder {} is away: {}. Plug its drive in and press p, or press f to name \
-             a folder (the same one starts a new backup there).",
+             a folder{}.",
             plain(&plan.to),
-            plain(why)
+            plain(why),
+            if plan.place.starts_anew() { " (the same one starts a new backup there)" } else { "" }
         )],
         Place::Refused(why) => {
             vec![format!("{}. Press f to name another folder.", capital(&plain(why)))]
@@ -717,6 +718,7 @@ mod tests {
         let text = drawn(&mut page, &cx, 100, 30);
         assert!(text.contains("The backup folder /media/dan/usb/safe is away"), "{text}");
         assert!(text.contains("Plug its drive in and press p"), "{text}");
+        assert!(!text.contains("the same one"), "{text}");
         let Act::Say(why, Tone::Warn) = press(&mut page, &cx, KeyCode::Char('a')) else {
             panic!("it says why and asks nothing")
         };

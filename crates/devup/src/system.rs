@@ -68,6 +68,15 @@ fn drives() -> Vec<Drive> {
     std::fs::read_to_string("/proc/mounts").map(|text| drives_in(&text)).unwrap_or_default()
 }
 
+/// Where the Windows drives are mounted now, `/mnt/c` first where there is
+/// one. None outside WSL.
+#[must_use]
+pub fn windows_drives() -> Vec<PathBuf> {
+    let mut at: Vec<PathBuf> = drives().into_iter().map(|drive| drive.at).collect();
+    at.sort();
+    at
+}
+
 /// The Windows drives in the text of `/proc/mounts`.
 fn drives_in(mounts: &str) -> Vec<Drive> {
     mounts

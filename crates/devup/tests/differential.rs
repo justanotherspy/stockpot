@@ -118,12 +118,20 @@ fn both(world: &World, args: &[&str], input: &str) -> (Ran, Ran) {
 }
 
 /// What the original printed, the way the port says it into a pipe: without
-/// colours, and with "nothing to update" for a module that skipped itself.
+/// colours, and with the reason a module was skipped.
 fn as_ported(text: &str) -> String {
     let plain = ["0m", "1m", "2m", "31m", "32m", "33m"]
         .iter()
         .fold(text.to_owned(), |text, code| text.replace(&format!("\u{1b}[{code}"), ""));
-    plain.replace("skipped (not installed)", "skipped (nothing to update)")
+    let line = |line: &str| {
+        let why = if line.contains(" no-such-tool-xyz ") || line.contains(" second-missing ") {
+            "skipped (no-such-tool-xyz not installed)"
+        } else {
+            "skipped (nothing to update)"
+        };
+        line.replace("skipped (not installed)", why)
+    };
+    plain.split_inclusive('\n').map(line).collect()
 }
 
 /// Compares everything but stderr, whose shell messages name the program.

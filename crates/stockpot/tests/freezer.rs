@@ -477,6 +477,8 @@ fn a_backup_folder_that_is_away_is_said_plainly() {
     assert!(said.contains("Where        ~/drive/safe (away: the folder is not there"), "{said}");
     assert!(said.contains("--apply would stop: the backup folder ~/drive/safe is away"), "{said}");
     assert!(said.contains("Plug its drive in, or name a folder with --to DIR"), "{said}");
+    assert!(said.contains("(the same one starts a new backup there)"), "{said}");
+    assert!(!said.contains("Free there"), "{said}");
     let plan = world.json(&["freeze", "--json"], "");
     assert_eq!(plan["place"]["state"], "away");
 
@@ -488,6 +490,19 @@ fn a_backup_folder_that_is_away_is_said_plainly() {
     let said = world.run(&["thaw", "--passphrase-stdin"], PASS).bad();
     assert!(said.contains("the backup folder ~/drive/safe is away"), "{said}");
     assert_eq!(tree(&world.home()), before, "something was written with the folder away");
+}
+
+/// Nothing is mounted where the drive goes: the free space there is that of
+/// another disk, and no folder is started in its place.
+#[test]
+fn a_drive_that_is_not_there_has_no_free_space() {
+    let world = furnished();
+    let to = "/media/no-such-drive/backup";
+    let said = world.run(&["freeze", "--to", to], "").good();
+    assert!(said.contains("its drive is not plugged in"), "{said}");
+    assert!(!said.contains("Free there") && !said.contains("the same one"), "{said}");
+    assert!(world.json(&["freeze", "--json", "--to", to], "")["free"].is_null());
+    assert!(world.run(&["freeze", "--to", "~/safe"], "").good().contains("Free there"));
 }
 
 /// Back in, the same command goes on where it was.

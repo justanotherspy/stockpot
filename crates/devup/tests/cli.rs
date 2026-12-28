@@ -155,8 +155,7 @@ fn the_built_in_plan_on_a_bare_machine() {
         .filter(|item| item["state"] == "due")
         .map(|item| item["name"].as_str().unwrap())
         .collect();
-    // Only its script can tell whether this one is installed.
-    assert_eq!(due, ["claude"]);
+    assert!(due.is_empty(), "{due:?}");
     let by = |name: &str| items.iter().find(|item| item["name"] == name).unwrap();
     // A built-in script goes by the name the manifest gives it.
     assert_eq!(by("restic")["script"], "modules/restic.sh");
@@ -225,7 +224,33 @@ fn a_script_module_honours_requires() {
     let run = ran(&world, world.port("home", &["--apply", "a"]));
     assert_eq!(run.code, Some(0));
     assert!(!run.stdout.contains("never"));
-    assert!(run.stdout.contains("skipped (nothing to update)"));
+    assert!(run.stdout.contains("skipped (no-such-tool-xyz not installed)"));
+}
+
+/// What a plan says it will skip, the run skips, and for the same reasons.
+/// Nothing is installed here but bash and what a script needs to look around.
+#[test]
+fn a_run_skips_what_its_plan_said_and_says_why() {
+    let world = World::new("{}", &[]);
+    let bin = world.home("tools");
+    for tool in ["bash", "sh", "dirname", "readlink"] {
+        std::os::unix::fs::symlink(Path::new("/usr/bin").join(tool), bin.join(tool)).unwrap();
+    }
+    // A Go somebody else keeps, with nothing installed by it.
+    let go = "#!/bin/sh\n[ \"$*\" = 'env GOPATH' ] && echo \"$HOME/go\"\n";
+    write_script(&bin.join("go"), go);
+    let reasons = |args: &[&str], word: &str| -> Vec<String> {
+        let mut command = world.command(Path::new(PORT), "home", args);
+        command.env("PATH", &bin);
+        let said = ran(&world, command);
+        assert_eq!(said.code, Some(0), "{said:?}");
+        let skips = said.stdout.lines().filter(|line| line.starts_with("  - "));
+        skips.map(|line| line.replacen(word, "", 1)).collect()
+    };
+    let planned = reasons(&[], " skip (");
+    assert_eq!(planned.len(), 30);
+    assert_eq!(reasons(&["--apply"], " skipped ("), planned);
+    assert!(planned.iter().any(|line| line.contains("gobin") && line.ends_with("no ~/go/bin)")));
 }
 
 /// Sends SIGINT to the process group once the module says it is ready, as a

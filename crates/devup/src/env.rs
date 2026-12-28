@@ -22,6 +22,8 @@ pub struct Env {
     pub data_home: Option<PathBuf>,
     /// `NVM_DIR`.
     pub nvm_dir: Option<PathBuf>,
+    /// `GOPATH`.
+    pub gopath: Option<PathBuf>,
     /// `PATH`, searched for the tools a module requires and handed to what is
     /// run. In WSL without the folders of Windows.
     pub path: Option<OsString>,
@@ -45,6 +47,7 @@ impl Env {
             config_home: path("XDG_CONFIG_HOME"),
             data_home: path("XDG_DATA_HOME"),
             nvm_dir: path("NVM_DIR"),
+            gopath: path("GOPATH"),
             path: var("PATH").map(|path| crate::system::linux_path(&path)),
             manifest: path("DEVUP_MANIFEST"),
             dir: path("DEVUP_DIR"),
@@ -76,7 +79,7 @@ impl Env {
 
     /// A place as the manifest writes one: `~/x`, `$DATA/x` for
     /// `${XDG_DATA_HOME:-~/.local/share}/x`, `$NVM/x` for
-    /// `${NVM_DIR:-~/.nvm}/x`, or a full path. `None` when it cannot be told.
+    /// `${NVM_DIR:-~/.nvm}/x`, `$GOPATH/x` for the one Go goes by, or a full path. `None` when it cannot be told.
     #[must_use]
     pub fn place(&self, text: &str) -> Option<PathBuf> {
         let (root, rest) = text.split_once('/')?;
@@ -86,9 +89,20 @@ impl Env {
             "~" => self.home.clone()?,
             "$DATA" => self.data_home.clone().or_else(|| under_home(".local/share"))?,
             "$NVM" => self.nvm_dir.clone().or_else(|| under_home(".nvm"))?,
+            "$GOPATH" => {
+                self.gopath.clone().or_else(|| self.go_env_gopath()).or_else(|| under_home("go"))?
+            }
             _ => return None,
         };
         Some(root.join(rest))
+    }
+
+    /// The `GOPATH` that `go env -w` wrote down.
+    fn go_env_gopath(&self) -> Option<PathBuf> {
+        let config = self.config_home.clone().or_else(|| Some(self.home.as_ref()?.join(".config")));
+        let text = std::fs::read_to_string(config?.join("go/env")).ok()?;
+        let value = text.lines().find_map(|line| line.strip_prefix("GOPATH="))?.trim();
+        (!value.is_empty()).then(|| value.into())
     }
 
     /// A path for people: `~` for the home directory.
