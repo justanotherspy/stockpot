@@ -4,7 +4,7 @@
 #
 #   scripts/try-cask.sh dist
 #
-# `dist` holds the four archives and their .sha256 files. The cask goes into
+# `dist` holds the archives and their .sha256 files. The cask goes into
 # a throwaway local tap, and the script refuses to start where stockpot, or
 # one of the names it links, is already in Homebrew's bin.
 set -euo pipefail
@@ -59,9 +59,12 @@ if command -v xattr >/dev/null && xattr -p com.apple.quarantine "$bin/stockpot" 
 fi
 
 step "link and set up"
-pot link
-pot setup
+# Both only print a plan without --apply. --hooks takes the settings file
+# also where Claude Code is installed, since that file is what is read below.
+pot link --apply
+pot setup --hooks --apply
 [ "$("$bin/garlic" --version | cut -d' ' -f1)" = garlic ] || fail "garlic is not garlic"
+[ -f "$home/.claude/settings.json" ] || fail "setup wrote no settings file"
 grep -q Caskroom "$home/.claude/settings.json" && fail "the settings name a versioned directory"
 
 # The same archives as the next version: what a user's upgrade does.
@@ -79,8 +82,8 @@ for ask in "garlic --version" "garnish --version" "shuck --version" "restock --h
 done
 
 step "take it out"
-pot setup --remove
-pot link --remove
+pot setup --remove --apply
+pot link --remove --apply
 brew uninstall --cask stockpot/try/stockpot
 for name in stockpot garlic garnish shuck restock devup; do
   [ ! -L "$bin/$name" ] || fail "$bin/$name was left behind"

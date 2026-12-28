@@ -34,12 +34,13 @@ cask "stockpot" do
   caveats <<~EOS
     To let it answer to garlic, garnish, shuck and restock, and to wire it into
     Claude Code:
-      stockpot link
-      stockpot setup
+      stockpot link --apply
+      stockpot setup --apply
       stockpot doctor
+    Each prints its plan and changes nothing when --apply is left off.
 
     Before you uninstall it, take both out again:
-      stockpot setup --remove
-      stockpot link --remove
+      stockpot setup --remove --apply
+      stockpot link --remove --apply
   EOS
 end
