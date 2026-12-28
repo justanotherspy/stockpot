@@ -32,7 +32,8 @@ for your approval.
 
 ## Each release
 
-1. Run `just check`. In a pull request: bump `version` in `Cargo.toml`, run
+1. Run `just ci`: the gate, a build on stable Rust and the audits (`just setup
+   --all` installs their tools). In a pull request: bump `version` in `Cargo.toml`, run
    `cargo update --workspace` to bring `Cargo.lock` along, and give the changelog
    section its heading, `## X.Y.Z (YYYY-MM-DD)`. Collect changes under
    `## Unreleased` until then.
@@ -41,12 +42,28 @@ for your approval.
    ```sh
    git switch main && git pull
    just tag X.Y.Z               # checks everything, signs, does not push
+   git verify-tag vX.Y.Z        # the signature is yours
+   git cat-file -p vX.Y.Z       # the commit and the message that were signed
    git push origin vX.Y.Z
    ```
 
+   The tag is yours to make and to push. A Claude Code session asks before
+   either (`.claude/settings.json`) and does neither by itself.
+
 3. When `publish cask (approval)` waits, read the cask in the log of `render and
-   fetch cask`: the version, four links to this release, and `brew fetch` passed.
+   fetch cask`: the version, two links to this release, and `brew fetch` passed.
    Then approve it. The release becomes Latest after the tap has it.
+
+## Around the first release
+
+These say today that there is no release yet:
+
+- `CHANGELOG.md` has a `0.1.0` heading with a date from before any tag. In the
+  release pull request, give the first release's heading the day it is tagged.
+- `README.md` § Install and `plugins/stockpot/README.md` lead with the build from
+  source. Once the cask is in the tap, put the `brew install --cask` line first.
+- `INSTALL` in `plugins/stockpot/hooks/stove.ts` is what the plugin tells a user
+  whose machine has no binary. Then it can name the `brew` line too.
 
 ## What a release holds
 
