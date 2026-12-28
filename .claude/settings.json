@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(.env.*)",
+      "Read(!.env.example)",
+      "Read(/secrets/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.cargo/credentials.toml)",
+      "Read(~/.cargo/credentials)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.git-credentials)",
+      "Read(~/.config/git/credentials)",
+      "Read(~/.netrc)",
+      "Edit(.env)",
+      "Edit(.env.*)",
+      "Edit(!.env.example)",
+      "Edit(/secrets/**)",
+      "Edit(~/.ssh/**)",
+      "Edit(~/.aws/**)",
+      "Edit(~/.gnupg/**)",
+      "Edit(~/.cargo/credentials.toml)",
+      "Edit(~/.cargo/credentials)",
+      "Edit(~/.config/gh/**)",
+      "Edit(~/.git-credentials)",
+      "Edit(~/.config/git/credentials)",
+      "Edit(~/.netrc)",
+      "Bash(cargo publish *)",
+      "Bash(cargo login *)",
+      "Bash(cargo logout *)",
+      "Bash(cargo owner *)",
+      "Bash(cargo yank *)",
+      "Bash(git push --force *)",
+      "Bash(git push * --force)",
+      "Bash(git push * --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)"
+    ],
+    "ask": [
+      "Bash(git tag *)",
+      "Bash(git push --tags)",
+      "Bash(git push --tags *)",
+      "Bash(git push * --tags)",
+      "Bash(git push * --tags *)",
+      "Bash(git push --follow-tags)",
+      "Bash(git push --follow-tags *)",
+      "Bash(git push * --follow-tags*)",
+      "Bash(git push *refs/tags/*)",
+      "Bash(git push * v*.*.*)",
+      "Bash(gh release *)",
+      "Bash(just tag *)",
+      "Bash(just --yes *)",
+      "Bash(scripts/release-settings.sh *)",
+      "Bash(./scripts/release-settings.sh *)",
+      "Bash(bash scripts/release-settings.sh *)",
+      "Bash(bash ./scripts/release-settings.sh *)"
+    ],
+    "allow": [
+      "Bash(just)",
+      "Bash(just --list)",
+      "Bash(just check)",
+      "Bash(just ci)",
+      "Bash(just lint)",
+      "Bash(just audit)",
+      "Bash(just nothing-personal)",
+      "Bash(just fmt)",
+      "Bash(just fmt-check)",
+      "Bash(just clippy)",
+      "Bash(just tools)",
+      "Bash(just test)",
+      "Bash(just doctest)",
+      "Bash(just docs)",
+      "Bash(just stable)",
+      "Bash(just bench)",
+      "Bash(just deny)",
+      "Bash(just shear)",
+      "Bash(just outdated)",
+      "Bash(just actionlint)",
+      "Bash(just zizmor)",
+      "Bash(just lint-shell)",
+      "Bash(just lint-release)",
+      "Bash(just build)",
+      "Bash(just clean)",
+      "Bash(just doctor)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git branch)",
+      "Bash(git branch --show-current)",
+      "Bash(git branch --list *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/session-start.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}
