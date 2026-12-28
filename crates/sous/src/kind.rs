@@ -1,6 +1,8 @@
 //! What the machine chose: the species, how rare it is, what it is good at
-//! and the name it was born with. All of it is worked out from the seed every
-//! time and none of it is kept in a file, so no edit can change it.
+//! and the name it was born with.
+//!
+//! All of it is worked out from the seed every time and none of it is kept in
+//! a file, so no edit can change it.
 
 use crate::{
     dress::{Choice, Colour, Eyes},
@@ -66,6 +68,7 @@ impl Species {
     ];
 
     /// One short word for it, as a script would want.
+    #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
             Self::Kettle => "kettle",
@@ -88,6 +91,7 @@ impl Species {
     }
 
     /// What a person would call it.
+    #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
             Self::Mill => "pepper mill",
@@ -102,6 +106,7 @@ impl Species {
     }
 
     /// A line about its kind.
+    #[must_use]
     pub const fn about(self) -> &'static str {
         match self {
             Self::Kettle => "Sings when it has something to say, and not before.",
@@ -145,6 +150,7 @@ impl Rarity {
         [Self::Common, Self::Uncommon, Self::Rare, Self::Epic, Self::Legendary];
 
     /// The word for it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Common => "common",
@@ -156,6 +162,7 @@ impl Rarity {
     }
 
     /// How many machines in a thousand get one of these.
+    #[must_use]
     pub const fn share(self) -> u32 {
         match self {
             Self::Common => 550,
@@ -213,6 +220,7 @@ impl Stat {
     pub const ALL: [Self; 5] = [Self::Zest, Self::Simmer, Self::Salt, Self::Nose, Self::Mise];
 
     /// The word for it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Zest => "zest",
@@ -224,6 +232,7 @@ impl Stat {
     }
 
     /// What it measures.
+    #[must_use]
     pub const fn about(self) -> &'static str {
         match self {
             Self::Zest => "how much go it has",
@@ -292,6 +301,7 @@ pub struct Traits {
 
 impl Traits {
     /// What `seed` decides: the same every time it is asked.
+    #[must_use]
     pub fn of(seed: &Seed) -> Self {
         let species = seed.dice("species").pick(&Species::ALL).copied().unwrap_or(Species::Pot);
         let rarity = Rarity::at(seed.dice("rarity").below(1000));
@@ -327,6 +337,7 @@ impl Traits {
     }
 
     /// What it is, in a few words: "a rare stockpot, copper-bottomed".
+    #[must_use]
     pub fn kind(&self) -> String {
         let article =
             if matches!(self.rarity, Rarity::Uncommon | Rarity::Epic) { "an" } else { "a" };

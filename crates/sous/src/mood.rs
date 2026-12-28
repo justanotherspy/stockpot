@@ -90,6 +90,7 @@ impl Mood {
     /// A worry that stands all day (an old backup, updates that wait) is only
     /// brought up in two stretches of the day each. The rest of the time the
     /// sous lets it be, so that it never nags.
+    #[must_use]
     pub fn of(facts: &Facts) -> Self {
         let worked = facts.worked.unwrap_or(0);
         let stretch = facts.hour / 3;
@@ -115,6 +116,7 @@ impl Mood {
     }
 
     /// The word for it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Asleep => "asleep",
@@ -130,6 +132,7 @@ impl Mood {
     }
 
     /// Why it feels that way, in a few words.
+    #[must_use]
     pub const fn why(self) -> &'static str {
         match self {
             Self::Asleep => "it is the middle of the night",
@@ -166,12 +169,14 @@ impl Mood {
     }
 
     /// The frame that says this mood when nothing moves.
+    #[must_use]
     pub fn frame(self) -> Frame {
         self.frames().first().map_or(Frame::Idle, |(frame, _)| *frame)
     }
 
     /// The frame to draw `since` some start, for a sprite that moves a little.
     /// Any clock will do as long as it only goes forward.
+    #[must_use]
     pub fn pose(self, since: Duration) -> Frame {
         let frames = self.frames();
         let round: u64 = frames.iter().map(|(_, held)| held).sum();
@@ -211,6 +216,7 @@ impl Frame {
         [Self::Idle, Self::Blink, Self::Happy, Self::Worried, Self::Asleep, Self::Snore];
 
     /// The word for it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Idle => "idle",

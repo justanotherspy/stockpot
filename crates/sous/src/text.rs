@@ -10,7 +10,7 @@ pub const NAME_CELLS: usize = 16;
 const NAME_CHARS: usize = 24;
 
 /// Whether `c` could change what a terminal does or how a line reads.
-fn unsafe_char(c: char) -> bool {
+const fn unsafe_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
@@ -23,6 +23,7 @@ fn unsafe_char(c: char) -> bool {
 }
 
 /// `text` on one line with nothing in it that a terminal would act on.
+#[must_use]
 pub fn plain(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
@@ -31,12 +32,14 @@ pub fn plain(text: &str) -> String {
 }
 
 /// How many cells `text` takes in a terminal.
+#[must_use]
 pub fn cells(text: &str) -> usize {
     UnicodeWidthStr::width(text)
 }
 
 /// A name fit to keep and to draw: safe, trimmed, single spaces, and cut to
 /// [`NAME_CELLS`]. `None` when nothing is left of it.
+#[must_use]
 pub fn tidy_name(raw: &str) -> Option<String> {
     let safe = plain(raw);
     let words = safe.split_whitespace().collect::<Vec<_>>().join(" ");

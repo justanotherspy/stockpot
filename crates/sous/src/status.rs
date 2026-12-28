@@ -51,6 +51,7 @@ impl Strain {
 
     /// What weighs on `session`: the first of [`Strain::ALL`] that fits, or
     /// nothing.
+    #[must_use]
     pub fn of(session: &Session) -> Option<Self> {
         if session.limit.is_some_and(|used| used >= LIMIT_AT) {
             Some(Self::Limit)
@@ -64,6 +65,7 @@ impl Strain {
     }
 
     /// The word for it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Limit => "limit",
@@ -73,6 +75,7 @@ impl Strain {
     }
 
     /// Why it weighs, in a few words.
+    #[must_use]
     pub const fn why(self) -> &'static str {
         match self {
             Self::Limit => "a rate limit is nearly used up",
@@ -82,6 +85,7 @@ impl Strain {
     }
 
     /// The frame that says it when nothing moves.
+    #[must_use]
     pub const fn frame(self) -> Frame {
         match self {
             Self::Limit | Self::Context => Frame::Worried,
@@ -90,6 +94,7 @@ impl Strain {
     }
 
     /// The lines a manner has for it. A quiet sous has none.
+    #[must_use]
     pub fn pool(self, manner: Manner) -> &'static [&'static str] {
         let pools = match manner {
             Manner::Warm => &WARM,
@@ -106,6 +111,7 @@ impl Strain {
 
     /// The line for it on `day` at `turn` of it, as [`lines::line`] picks
     /// one for a mood. Empty for a quiet sous.
+    #[must_use]
     pub fn line(self, seed: &Seed, manner: Manner, day: i64, turn: u32) -> &'static str {
         let start = seed.dice(&format!("strain:{day}:{}", self.name())).roll();
         lines::nth(self.pool(manner), start, turn)
@@ -199,6 +205,7 @@ impl Sous {
     /// A session about to run out, of a rate limit or of context, comes
     /// first. A failed check comes next, a long session after that, and
     /// otherwise it is the mood of the day.
+    #[must_use]
     pub fn look(&self, facts: &Facts, session: &Session, today: &Today) -> Look {
         let mood = self.mood(facts);
         let strain = Strain::of(session)
@@ -270,8 +277,9 @@ mod tests {
         for (at, line) in all.iter().enumerate() {
             assert!(!all.iter().skip(at + 1).any(|other| other == line), "twice: {line}");
         }
+        let none: &[&str] = &[];
         for strain in Strain::ALL {
-            assert_eq!(strain.pool(Manner::Quiet), &[] as &[&str]);
+            assert_eq!(strain.pool(Manner::Quiet), none);
             assert_eq!(strain.line(&Seed::of("x"), Manner::Quiet, 3, 1), "");
             assert!(!strain.name().is_empty() && !strain.why().is_empty());
         }

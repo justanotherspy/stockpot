@@ -32,6 +32,7 @@ impl fmt::Debug for Seed {
 
 impl Seed {
     /// The seed made of `raw`. The same text gives the same seed for good.
+    #[must_use]
     pub fn of(raw: &str) -> Self {
         let mut hash = Sha256::new();
         hash.update(LABEL);
@@ -42,6 +43,7 @@ impl Seed {
     }
 
     /// Dice for one purpose. Two purposes never share a roll.
+    #[must_use]
     pub fn dice(&self, purpose: &str) -> Dice {
         Dice { seed: self.0, purpose: purpose.to_owned(), turn: 0 }
     }
@@ -100,6 +102,7 @@ impl Seed {
     }
 
     /// This machine's seed, from the real environment.
+    #[must_use]
     pub fn here() -> Self {
         Self::find(
             &|name| std::env::var(name).ok(),

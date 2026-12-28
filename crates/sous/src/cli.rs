@@ -152,7 +152,7 @@ pub struct FactArgs {
 
 impl FactArgs {
     /// The facts these flags give, at `today`'s hour unless one is given.
-    fn facts(&self, today: &Today) -> Facts {
+    fn facts(&self, today: Today) -> Facts {
         Facts {
             hour: self.hour.unwrap_or(today.hour),
             ci: match self.ci {
@@ -185,6 +185,7 @@ pub struct Env {
 impl Env {
     /// The real thing: this machine, this moment, and colour only when a
     /// person is looking at a terminal that wants it.
+    #[must_use]
     pub fn real() -> Self {
         let wanted = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
         let dumb = std::env::var_os("TERM").is_some_and(|term| term == "dumb");
@@ -207,7 +208,7 @@ struct Scene {
 impl Scene {
     fn new(env: &Env, facts: &FactArgs) -> Self {
         let sous = Sous::load(&env.place);
-        let facts = facts.facts(&env.today);
+        let facts = facts.facts(env.today);
         let today = Today::at(env.today.date, facts.hour);
         Self { mood: sous.mood(&facts), sous, today, paint: env.paint }
     }
@@ -384,7 +385,7 @@ fn document(env: &Env, facts: &FactArgs) -> Value {
         .iter()
         .map(|frame| (frame.name().to_owned(), json!(sous.sprite(*frame).lines)))
         .collect();
-    let faces: Map<String, Value> = Frame::ALL
+    let face_rows: Map<String, Value> = Frame::ALL
         .iter()
         .map(|frame| (frame.name().to_owned(), json!(sous.face(*frame).lines.concat())))
         .collect();
@@ -411,7 +412,7 @@ fn document(env: &Env, facts: &FactArgs) -> Value {
         "frame": frame.name(),
         "face": sous.face(frame).lines.concat(),
         "sprite": sous.sprite(frame).lines,
-        "faces": faces,
+        "faces": face_rows,
         "frames": frames,
     })
 }

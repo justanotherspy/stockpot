@@ -105,6 +105,7 @@ choices! {
 
 impl Eyes {
     /// One eye, as it is drawn.
+    #[must_use]
     pub fn glyph(self) -> char {
         self.sample().chars().next().unwrap_or('o')
     }
@@ -124,7 +125,8 @@ mod tests {
             assert!(one.name().chars().all(|c| c.is_ascii_lowercase()), "{one:?}");
             assert!(!one.about().is_empty() && one.about().is_ascii(), "{one:?}");
             assert!(one.sample().is_ascii(), "{one:?}");
-            assert!(!names.iter().skip(at + 1).any(|other| *other == one.name()), "{one:?} twice");
+            let mut later = names.iter().skip(at.saturating_add(1));
+            assert!(!later.any(|other| *other == one.name()), "{one:?} twice");
         }
         assert_eq!(C::named("no such thing"), None);
     }
