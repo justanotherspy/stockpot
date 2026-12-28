@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in stockpot, or in one of its tools, does not work
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not paste the output of a real run: a plan,
+        a log or an error can carry your user name, your home folder, host
+        names, addresses and tokens. Say what it showed in your own words, with
+        made-up values (`/home/cook`, `acme/bakery`, `cook@example.com`).
+
+        **Security vulnerabilities do not belong here.** Report them privately,
+        as [SECURITY.md](https://github.com/justanotherspy/stockpot/blob/main/SECURITY.md) describes.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Pop!_OS or Ubuntu
+        - WSL
+        - macOS
+        - Other Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Architecture
+      options:
+        - x86_64
+        - arm64 (aarch64, Apple silicon)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `stockpot --version`, or the commit you built from.
+    validations:
+      required: true
+  - type: input
+    id: tool
+    attributes:
+      label: Tool
+      description: The first word after `stockpot` (`garlic`, `shuck`, `restock`, `ui`, ...), or "the plugin".
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The commands and flags, with made-up names in place of real ones. Say whether `--apply` was given.
+      placeholder: |
+        1. Run `stockpot shuck logs acme/bakery 12`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: In your own words. No pasted output, no screenshot of a real terminal.
+    validations:
+      required: true
