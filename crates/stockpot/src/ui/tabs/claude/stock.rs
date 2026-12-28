@@ -517,7 +517,7 @@ pub mod testing {
             );
             write(
                 &cfg.join("plugins/known_marketplaces.json"),
-                &json!({"mk": {"source": {"source": "github", "repo": "dan/mk"}}}),
+                &json!({"mk": {"source": {"source": "github", "repo": "cook/mk"}}}),
             );
             write(
                 &cfg.join("plugins/marketplaces/mk/.claude-plugin/marketplace.json"),

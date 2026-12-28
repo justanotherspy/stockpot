@@ -238,8 +238,8 @@ mod tests {
         assert_eq!(run_on.description.as_deref(), Some("Starts here and goes on"));
         // YAML doubles a quote inside single quotes and escapes one inside
         // double quotes; a quoted value may go on over more lines.
-        let doubled = parse_front("---\ndescription: 'A prospect''s intake,\n  with files'\n---\n");
-        assert_eq!(doubled.description.as_deref(), Some("A prospect's intake, with files"));
+        let doubled = parse_front("---\ndescription: 'A cook''s notes,\n  with files'\n---\n");
+        assert_eq!(doubled.description.as_deref(), Some("A cook's notes, with files"));
         let escaped = parse_front("---\ndescription: \"Say \\\"hi\\\" back\"\n---\n");
         assert_eq!(escaped.description.as_deref(), Some("Say \"hi\" back"));
     }

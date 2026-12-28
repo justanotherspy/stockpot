@@ -1265,15 +1265,15 @@ mod tests {
         let Act::Prompt(prompt) = page.reply(&Reply::Picked(MARKET, 1), &cx) else { panic!() };
         assert_eq!((prompt.tag, prompt.secret), (SOURCE, false));
         assert!(matches!(page.reply(&Reply::Text(SOURCE, "  ".into()), &cx), Act::None));
-        page.reply(&Reply::Text(SOURCE, " dan/more ".into()), &cx);
+        page.reply(&Reply::Text(SOURCE, " cook/more ".into()), &cx);
         assert_eq!(
             page.planned.last(),
-            Some(&Change::AddMarketplace { source: "dan/more".into(), scope: Scope::User })
+            Some(&Change::AddMarketplace { source: "cook/more".into(), scope: Scope::User })
         );
         // An address with a secret in it is refused before it is kept anywhere.
         let planned = page.planned.len();
         for secret in
-            ["https://dan:hunter2@example.com/more.git", "https://example.com/m?key=hunter2"]
+            ["https://cook:hunter2@example.com/more.git", "https://example.com/m?key=hunter2"]
         {
             let Act::Say(why, Tone::Warn) = page.reply(&Reply::Text(SOURCE, secret.into()), &cx)
             else {

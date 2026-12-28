@@ -224,10 +224,10 @@ mod tests {
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
         // An unplugged drive leaves nothing, or an empty folder to mount on.
-        fs::create_dir_all(media.join("dan")).unwrap();
+        fs::create_dir_all(media.join("cook")).unwrap();
         fs::create_dir_all(media.join("fixed")).unwrap();
         let none = Mounts::of(&[&media], &[]);
-        let gone = media.join("dan/Backup/stockpot");
+        let gone = media.join("cook/Backup/stockpot");
         let Place::Away(why) = look(&home, &gone, false, &none) else { panic!("not away") };
         assert!(why.starts_with("its drive is not plugged in"), "{why}");
         assert!(why.contains(&media.display().to_string()), "{why}");
@@ -237,8 +237,8 @@ mod tests {
         assert!(!gone.exists() && !media.join("fixed/stockpot").exists(), "looking made a folder");
 
         // Plugged in, it is like any other folder.
-        fs::create_dir_all(media.join("dan/Backup")).unwrap();
-        let drive = media.join("dan/Backup");
+        fs::create_dir_all(media.join("cook/Backup")).unwrap();
+        let drive = media.join("cook/Backup");
         let mounted = Mounts::of(&[&media], &[&drive]);
         assert_eq!(look(&home, &gone, false, &mounted), Place::New);
         // So is a disk mounted on the place for drives itself, as on /mnt.
@@ -252,9 +252,9 @@ mod tests {
     #[test]
     fn mount_points_are_read_with_their_spaces() {
         let text = "36 25 8:1 / / rw - ext4 /dev/sda1 rw\n\
-                    97 36 8:17 / /media/dan/My\\040Drive rw,nosuid - exfat /dev/sdb1 rw\n\
+                    97 36 8:17 / /media/cook/My\\040Drive rw,nosuid - exfat /dev/sdb1 rw\n\
                     short line\n";
-        assert_eq!(points(text), [PathBuf::from("/"), PathBuf::from("/media/dan/My Drive")]);
+        assert_eq!(points(text), [PathBuf::from("/"), PathBuf::from("/media/cook/My Drive")]);
         assert_eq!(unescape("a\\134b\\04"), "a\\b\\04");
     }
 }

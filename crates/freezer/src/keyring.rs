@@ -282,8 +282,8 @@ esac
     /// Keeps, reads back, replaces and forgets, and never names the
     /// passphrase on a command line.
     fn round_trip(keyring: &dyn Keyring, calls: &Path) {
-        let folder = Path::new("/media/dan/My Drive/stockpot");
-        let other = Path::new("/media/dan/other");
+        let folder = Path::new("/media/cook/My Drive/stockpot");
+        let other = Path::new("/media/cook/other");
         assert_eq!(keyring.get(folder).unwrap(), None);
         let passphrase = "correct horse battery 'staple' \"$HOME\" \\ é";
         keyring.put(folder, passphrase).unwrap();
@@ -297,7 +297,7 @@ esac
 
         let calls = fs::read_to_string(calls).unwrap();
         assert!(calls.contains(SERVICE), "{calls}");
-        assert!(calls.contains("/media/dan/My%20Drive/stockpot"), "{calls}");
+        assert!(calls.contains("/media/cook/My%20Drive/stockpot"), "{calls}");
         for secret in ["horse", "staple", "another one"] {
             assert!(!calls.contains(secret), "the passphrase was an argument: {calls}");
         }

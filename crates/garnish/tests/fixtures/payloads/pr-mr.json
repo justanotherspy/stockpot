@@ -15,7 +15,7 @@
     "added_dirs": [],
     "repo": {
       "host": "gitlab.com",
-      "owner": "dschwartz",
+      "owner": "acme",
       "name": "garnish"
     }
   },

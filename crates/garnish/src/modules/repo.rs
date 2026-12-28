@@ -1179,16 +1179,16 @@ mod tests {
         assert_eq!(percent_encode("x?y&z=1"), "x%3Fy%26z%3D1");
         let repo = |host: &str| crate::payload::Repo {
             host: Some(host.into()),
-            owner: Some("dschwartz".into()),
+            owner: Some("acme".into()),
             name: Some("garnish".into()),
         };
         assert_eq!(
             branch_url(&repo("github.com"), "feature/#12", false).as_deref(),
-            Some("https://github.com/dschwartz/garnish/tree/feature/%2312")
+            Some("https://github.com/acme/garnish/tree/feature/%2312")
         );
         assert_eq!(
             branch_url(&repo("gitlab.example.org"), "main", true).as_deref(),
-            Some("https://gitlab.example.org/dschwartz/garnish/-/tree/main")
+            Some("https://gitlab.example.org/acme/garnish/-/tree/main")
         );
         assert_eq!(branch_url(&crate::payload::Repo::default(), "main", false), None);
         let mut half = repo("github.com");
@@ -1200,11 +1200,11 @@ mod tests {
         // rather than pointing it somewhere else.
         assert_eq!(
             branch_url(&repo("gitlab.example.com:8443"), "main", true).as_deref(),
-            Some("https://gitlab.example.com:8443/dschwartz/garnish/-/tree/main")
+            Some("https://gitlab.example.com:8443/acme/garnish/-/tree/main")
         );
         for bad in [
-            "evil.com/dschwartz/other",
-            "user@evil.com",
+            "evil.example/acme/other",
+            "user@evil.example",
             "github.com:",
             "github.com:80x",
             "exämple.com",
@@ -1269,7 +1269,7 @@ mod tests {
         let name = linked.iter().find(|s| s.text() == "worktree-feature-x").unwrap();
         assert_eq!(
             name.link.as_deref(),
-            Some("https://github.com/dschwartz/garnish/tree/worktree-feature-x")
+            Some("https://github.com/acme/garnish/tree/worktree-feature-x")
         );
         assert!(name.style.underline);
         let plain = render("", "worktree-session");
@@ -1282,7 +1282,7 @@ mod tests {
         assert_eq!(name.text(), "work…");
         assert_eq!(
             name.link.as_deref(),
-            Some("https://github.com/dschwartz/garnish/tree/worktree-feature-x")
+            Some("https://github.com/acme/garnish/tree/worktree-feature-x")
         );
     }
 

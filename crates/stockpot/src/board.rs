@@ -398,7 +398,7 @@ mod tests {
 
     fn sample() -> Snapshot {
         Snapshot {
-            dir: "/home/dan/garnish".into(),
+            dir: "/home/cook/garnish".into(),
             time: Time {
                 minutes: 135.0,
                 target_minutes: Some(240),

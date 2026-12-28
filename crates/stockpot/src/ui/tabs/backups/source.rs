@@ -301,7 +301,7 @@ pub mod fake {
             let bytes =
                 groups.iter().filter(wanted).map(|inside| inside.bytes).sum::<u64>() + paths * 100;
             let to =
-                to.map_or_else(|| "/home/dan/thawed".to_owned(), |to| to.display().to_string());
+                to.map_or_else(|| "/home/cook/thawed".to_owned(), |to| to.display().to_string());
             let mut command = vec![
                 "stockpot thaw --apply --from /mnt/safe".to_owned(),
                 format!("--snapshot {}", self.backup.short),

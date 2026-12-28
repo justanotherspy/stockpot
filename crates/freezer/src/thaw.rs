@@ -670,7 +670,7 @@ mod tests {
     fn snapshot(id: &str, time: &str) -> Snapshot {
         let json = format!(
             r#"{{"id": "{id}", "short_id": "{}", "time": "{time}",
-                "tags": ["home=/home/dan", "group=keys"]}}"#,
+                "tags": ["home=/home/cook", "group=keys"]}}"#,
             id.get(..4).unwrap()
         );
         serde_json::from_str(&json).unwrap()
@@ -795,14 +795,14 @@ mod tests {
         assert_eq!(command(&Thaw::default()), "stockpot thaw --apply");
         let args = Thaw {
             items: vec!["keys".into(), ".config/my app".into()],
-            from: Some("/media/dan/safe".into()),
+            from: Some("/media/cook/safe".into()),
             snapshot: Some("abcd".into()),
             overwrite: true,
             ..Thaw::default()
         };
         assert_eq!(
             command(&args),
-            "stockpot thaw --apply --from /media/dan/safe --snapshot abcd --overwrite keys \
+            "stockpot thaw --apply --from /media/cook/safe --snapshot abcd --overwrite keys \
              '.config/my app'"
         );
         // A path that looks like an option stays a path.

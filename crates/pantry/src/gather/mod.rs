@@ -278,7 +278,7 @@ pub(crate) mod tests {
                 "permissions": {"allow": ["Bash(just check)"], "deny": ["Read(.env)"]},
                 "env": {"API_TOKEN": "s3cret-env"},
                 "enabledPlugins": {"soup@mk": true, "ghost@mk": true},
-                "extraKnownMarketplaces": {"mk": {"source": {"source": "github", "repo": "dan/mk"}}},
+                "extraKnownMarketplaces": {"mk": {"source": {"source": "github", "repo": "cook/mk"}}},
                 "statusLine": {"type": "command", "command": "garnish", "padding": 0},
                 "hooks": {
                     "Stop": [{"hooks": [{"type": "command", "command": "curl -H 'Authorization: Bearer s3cret-hook' https://hooks.example/stop"}]}],
@@ -310,7 +310,7 @@ pub(crate) mod tests {
         );
         put_json(
             &cfg.join("plugins/known_marketplaces.json"),
-            &json!({"mk": {"source": {"source": "github", "repo": "dan/mk"}}}),
+            &json!({"mk": {"source": {"source": "github", "repo": "cook/mk"}}}),
         );
         put_json(
             &plugin.join(".claude-plugin/plugin.json"),

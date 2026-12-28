@@ -35,7 +35,7 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// `claude-desktop (pid 4562): uv tool uvx browser-use, and 4 more`.
+    /// `notes-app (pid 1234): uv tool uvx ladle, and 4 more`.
     pub fn line(&self) -> String {
         let first = self.commands.first().map_or("", String::as_str);
         let mut shown: String = first.chars().take(SHOWN).collect();
@@ -161,9 +161,9 @@ mod tests {
         fs::write(&lock, "").unwrap();
         let held = Some(lock.as_path());
         process(&proc, 20, "systemd", "1 20 20 0", "systemd\0--user\0", None);
-        process(&proc, 30, "claude-desktop", "20 30 30 0", "claude-desktop\0", None);
+        process(&proc, 30, "notes-app", "20 30 30 0", "notes-app\0", None);
         process(&proc, 31, "odd) (name", "30 31 31 0", "disclaimer\0", None);
-        process(&proc, 32, "uv", "31 31 31 0", "/bin/uv\0tool\0uvx\0browser-use\0", held);
+        process(&proc, 32, "uv", "31 31 31 0", "/bin/uv\0tool\0uvx\0ladle\0", held);
         process(&proc, 33, "uv", "30 31 31 0", "/bin/uv\0run\0--token\0hush\0", held);
         // In a terminal: what runs in its shell, not the terminal.
         process(&proc, 40, "cosmic-term", "20 40 40 0", "cosmic-term\0", None);
@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "claude-desktop (pid 30): uv tool uvx browser-use, and 1 more",
+                "notes-app (pid 30): uv tool uvx ladle, and 1 more",
                 "claude (pid 42): uv run y",
                 "uv (pid 44): uv run z",
                 "npm (pid 63): uv sync",

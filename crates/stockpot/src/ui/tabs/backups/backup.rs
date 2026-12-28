@@ -710,13 +710,13 @@ mod tests {
         let cx = tabs::test_cx(&snapshot);
         let away = "its drive is not plugged in (nothing is mounted under /media for it)";
         let plan = BackupPlan {
-            to: "/media/dan/usb/safe".into(),
+            to: "/media/cook/usb/safe".into(),
             place: Place::Away(away.into()),
             ..fake::plan()
         };
         let (mut page, _) = ready(Fake { plan: Some(plan), ..Fake::default() }, &cx);
         let text = drawn(&mut page, &cx, 100, 30);
-        assert!(text.contains("The backup folder /media/dan/usb/safe is away"), "{text}");
+        assert!(text.contains("The backup folder /media/cook/usb/safe is away"), "{text}");
         assert!(text.contains("Plug its drive in and press p"), "{text}");
         assert!(!text.contains("the same one"), "{text}");
         let Act::Say(why, Tone::Warn) = press(&mut page, &cx, KeyCode::Char('a')) else {
