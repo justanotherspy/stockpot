@@ -329,8 +329,8 @@ There is no CI. `just check`, run locally before every push, is the gate: a chec
 that no tracked file holds anything of a real person or machine
 (`scripts/nothing-personal.sh`), format, clippy (panic paths denied in every crate
 but garlic, which keeps its own lints), tests, doctests, the docs built with
-warnings as errors, and shellcheck over every script. `just hooks` runs the first
-two before each commit too. The backup tests run a real restic, which `just tools`
+warnings as errors, and shellcheck over `scripts/`, the hooks, restock's modules and
+the plugin's scripts. `just hooks` runs the first two before each commit too. The backup tests run a real restic, which `just tools`
 puts in `target/tools`.
 
 `just ci` is `just check` plus a build on stable Rust and `just audit`: cargo-deny
