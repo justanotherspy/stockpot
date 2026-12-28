@@ -116,7 +116,7 @@ Plus any number of `text.<name>` boxes of your own.
 ## Contributing
 
 garnish is written by Claude Code, session by session.
-[`CLAUDE.md`](https://github.com/justanotherspy/garnish/blob/main/CLAUDE.md) has the working rules, [`SPEC.md`](SPEC.md) the
+[`CLAUDE.md`](CLAUDE.md) has the working rules, [`SPEC.md`](SPEC.md) the
 design, [`PLAN.md`](https://github.com/justanotherspy/garnish/blob/main/PLAN.md) the status and backlog. In this
 workspace `just setup` installs the toolchain and `just check` is the gate (the
 justfile at the root).
