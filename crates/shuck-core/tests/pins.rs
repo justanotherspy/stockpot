@@ -1,12 +1,13 @@
 //! The Go tests for the pin audit: scanning, collecting files, and judging.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)] // test helpers
+// A test panics to fail; the panic lints are for the shipped code.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::{cell::RefCell, collections::BTreeMap, fs, path::Path};
 
 use shuck_core::{
     Error, action,
     model::ActionTag,
-    pins::{self, Finding, Resolver, Status, Use, UseKind},
+    pins::{self, Finding, Resolver, Status, UseKind},
 };
 
 const SHA420: &str = "1111111111111111111111111111111111111111";
@@ -419,6 +420,6 @@ Summary: 4 references — 1 pinned, 1 stale, 1 unpinned, 1 skipped
     );
 
     let mut empty = Vec::new();
-    pins::render(&mut empty, &pins::audit(&[] as &[Use], None)).unwrap();
+    pins::render(&mut empty, &pins::audit(&[], None)).unwrap();
     assert!(String::from_utf8(empty).unwrap().ends_with("\nNo `uses:` references found.\n"));
 }

@@ -1,6 +1,7 @@
 //! The Go corpus, byte for byte: the distilled JSON, the rendered report and
 //! the review summaries.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)] // test helpers
+// A test panics to fail; the panic lints are for the shipped code.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::{fs, path::PathBuf};
 
@@ -168,6 +169,6 @@ fn review_summaries_match_the_goldens() {
 fn a_real_log_parses_into_its_sections() {
     let sections = logs::parse(&read("job_failure.log"));
     let errors = logs::error_sections(&sections);
-    assert!(!errors.is_empty());
+    assert_ne!(errors, []);
     assert!(sections.iter().flat_map(|s| &s.body).all(|l| !l.starts_with("20")));
 }

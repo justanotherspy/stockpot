@@ -8,6 +8,7 @@ use crate::{
         Annotation, Artifact, AuthorType, FailedStep, FailureClass, JobResult, OtherCheck, Report,
         Review, ReviewThread, RunInfo, RunningJob, StepKind, StepOverview, is_cancelled_conclusion,
     },
+    num,
 };
 
 /// Writes the summary a person reads for `r`.
@@ -246,7 +247,6 @@ fn write_artifacts(out: &mut String, artifacts: &[Artifact]) {
 
 /// A byte count with a binary-prefix unit and one decimal.
 #[must_use]
-#[allow(clippy::cast_precision_loss)] // one decimal is shown
 pub fn format_size(n: u64) -> String {
     const UNIT: u64 = 1024;
     if n < UNIT {
@@ -258,11 +258,11 @@ pub fn format_size(n: u64) -> String {
         if rest < UNIT {
             break;
         }
-        div *= UNIT;
+        div = div.saturating_mul(UNIT);
         rest /= UNIT;
         unit = next;
     }
-    format!("{:.1} {unit}iB", n as f64 / div as f64)
+    format!("{:.1} {unit}iB", num::u64_to_f64(n) / num::u64_to_f64(div))
 }
 
 fn write_running(out: &mut String, jobs: &[RunningJob]) {

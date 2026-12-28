@@ -193,7 +193,7 @@ fn parse_pr_url(s: &str) -> Option<(String, String, u64)> {
 pub fn parse_actions_url(s: &str) -> Option<ActionsRef> {
     let parts = url_parts(s);
     let at = parts.windows(5).position(|w| matches!(w, [_, _, "actions", "runs", _]))?;
-    let seg = |i: usize| parts.get(at + i).copied();
+    let seg = |i: usize| parts.get(at.saturating_add(i)).copied();
     let (owner, repo) = named(seg(0)?, seg(1)?)?;
     let mut out = ActionsRef { owner, repo, run_id: positive(seg(4)?)?, ..ActionsRef::default() };
     if let (Some(kind), Some(id)) = (seg(5), seg(6)) {
@@ -207,10 +207,11 @@ pub fn parse_actions_url(s: &str) -> Option<ActionsRef> {
 }
 
 /// Whether a check run is one of GitHub Actions' own jobs, which the jobs
-/// listing already covers. The app's name is not enough: a workflow can post
-/// check runs of its own (a test reporter does), and those are no job and are
-/// listed nowhere else. A job's check run carries the job's id and points at
-/// the job's page.
+/// listing already covers.
+///
+/// The app's name is not enough: a workflow can post check runs of its own (a
+/// test reporter does), and those are no job and are listed nowhere else. A
+/// job's check run carries the job's id and points at the job's page.
 #[must_use]
 pub fn is_actions_job(app: &str, details_url: &str, check_run_id: u64) -> bool {
     app == "github-actions"

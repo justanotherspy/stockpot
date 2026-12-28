@@ -14,7 +14,7 @@ use crate::gh::{Client, api_status, num, text};
 const DISABLED: &str = "not enabled or no access";
 const FORBIDDEN: &str = "token lacks access (needs security_events / repo scope)";
 
-fn ok() -> SecuritySource {
+const fn ok() -> SecuritySource {
     SecuritySource { status: SourceStatus::Ok, message: String::new() }
 }
 
@@ -100,7 +100,7 @@ fn dependabot(a: &Value) -> DependabotAlert {
 }
 
 impl Client {
-    /// Code scanning (CodeQL and the like) alerts in `state`.
+    /// Code scanning (`CodeQL` and the like) alerts in `state`.
     #[must_use]
     pub fn list_code_scanning_alerts(
         &self,

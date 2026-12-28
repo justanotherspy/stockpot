@@ -122,7 +122,8 @@ pub struct ReviewNote {
     pub body: String,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+// serde's `skip_serializing_if` hands the field over by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -336,7 +337,7 @@ impl Request {
     /// When the repository name is not one, or `fields` is not an object
     /// with something in it.
     pub fn patch_repo(owner: &str, repo: &str, fields: &Value) -> Result<Self> {
-        if !fields.as_object().is_some_and(|o| !o.is_empty()) {
+        if fields.as_object().is_none_or(serde_json::Map::is_empty) {
             bail!("a change to a repository needs a field to change");
         }
         Ok(Self {

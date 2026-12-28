@@ -245,7 +245,7 @@ pub fn extract<S: AsRef<str>>(lines: &[S], opts: &Options) -> String {
         kept.iter().enumerate().filter(|(_, l)| pattern.is_match(l)).map(|(i, _)| i).collect();
     if hits.is_empty() {
         let start = n.saturating_sub(opts.tail);
-        let mut out: Vec<String> = Vec::with_capacity(opts.tail.min(n) + 1);
+        let mut out: Vec<String> = Vec::with_capacity(opts.tail.min(n).saturating_add(1));
         if start > 0 {
             out.push(ellipsis(start));
         }
@@ -302,7 +302,7 @@ fn collapse_noise(lines: &[&str], noise: &Regex, signal: &Regex) -> Vec<String> 
     let mut run = 0_usize;
     for line in lines {
         if noise.is_match(line) && !signal.is_match(line) {
-            run += 1;
+            run = run.saturating_add(1);
             continue;
         }
         if run > 0 {
@@ -331,6 +331,7 @@ fn quiet_ellipsis(n: usize) -> String {
 
 fn trim_blank_edges<'a, 'b>(lines: &'a [&'b str]) -> &'a [&'b str] {
     let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(lines.len());
-    let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |i| i + 1);
+    let end =
+        lines.iter().rposition(|l| !l.trim().is_empty()).map_or(start, |i| i.saturating_add(1));
     lines.get(start..end).unwrap_or_default()
 }

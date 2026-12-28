@@ -23,10 +23,11 @@ pub fn one_line(text: &str) -> String {
 /// The longest piece of a line [`copy`] holds at once.
 const COPY_PIECE: u64 = 1 << 16;
 
-/// Copies `from` to `to` through [`plain`], a line at a time, for a file that
-/// is shown as it is: a log. Bytes that are not UTF-8 become the replacement
-/// character. A line longer than 64 KiB goes out in pieces, so a file with no
-/// line ends is never held whole.
+/// Copies `from` to `to` through [`plain`], a line at a time.
+///
+/// For a file that is shown as it is: a log. Bytes that are not UTF-8 become
+/// the replacement character. A line longer than 64 KiB goes out in pieces, so
+/// a file with no line ends is never held whole.
 ///
 /// # Errors
 /// When `from` cannot be read or `to` cannot be written.

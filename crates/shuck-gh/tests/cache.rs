@@ -88,7 +88,7 @@ fn entries_round_trip_age_out_and_stay_inside() {
     // An entry is as old as its newest file, logs included.
     let age = |p: std::path::PathBuf, hours: u64| {
         let old = SystemTime::now() - Duration::from_secs(hours * 3600);
-        fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap()
+        fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
     };
     age(entry.join("cache.json"), 25);
     cache::purge(Duration::from_secs(3600), "").unwrap();

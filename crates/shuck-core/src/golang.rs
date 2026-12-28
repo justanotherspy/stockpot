@@ -2,7 +2,7 @@
 //! 3339 times with a zero value, `encoding/json`'s escaping, and RE2's
 //! ASCII-only character classes.
 
-use std::io;
+use std::{fmt::Write as _, io};
 
 use jiff::Timestamp;
 use regex::Regex;
@@ -51,7 +51,7 @@ pub(crate) fn must_regex(pattern: &str) -> Regex {
 /// `strconv.Quote`: what `%q` prints for a string.
 #[must_use]
 pub fn quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+    let mut out = String::with_capacity(s.len().saturating_add(2));
     out.push('"');
     for c in s.chars() {
         match c {
@@ -64,14 +64,16 @@ pub fn quote(s: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\x0B' => out.push_str("\\v"),
-            c if c < ' ' || c == '\x7f' => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c if c < ' ' || c == '\x7f' => {
+                let _ = write!(out, "\\x{:02x}", u32::from(c));
+            }
             c if c != ' ' && (c.is_control() || c.is_whitespace() || is_format(c)) => {
                 let n = u32::from(c);
-                out.push_str(&if n < 0x1_0000 {
-                    format!("\\u{n:04x}")
+                let _ = if n < 0x1_0000 {
+                    write!(out, "\\u{n:04x}")
                 } else {
-                    format!("\\U{n:08x}")
-                });
+                    write!(out, "\\U{n:08x}")
+                };
             }
             c => out.push(c),
         }
@@ -133,7 +135,7 @@ impl<F: Formatter> Formatter for GoFormatter<F> {
         {
             w.write_all(rest.get(..i).unwrap_or_default().as_bytes())?;
             write!(w, "\\u{:04x}", u32::from(c))?;
-            rest = rest.get(i + c.len_utf8()..).unwrap_or_default();
+            rest = rest.get(i.saturating_add(c.len_utf8())..).unwrap_or_default();
         }
         w.write_all(rest.as_bytes())
     }

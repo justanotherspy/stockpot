@@ -278,12 +278,14 @@ pub fn save_security_report<R: Serialize>(
 }
 
 /// How long a pull request's logs stay at least.
-const KEEP_LOGS: Duration = Duration::from_secs(24 * 3600);
+const KEEP_LOGS: Duration = Duration::from_hours(24);
 
 /// Removes entries not refreshed within `ttl`, except the directory `keep`
-/// (the current target; an empty path keeps nothing). A pull request entry is
-/// as old as the newest of its report and its cached logs, and is kept for a
-/// day whatever `ttl` says: the monitor's events name its logs.
+/// (the current target; an empty path keeps nothing).
+///
+/// A pull request entry is as old as the newest of its report and its cached
+/// logs, and is kept for a day whatever `ttl` says: the monitor's events name
+/// its logs.
 ///
 /// # Errors
 /// When there is no cache directory to work in.

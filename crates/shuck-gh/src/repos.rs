@@ -31,6 +31,8 @@ pub fn repo_path(owner: &str, repo: &str) -> Result<String> {
 }
 
 /// How a repository lets pull requests merge.
+// Each field is one setting GitHub answers with, and each is on or off.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MergeSettings {
@@ -87,6 +89,8 @@ pub struct SecuritySettings {
 }
 
 /// One repository, as a listing or the repository itself describes it.
+// The fields are GitHub's own, and each flag is a fact of its own.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoInfo {
@@ -196,16 +200,15 @@ impl Client {
             })
             .ok()
             .filter(|found| !found.is_empty());
-        let mut found = match mine {
-            Some(found) => found,
-            None => {
-                let q = enc(&format!("user:{owner} archived:false fork:true"), false);
-                self.pages(&format!("/search/repositories?q={q}&per_page=100"), "/items")
-                    .wrap_err_with(|| format!("list the repositories of {owner}"))?
-                    .iter()
-                    .map(repo_info)
-                    .collect()
-            }
+        let mut found = if let Some(found) = mine {
+            found
+        } else {
+            let q = enc(&format!("user:{owner} archived:false fork:true"), false);
+            self.pages(&format!("/search/repositories?q={q}&per_page=100"), "/items")
+                .wrap_err_with(|| format!("list the repositories of {owner}"))?
+                .iter()
+                .map(repo_info)
+                .collect()
         };
         found.sort_by(|a, b| b.pushed_at.cmp(&a.pushed_at).then_with(|| a.name.cmp(&b.name)));
         Ok(found)

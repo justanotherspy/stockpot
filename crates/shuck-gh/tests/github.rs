@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::{
+    fmt::Write as _,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     sync::{Arc, Mutex},
@@ -67,7 +68,7 @@ fn serve(route: impl Fn(&str, &str, &str) -> Reply + Send + 'static) -> Mock {
                 reply.len()
             );
             for (k, v) in headers {
-                out.push_str(&format!("{k}: {v}\r\n"));
+                let _ = write!(out, "{k}: {v}\r\n");
             }
             let _ = write!(stream, "{out}\r\n{reply}");
         }
@@ -108,6 +109,7 @@ fn a_listing_follows_every_page_on_the_api_host_only() {
     let seen = m.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert!(seen.iter().all(|s| s.auth.as_deref() == Some("Bearer t")));
+    drop(seen);
 }
 
 /// A server whose every page names another.
@@ -121,7 +123,11 @@ fn endless() -> Mock {
         } else {
             r#"{"check_runs":[{"name":"fine","status":"completed","conclusion":"success","app":{"slug":"x"}}]}"#.to_owned()
         };
-        (200, vec![("Link", format!("<{base}{path}&page={}>; rel=\"next\"", page + 1))], body)
+        (
+            200,
+            vec![("Link", format!("<{base}{path}&page={}>; rel=\"next\"", page.saturating_add(1)))],
+            body,
+        )
     })
 }
 
@@ -161,7 +167,7 @@ fn a_path_that_walks_never_leaves_the_machine() {
     assert!(c.file_content("o", "r#x", "src/a.rs", "").is_err());
     assert_eq!(m.seen.lock().unwrap().len(), 0, "{:?}", m.seen.lock().unwrap());
     // What GitHub names is asked for as before.
-    assert!(c.list_action_tags("my_org", "my.repo-1").unwrap().is_empty());
+    assert_eq!(c.list_action_tags("my_org", "my.repo-1").unwrap(), []);
     assert_eq!(m.seen.lock().unwrap().len(), 1);
 }
 
@@ -190,6 +196,7 @@ fn errors_keep_their_status_and_githubs_words() {
     let seen = m.seen.lock().unwrap();
     assert!(seen.iter().all(|s| s.auth.is_none()), "an empty token is not sent");
     assert!(seen.iter().any(|s| s.line.contains("head=o%3Afix%2Fa%20b")));
+    drop(seen);
 }
 
 #[test]
@@ -384,7 +391,7 @@ fn reviews_come_from_graphql_with_resolution() {
     assert_eq!((got[0].author_type, got[1].author_type), (AuthorType::Ai, AuthorType::Bot));
     let [resolved, open] = got[0].threads.as_slice() else { panic!("two threads") };
     assert_eq!(resolved.collapse_reason, "resolved by bob");
-    assert!(resolved.comments.is_empty());
+    assert_eq!(resolved.comments, []);
     assert_eq!((open.comments.len(), open.hidden_comments, open.total_comments), (2, 1, 3));
     assert!(m.seen.lock().unwrap().iter().any(|s| s.body.contains("\"after\":\"C2\"")));
 }
@@ -406,6 +413,7 @@ fn reviews_that_never_end_are_an_error_and_never_a_shorter_answer() {
     let seen = m.seen.lock().unwrap();
     assert_eq!(seen.len(), 100);
     assert!(seen.iter().all(|s| s.line == "POST /graphql"), "REST is not asked");
+    drop(seen);
 }
 
 #[test]
@@ -485,7 +493,7 @@ fn security_sources_degrade_on_their_own() {
     assert_eq!((secrets[0].locations.len(), secrets[0].locations[0].start_line), (1, 2));
     assert!(!format!("{secrets:?}").contains("AKIA"));
     let (none, source) = c.list_secret_scanning_alerts("o", "r", "fixed");
-    assert!(none.is_empty());
+    assert_eq!(none, []);
     assert_eq!(source.message, "state \"fixed\" not applicable to this source");
 }
 

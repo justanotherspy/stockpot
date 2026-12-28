@@ -28,6 +28,8 @@ pub struct RequiredCheck {
 }
 
 /// What the `pull_request` rule asks of a pull request.
+// Each field is one parameter of GitHub's rule, and each is on or off.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PullRule {
@@ -190,6 +192,8 @@ fn ruleset(v: &Value) -> Ruleset {
 }
 
 /// Legacy branch protection, the part a merge and a posture check read.
+// Each field is one setting of GitHub's protection, and each is on or off.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Protection {
@@ -334,7 +338,7 @@ impl Client {
     }
 
     /// The state of code scanning's default setup: `configured` or
-    /// `not-configured`. It says nothing about a workflow that runs CodeQL.
+    /// `not-configured`. It says nothing about a workflow that runs `CodeQL`.
     ///
     /// # Errors
     /// When the call fails (403 where code scanning is not on the plan).
