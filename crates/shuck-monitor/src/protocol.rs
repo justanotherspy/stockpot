@@ -33,6 +33,8 @@ pub enum Op {
 }
 
 /// One client call.
+// One field per switch of the wire format, which older clients also speak.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -214,12 +216,20 @@ pub mod transport {
     const MAX_PATH: usize = 103;
 
     /// Dials the daemon.
+    ///
+    /// # Errors
+    /// When nothing is listening on `path`, or it cannot be named as a socket
+    /// address.
     pub fn connect(path: &Path) -> io::Result<Conn> {
         let (_dir, path) = reachable(path)?;
         Conn::connect(path)
     }
 
     /// Binds the socket.
+    ///
+    /// # Errors
+    /// When `path` is taken or cannot be created, or it cannot be named as a
+    /// socket address.
     pub fn bind(path: &Path) -> io::Result<Listener> {
         let (_dir, path) = reachable(path)?;
         Listener::bind(path)

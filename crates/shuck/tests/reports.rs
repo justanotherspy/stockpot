@@ -29,10 +29,15 @@ fn route(path: &str, base: &str) -> (u16, String, String) {
         "/repos/o/r/pulls/10/reviews"
         | "/repos/o/r/pulls/10/comments"
         | "/repos/o/r/pulls/9/reviews"
-        | "/repos/o/r/pulls/9/comments" => ok("[]"),
+        | "/repos/o/r/pulls/9/comments"
+        | "/repos/o/r/pulls/7/comments"
+        | "/repos/actions/checkout/commits/HEAD" => ok("[]"),
         "/repos/o/r/actions/runs" if path.contains("head_sha=999") => ok(r#"{"workflow_runs":[]}"#),
-        "/repos/o/r/commits/9999999999999/check-runs" => ok(r#"{"check_runs":[]}"#),
-        "/repos/o/r/commits/9999999999999/status" => ok(r#"{"statuses":[]}"#),
+        "/repos/o/r/commits/9999999999999/check-runs"
+        | "/repos/o/r/commits/abcdef1234567/check-runs" => ok(r#"{"check_runs":[]}"#),
+        "/repos/o/r/commits/9999999999999/status" | "/repos/o/r/commits/abcdef1234567/status" => {
+            ok(r#"{"statuses":[]}"#)
+        }
         "/repos/o/r/actions/runs" => ok(r#"{"workflow_runs":[{"id":5}]}"#),
         "/repos/o/r/actions/runs/5/jobs" => ok(
             r#"{"jobs":[{"id":11,"name":"test","workflow_name":"CI","status":"completed","conclusion":"failure","run_attempt":1,"steps":[{"number":2,"name":"Run make test","status":"completed","conclusion":"failure"}]}]}"#,
@@ -44,12 +49,9 @@ fn route(path: &str, base: &str) -> (u16, String, String) {
         "/repos/o/r/pulls/7/reviews" => ok(
             r#"[{"id":1,"state":"CHANGES_REQUESTED","body":"please","user":{"login":"bob"},"submitted_at":"2026-01-01T00:00:00Z"}]"#,
         ),
-        "/repos/o/r/pulls/7/comments" | "/repos/actions/checkout/commits/HEAD" => ok("[]"),
         "/repos/actions/checkout/tags" => ok(
             r#"[{"name":"v4.2.0","commit":{"sha":"1111111111111111111111111111111111111111"}},{"name":"v5.0.0","commit":{"sha":"2222222222222222222222222222222222222222"}}]"#,
         ),
-        "/repos/o/r/commits/abcdef1234567/check-runs" => ok(r#"{"check_runs":[]}"#),
-        "/repos/o/r/commits/abcdef1234567/status" => ok(r#"{"statuses":[]}"#),
         _ => (404, String::new(), r#"{"message":"Not Found"}"#.to_owned()),
     }
 }
@@ -184,7 +186,7 @@ fn reports_come_from_github_then_from_the_cache() {
         stderr.contains("shuck monitor: ") && stderr.contains("\"no-such-command\""),
         "{stderr}"
     );
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.iter().filter(|p| *p == "/blob").count(), 1, "one log download: {seen:?}");
     assert!(!seen.iter().any(|p| p.contains("..") || p.contains("x=")), "{seen:?}");
 }

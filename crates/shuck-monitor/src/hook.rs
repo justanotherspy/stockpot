@@ -27,6 +27,8 @@ const MAX_PAYLOAD: u64 = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What Claude Code sends, as far as the monitor cares.
+// The fields are the payload's own keys.
+#[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct Input {
@@ -117,10 +119,8 @@ fn post_tool_use(client: &Client, input: &Input) {
     // first command happened to fall.
     let session = text(&input.session_id);
     if !session.is_empty() {
-        let _ = match stream_origin(client.state_dir(), &dir) {
-            Some(at) => client.seek_new_at(session, at),
-            None => client.seek_new(session),
-        };
+        let _ = stream_origin(client.state_dir(), &dir)
+            .map_or_else(|| client.seek_new(session), |at| client.seek_new_at(session, at));
     }
     if starts_ci(input.tool_input.get("command").map_or("", text)) {
         let _ = client.poke("");
@@ -207,7 +207,7 @@ fn session_context(watch: Option<&Watch>, streaming: bool, status: Option<&Statu
          ask it something directly, run `shuck monitor status`."
     );
     if let Some(status) = status.filter(|s| s.targets.len() > 1) {
-        let mine = watch.map(Watch::target).unwrap_or_default();
+        let mine = watch.map_or_default(Watch::target);
         let others: Vec<&str> =
             status.targets.iter().map(|t| t.target.as_str()).filter(|t| *t != mine).collect();
         out = format!("{out}\nIt is also watching: {}.", one_line(&others.join(", ")));

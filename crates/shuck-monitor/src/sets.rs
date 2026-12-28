@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 /// Bounds the "already reported" lists: they suppress duplicates across a couple
 /// of polls and are not a permanent record.
-pub const MAX_REMEMBERED: usize = 200;
+pub(crate) const MAX_REMEMBERED: usize = 200;
 
 /// A job key's numeric order, oldest first. GitHub's job ids are decimals of
 /// varying width, so text order would evict a newer job and report it again. A
@@ -17,7 +17,7 @@ fn job_rank(key: &str) -> (i128, i128) {
 }
 
 /// Sorts job keys by age and keeps the newest `keep`.
-pub fn trim_job_keys(mut keys: Vec<String>, keep: usize) -> Vec<String> {
+pub(crate) fn trim_job_keys(mut keys: Vec<String>, keep: usize) -> Vec<String> {
     keys.sort_by(|a, b| job_rank(a).cmp(&job_rank(b)).then_with(|| a.cmp(b)));
     keys.dedup();
     let drop = keys.len().saturating_sub(keep);
@@ -26,7 +26,7 @@ pub fn trim_job_keys(mut keys: Vec<String>, keep: usize) -> Vec<String> {
 
 /// Sorts ids ascending and keeps the newest [`MAX_REMEMBERED`]: GitHub's ids
 /// increase over time.
-pub fn trim_ids(ids: BTreeSet<u64>) -> Vec<u64> {
+pub(crate) fn trim_ids(ids: BTreeSet<u64>) -> Vec<u64> {
     let drop = ids.len().saturating_sub(MAX_REMEMBERED);
     ids.into_iter().skip(drop).collect()
 }

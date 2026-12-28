@@ -86,6 +86,7 @@ impl Daemon {
             if !due.is_empty() {
                 self.save_pins(&state);
             }
+            drop(state);
             due
         };
         for watch in trees {
@@ -96,6 +97,8 @@ impl Daemon {
         }
     }
 
+    // What is new is journalled and remembered under one lock.
+    #[allow(clippy::significant_drop_tightening)]
     fn audit_tree(&self, mut watch: Watch, now: Timestamp) {
         let path = Path::new(&watch.path);
         // Whose tree it is comes first. The workflows of one that is someone
@@ -126,7 +129,7 @@ impl Daemon {
 
         let mut state = self.lock();
         let trees = state.watches.iter().filter(|w| pin_repo_key(w) == repo).count();
-        let previous = state.pin_repos.get(&repo).map(|r| r.reported.clone()).unwrap_or_default();
+        let previous = state.pin_repos.get(&repo).map_or_default(|r| r.reported.clone());
         let mut seen: BTreeSet<String> = previous.iter().cloned().collect();
         let (mut current, mut events) = (Vec::new(), Vec::new());
         for f in &report.findings {
@@ -140,7 +143,7 @@ impl Daemon {
             current.push(key);
         }
         let reported =
-            remember_pins(&previous, current, trees.max(1).saturating_mul(MAX_REMEMBERED));
+            remember_pins(&previous, &current, trees.max(1).saturating_mul(MAX_REMEMBERED));
         self.publish(&mut state, events);
         if reported != previous {
             state.pin_repos.insert(repo.clone(), RepoPinState { repo, reported });
@@ -152,12 +155,12 @@ impl Daemon {
 /// Reconciles a repository's reported set with the audit that just ran: what it
 /// confirmed moves to the end and only the newest `budget` survive, so a live
 /// finding is never the one evicted.
-fn remember_pins(previous: &[String], current: Vec<String>, budget: usize) -> Vec<String> {
+fn remember_pins(previous: &[String], current: &[String], budget: usize) -> Vec<String> {
     let confirmed: BTreeSet<&String> = current.iter().collect();
     let budget = budget.max(MAX_REMEMBERED).max(confirmed.len());
     let mut out: Vec<String> =
         previous.iter().filter(|k| !confirmed.contains(k)).cloned().collect();
-    for key in &current {
+    for key in current {
         if !out.contains(key) {
             out.push(key.clone());
         }
@@ -184,9 +187,11 @@ fn pin_event(repo: &str, f: &Finding, now: Timestamp) -> Event {
 }
 
 /// Whether a tree's branch changes a workflow or action file against the
-/// default branch. A pin is worth interrupting for only when the work at hand
-/// touches it, so anything unclear is a no, and so is a tree git does not
-/// answer for within `GIT_LIMIT`.
+/// default branch.
+///
+/// A pin is worth interrupting for only when the work at hand touches it, so
+/// anything unclear is a no, and so is a tree git does not answer for within
+/// `GIT_LIMIT`.
 #[must_use]
 pub fn branch_touches_workflows(dir: &Path) -> bool {
     touches_workflows(dir, GIT_LIMIT)
@@ -262,7 +267,7 @@ mod tests {
     #[test]
     fn a_live_finding_is_never_the_one_forgotten() {
         let old: Vec<String> = (0..MAX_REMEMBERED).map(|i| format!("k{i}")).collect();
-        let kept = remember_pins(&old, vec!["k0".into(), "new".into()], 1);
+        let kept = remember_pins(&old, &["k0".into(), "new".into()], 1);
         assert_eq!(kept.len(), MAX_REMEMBERED);
         assert_eq!(kept[kept.len() - 2..], ["k0", "new"]);
         assert!(!kept.contains(&"k1".to_owned()));

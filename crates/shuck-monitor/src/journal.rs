@@ -40,6 +40,10 @@ impl Journal {
     /// Loads whatever survived a previous run. A corrupt line is skipped, and so
     /// is one whose id does not ascend: ids are cursors, and keeping it would
     /// make one consumer's position skip another's events.
+    ///
+    /// # Errors
+    /// When the journal or the cursors are there and cannot be read. A missing
+    /// file is an empty one.
     pub fn open(paths: &Paths) -> Result<Self> {
         let mut events: Vec<Event> = Vec::new();
         let stored = read_or_empty(&paths.journal).wrap_err("open event journal")?;

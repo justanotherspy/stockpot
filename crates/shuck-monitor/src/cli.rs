@@ -44,7 +44,7 @@ const STREAM_BATCH: usize = 20;
 
 /// A JSON document: the schema handle first, then the payload's own fields.
 #[derive(Serialize)]
-struct Document<T: Serialize> {
+struct Document<T> {
     schema_version: u32,
     #[serde(flatten)]
     body: T,
@@ -159,9 +159,10 @@ fn takes(sub: &str) -> Option<Takes> {
     })
 }
 
-/// Reads the flags of `shuck monitor <sub>` the way [`run`] does, with the
-/// parser every other shuck command uses: the same spellings of a flag, of a
-/// switch's value and of a duration mean the same here as there.
+/// Reads the flags of `shuck monitor <sub>` the way [`run`] does.
+///
+/// The parser is the one every other shuck command uses: the same spellings of
+/// a flag, of a switch's value and of a duration mean the same here as there.
 ///
 /// # Errors
 /// [`Stop::Help`] for `-h`; [`Stop::Bad`] for a flag the subcommand does not
@@ -172,10 +173,10 @@ pub fn parse_flags(sub: &str, args: &[String]) -> Result<Parsed, Stop> {
         return Err(Stop::Bad(format!("unknown subcommand {sub:?}")));
     };
     let parsed = flags::parse(specs, args)?;
-    match parsed.rest.get(words) {
-        Some(extra) => Err(Stop::Bad(format!("unexpected argument {extra:?}"))),
-        None => Ok(parsed),
+    if let Some(extra) = parsed.rest.get(words) {
+        return Err(Stop::Bad(format!("unexpected argument {extra:?}")));
     }
+    Ok(parsed)
 }
 
 /// The words after the subcommand's flags as something to follow.
@@ -396,14 +397,16 @@ fn events(flags: &Parsed) -> Result<()> {
 /// single blocking read, and that cap must not leak into what `--wait 30m`
 /// promises.
 fn events_within(client: &Client, mut request: Request, wait: Duration) -> Result<Vec<Event>> {
-    let deadline = Instant::now() + wait;
+    // What is left of the wait is counted from its start, so no deadline has
+    // to fit on the clock.
+    let began = Instant::now();
     let mut backoff = Duration::from_millis(10);
     loop {
-        let ask = deadline.saturating_duration_since(Instant::now()).min(MAX_WAIT);
+        let ask = wait.saturating_sub(began.elapsed()).min(MAX_WAIT);
         request.wait_ms = millis(ask);
         let started = Instant::now();
         let (events, _) = client.events(&request)?;
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = wait.saturating_sub(began.elapsed());
         if !events.is_empty() || request.all || left.is_zero() {
             return Ok(events);
         }
@@ -580,7 +583,7 @@ mod tests {
     fn flags_are_read_the_way_go_reads_them_and_anywhere() {
         let flags = parse_flags("events", &words("--json -limit=3 --wait 1h30m")).unwrap();
         assert!(flags.on("json") && !flags.on("all"));
-        assert_eq!((flags.int("limit"), flags.time("wait")), (3, Duration::from_secs(5400)));
+        assert_eq!((flags.int("limit"), flags.time("wait")), (3, Duration::from_mins(90)));
         assert_eq!(flags.text("consumer"), READER);
         let flags = parse_flags("watch", &words("o/r --json 7")).unwrap();
         assert!(flags.on("json"));

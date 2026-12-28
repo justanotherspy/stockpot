@@ -14,13 +14,13 @@ use shuck_core::model::{JobResult, OtherCheck, Pr, RunningJob};
 use crate::github::{GitHub, Jobs, Others, Review, ReviewComment};
 
 /// Writes a file, creating its directories.
-pub fn write(path: &Path, content: &str) {
+pub(crate) fn write(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
 }
 
 /// Lays out a minimal checkout of `owner/repo` on `branch`.
-pub fn checkout(dir: &Path, owner: &str, repo: &str, branch: &str) {
+pub(crate) fn checkout(dir: &Path, owner: &str, repo: &str, branch: &str) {
     write(&dir.join(".git/HEAD"), &format!("ref: refs/heads/{branch}\n"));
     write(
         &dir.join(".git/config"),
@@ -30,7 +30,7 @@ pub fn checkout(dir: &Path, owner: &str, repo: &str, branch: &str) {
 
 /// The canned answers a [`Fake`] gives. A `None` error field means success.
 #[derive(Default, Clone)]
-pub struct Canned {
+pub(crate) struct Canned {
     pub pr: Pr,
     pub pr_err: Option<String>,
     pub open_pr: Option<u64>,
@@ -62,19 +62,19 @@ pub struct Canned {
 /// Stands in for GitHub so a whole round runs without a network, and counts the
 /// calls so the tests can hold the poller to its cost discipline.
 #[derive(Clone)]
-pub struct Fake(pub Arc<Mutex<Canned>>);
+pub(crate) struct Fake(pub Arc<Mutex<Canned>>);
 
 impl Fake {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Arc::new(Mutex::new(Canned { rate_remaining: 4000, ..Canned::default() })))
     }
 
     /// Changes the canned answers.
-    pub fn set(&self, change: impl FnOnce(&mut Canned)) {
+    pub(crate) fn set(&self, change: impl FnOnce(&mut Canned)) {
         change(&mut self.0.lock().unwrap());
     }
 
-    pub fn calls(&self, name: &str) -> usize {
+    pub(crate) fn calls(&self, name: &str) -> usize {
         self.0.lock().unwrap().counts.get(name).copied().unwrap_or(0)
     }
 
@@ -84,8 +84,11 @@ impl Fake {
         answer: impl FnOnce(&Canned) -> (T, Option<String>),
     ) -> Result<T> {
         let mut c = self.0.lock().unwrap();
-        *c.counts.entry(name).or_default() += 1;
-        match answer(&c) {
+        let count = c.counts.entry(name).or_default();
+        *count = count.saturating_add(1);
+        let answered = answer(&c);
+        drop(c);
+        match answered {
             (_, Some(err)) => Err(eyre!(err)),
             (value, None) => Ok(value),
         }

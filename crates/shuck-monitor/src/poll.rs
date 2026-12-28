@@ -52,9 +52,10 @@ const SETTLED_AFTER: SignedDuration = SignedDuration::from_secs(60);
 /// excluded from every later poll.
 const WATERMARK_SLACK: SignedDuration = SignedDuration::from_secs(1);
 
-/// Everything the poller remembers about one pull request between rounds. It is
-/// persisted, or a restart would replay a PR's review history as news. Keyed by
-/// target, not by watch, so two watches on one PR share one poll.
+/// Everything the poller remembers about one pull request between rounds.
+///
+/// It is persisted, or a restart would replay a PR's review history as news.
+/// Keyed by target, not by watch, so two watches on one PR share one poll.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PrState {
@@ -459,7 +460,7 @@ impl Poller {
 
     /// Reviews submitted since the last round, or `None` when the listing failed.
     fn submitted_review_events(&self, st: &mut PrState, now: Timestamp) -> Option<Vec<Event>> {
-        let since = query_from(st.reviews_since);
+        let since = st.reviews_since.map(query_from);
         let reviews = match self.client.pr_reviews_since(&st.owner, &st.repo, st.number, since) {
             Ok(reviews) => reviews,
             Err(err) => {
@@ -498,7 +499,7 @@ impl Poller {
     /// Inline comments left since the last round, or `None` when the listing
     /// failed. Each carries its diff hunk and the lines around it at the head.
     fn comment_events(&self, st: &mut PrState, pr: &Pr, now: Timestamp) -> Option<Vec<Event>> {
-        let since = query_from(st.comments_since);
+        let since = st.comments_since.map(query_from);
         let listed = self.client.pr_review_comments_since(&st.owner, &st.repo, st.number, since);
         let comments = match listed {
             Ok(comments) => comments,
@@ -794,8 +795,9 @@ fn verdict_event(
     Some(Event { body, url: checks_url(st), ..Event::new(now, kind, &st.target, title) })
 }
 
-fn query_from(watermark: Option<Timestamp>) -> Option<Timestamp> {
-    watermark.map(|at| after(at, -WATERMARK_SLACK))
+/// Where a query starts for a watermark: [`WATERMARK_SLACK`] before it.
+fn query_from(watermark: Timestamp) -> Timestamp {
+    after(watermark, -WATERMARK_SLACK)
 }
 
 /// Job names for a note, sorted and capped so a matrix does not fill the line.

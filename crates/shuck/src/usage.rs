@@ -1,7 +1,7 @@
 //! The help texts, as the Go tool prints them, less what stockpot does not carry.
 
 /// Help for bare `shuck` and `shuck all`.
-pub const USAGE: &str = r##"shuck — be told what is wrong with the branch you are on, and show it.
+pub(crate) const USAGE: &str = r#"shuck — be told what is wrong with the branch you are on, and show it.
 
 "shuck monitor" follows this working tree in the background and hands over CI
 failures, review comments, and stale action pins as they happen. The report
@@ -37,10 +37,10 @@ Exit codes:
   reported but never flip the exit code (use "shuck security --exit-code").
 
 Flags:
-"##;
+"#;
 
 /// Help for `shuck logs`.
-pub const LOGS: &str = r##"shuck logs (alias: l) — show the exact failing CI step logs for a PR or a single run.
+pub(crate) const LOGS: &str = r"shuck logs (alias: l) — show the exact failing CI step logs for a PR or a single run.
 
 Usage:
   shuck logs [target]         inspect a PR's failing CI (target forms below)
@@ -56,10 +56,10 @@ Target forms (when --run is not given):
 or a github.com/.../actions/runs/<id> URL.
 
 Flags:
-"##;
+";
 
 /// Help for `shuck reviews`.
-pub const REVIEWS: &str = r##"shuck reviews (alias: r) — summarize a PR's reviews and review-comment threads.
+pub(crate) const REVIEWS: &str = r#"shuck reviews (alias: r) — summarize a PR's reviews and review-comment threads.
 
 Usage:
   shuck reviews <owner>/<repo> <pr>
@@ -76,10 +76,10 @@ Exit codes:
   alerts), or "shuck pins --exit-code" (unpinned or stale actions).
 
 Flags:
-"##;
+"#;
 
 /// Help for `shuck pins`.
-pub const PINS: &str = r##"shuck pins — find the GitHub Actions in your workflows that are not SHA-pinned, or whose pin has gone stale.
+pub(crate) const PINS: &str = r##"shuck pins — find the GitHub Actions in your workflows that are not SHA-pinned, or whose pin has gone stale.
 
 A workflow that says "uses: actions/checkout@v4" runs whatever commit that tag
 points at today. Pinning to a SHA fixes that, but a pin left alone drifts
@@ -100,7 +100,7 @@ Flags:
 "##;
 
 /// Help for `shuck action`.
-pub const ACTION: &str = r##"shuck action — resolve a GitHub Action to its latest tag and commit SHA, for SHA-pinning.
+pub(crate) const ACTION: &str = r#"shuck action — resolve a GitHub Action to its latest tag and commit SHA, for SHA-pinning.
 
 Usage:
   shuck action <owner>/<action>            latest stable release
@@ -116,10 +116,10 @@ lift the unauthenticated rate limit. Tags are cached under ~/.cache/stockpot/shu
 re-validated against the repo's default-branch commit.
 
 Flags:
-"##;
+"#;
 
 /// Help for `shuck security`.
-pub const SECURITY: &str = r##"shuck security — summarize a repository's GitHub security alerts.
+pub(crate) const SECURITY: &str = r"shuck security — summarize a repository's GitHub security alerts.
 
 Usage:
   shuck security                 the repo of the local working directory
@@ -138,4 +138,4 @@ Auth: set GITHUB_TOKEN (or GH_TOKEN), or pass --token. Security data on private
 repos needs a token with the security_events (or repo) scope.
 
 Flags:
-"##;
+";

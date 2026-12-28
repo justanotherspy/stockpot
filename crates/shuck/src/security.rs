@@ -18,23 +18,23 @@ const TTL: Duration = Duration::from_secs(3600);
 
 /// The states `--state` takes.
 #[must_use]
-pub fn valid_state(s: &str) -> bool {
+pub(crate) fn valid_state(s: &str) -> bool {
     matches!(s, "open" | "all" | "dismissed" | "fixed" | "resolved")
 }
 
-fn statuses(r: &SecurityReport) -> [SourceStatus; 3] {
+const fn statuses(r: &SecurityReport) -> [SourceStatus; 3] {
     [r.code_scanning.status, r.secret_scanning.status, r.dependabot.status]
 }
 
 /// Whether any source could be read.
 #[must_use]
-pub fn any_source_ok(r: &SecurityReport) -> bool {
+pub(crate) fn any_source_ok(r: &SecurityReport) -> bool {
     statuses(r).contains(&SourceStatus::Ok)
 }
 
 /// Whether anything found is still open, whatever states were asked for.
 #[must_use]
-pub fn has_open_alerts(r: &SecurityReport) -> bool {
+pub(crate) fn has_open_alerts(r: &SecurityReport) -> bool {
     r.code_scanning_alerts.iter().any(|a| a.state == "open")
         || r.dependabot_alerts.iter().any(|a| a.state == "open")
         || r.secret_scanning_alerts.iter().any(|a| a.state == "open")
@@ -45,7 +45,7 @@ pub fn has_open_alerts(r: &SecurityReport) -> bool {
 /// # Errors
 /// When the state is not one, every source failed, or the repository does not
 /// exist. A source that is off or forbidden is part of the report.
-pub fn security(
+pub(crate) fn security(
     owner: &str,
     repo: &str,
     state: &str,
@@ -110,7 +110,7 @@ pub fn security(
         // Only the command line reads alerts; a library caller would be handed this.
         if let Err(e) = cache::save_security_report(owner, repo, state, &report, &current) {
             let why = one_line(&format!("{e:#}"));
-            eprintln!("shuck: warning: could not write security cache: {why}");
+            crate::complain(&format!("shuck: warning: could not write security cache: {why}"));
         }
     }
     Ok(report)

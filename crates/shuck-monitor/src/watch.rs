@@ -383,12 +383,16 @@ impl Registry {
     }
 
     /// How many watches are registered.
+    // `BTreeMap::len` is not a const fn on stable Rust, which this builds on.
+    #[allow(clippy::missing_const_for_fn)]
     #[must_use]
     pub fn len(&self) -> usize {
         self.watches.len()
     }
 
     /// Whether nothing is registered.
+    // `BTreeMap::is_empty` is not a const fn on stable Rust, which this builds on.
+    #[allow(clippy::missing_const_for_fn)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.watches.is_empty()
@@ -510,7 +514,7 @@ mod tests {
         let mut r = Registry::load(&path);
         assert_eq!(r.len(), 1);
         let later = crate::store::after(Timestamp::now(), SignedDuration::from_hours(13));
-        assert!(r.expire(SignedDuration::from_hours(-1), later).is_empty());
+        assert_eq!(r.expire(SignedDuration::from_hours(-1), later), Vec::<Watch>::new());
         assert_eq!(r.expire(crate::store::DEFAULT_WATCH_TTL, later).len(), 1);
         assert!(Registry::load(&path).is_empty());
     }

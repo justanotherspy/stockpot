@@ -46,6 +46,8 @@ fn both(dir: &Path) -> [Read; 2] {
     ]
 }
 
+// What a reader answers when it worked, in the type both readers answer with.
+#[allow(clippy::unnecessary_wraps)]
 fn repo(owner: &str, repo: &str, branch: &str) -> Read {
     Ok((owner.to_owned(), repo.to_owned(), branch.to_owned()))
 }

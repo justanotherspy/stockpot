@@ -49,11 +49,17 @@ pub struct Client {
 
 impl Client {
     /// A client for the default state directory.
+    ///
+    /// # Errors
+    /// When the state directory cannot be found or made.
     pub fn new() -> Result<Self> {
         Self::new_in(&crate::store::dir()?)
     }
 
     /// A client for an explicit state directory.
+    ///
+    /// # Errors
+    /// When `dir` cannot be made, or made readable by its owner alone.
     pub fn new_in(dir: &Path) -> Result<Self> {
         ensure_dir(dir)?;
         let paths = Paths::new(dir);
@@ -73,6 +79,11 @@ impl Client {
     }
 
     /// Performs one request, starting the daemon when that is what it lacks.
+    ///
+    /// # Errors
+    /// [`NotRunning`] when nothing is listening and none may be started, and
+    /// otherwise when a daemon could not be started, did not answer in time,
+    /// answered something that is no response, or refused the request.
     pub fn call(&self, req: &Request) -> Result<Response> {
         match self.send(req) {
             Err(err) if self.auto_start && err.downcast_ref::<NotRunning>().is_some() => {
@@ -86,7 +97,7 @@ impl Client {
     /// One round trip over a fresh connection.
     fn send(&self, req: &Request) -> Result<Response> {
         let mut conn = connect(&self.paths.socket).map_err(|err| NotRunning(err.to_string()))?;
-        let budget = Duration::from_millis(req.wait_ms).min(MAX_WAIT) + REPLY_TIMEOUT;
+        let budget = Duration::from_millis(req.wait_ms).min(MAX_WAIT).saturating_add(REPLY_TIMEOUT);
         let budget = self.timeout.map_or(budget, |t| t.min(budget));
         conn.set_read_timeout(Some(budget))?;
         conn.set_write_timeout(Some(budget))?;
@@ -142,9 +153,9 @@ impl Client {
             let _ = exited.send(());
         });
 
-        let deadline = Instant::now() + START_TIMEOUT;
+        let started = Instant::now();
         let mut pause = Duration::from_millis(15);
-        while Instant::now() < deadline {
+        while started.elapsed() < START_TIMEOUT {
             let dead = gone.recv_timeout(pause).is_ok();
             // One that lost the race to another daemon exits too, so ask first.
             if self.send(&Request { op: Op::Ping, ..Request::default() }).is_ok() {
@@ -166,6 +177,9 @@ impl Client {
     }
 
     /// Reports what the daemon is doing.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]) or the answer holds no status.
     pub fn status(&self, consumer: &str) -> Result<Status> {
         let consumer = consumer.to_owned();
         let response = self.call(&Request { op: Op::Status, consumer, ..Request::default() })?;
@@ -173,35 +187,53 @@ impl Client {
     }
 
     /// Registers something to follow and returns the stored watch.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn watch(&self, watch: Watch) -> Result<Option<Watch>> {
         let req = Request { op: Op::Watch, watch: Some(watch), ..Request::default() };
         Ok(self.call(&req)?.watch)
     }
 
     /// Stops following a watch.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn unwatch(&self, id: &str) -> Result<()> {
         self.call(&Request { op: Op::Unwatch, id: id.to_owned(), ..Request::default() })?;
         Ok(())
     }
 
     /// Reads a consumer's events. `req.op` is filled in here.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn events(&self, req: &Request) -> Result<(Vec<Event>, u64)> {
         let response = self.call(&Request { op: Op::Events, ..req.clone() })?;
         Ok((response.events, response.cursor))
     }
 
     /// Moves a consumer's cursor to the present.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn seek(&self, consumer: &str) -> Result<u64> {
         self.move_cursor(consumer, false, None)
     }
 
     /// Starts a consumer nobody has used at the present, and leaves one that
     /// exists where it is. Returns where the cursor stands.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn seek_new(&self, consumer: &str) -> Result<u64> {
         self.move_cursor(consumer, true, None)
     }
 
     /// [`Client::seek_new`] to an explicit position, zero included.
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn seek_new_at(&self, consumer: &str, at: u64) -> Result<u64> {
         self.move_cursor(consumer, true, Some(at))
     }
@@ -219,12 +251,19 @@ impl Client {
     }
 
     /// Brings the next check forward for one watch, or for all with "".
+    ///
+    /// # Errors
+    /// When the call fails ([`Client::call`]).
     pub fn poke(&self, id: &str) -> Result<String> {
         let req = Request { op: Op::Poke, id: id.to_owned(), ..Request::default() };
         Ok(self.call(&req)?.message)
     }
 
     /// Shuts the daemon down. Never starts one to do it.
+    ///
+    /// # Errors
+    /// [`NotRunning`] when nothing is listening, and otherwise when the daemon
+    /// did not answer in time or refused.
     pub fn stop(&self) -> Result<()> {
         self.send(&Request { op: Op::Stop, ..Request::default() })?;
         Ok(())
