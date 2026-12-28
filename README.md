@@ -1,6 +1,6 @@
 # stockpot
 
-Your tools, your laptop, your repositories and your Claude Code setup on one
+Your tools, your machine, your repositories and your Claude Code setup on one
 screen, from one Rust binary. garlic, garnish, shuck, restock and dead-drop live
 in it, with a few new ones.
 
@@ -18,7 +18,7 @@ stockpot pantry          # what Claude Code is set up with, scope by scope
 stockpot sous            # your companion, one of a kind on each machine
 stockpot garlic status   # today in Claude Code
 stockpot garnish setup   # the status line's own screen
-stockpot restock         # what a toolchain update would do (Pop!_OS only)
+stockpot restock         # what a toolchain update would do (Pop!_OS and Ubuntu)
 stockpot restock --clean # what takes up space and could go
 stockpot freeze          # the plan for an encrypted, checked backup
 stockpot thaw            # the plan for restoring it, all or a part
@@ -31,10 +31,40 @@ The first word picks the tool, and each tool keeps its own `--help`. Run through
 a link named `garlic`, `garnish`, `shuck` or `restock`, the binary is that tool, so
 the plugins and scripts that already call them keep working.
 
-`restock` is a personal tool: it updates the toolchain of one Pop!_OS laptop,
-and refuses to run anywhere else. Installed with `cargo install --git`, stockpot
+`restock` updates the toolchain of a Pop!_OS or Ubuntu machine, in WSL too, and
+refuses to run anywhere else. It only touches what is installed already, and it
+leaves a tool alone that apt, snap, mise or your home directory provides in place of
+the copy it would update. Installed with `cargo install --git`, stockpot
 is one of the things it updates. It used to be called devup, and still answers
 to that name.
+
+## Ubuntu in WSL
+
+stockpot runs on Ubuntu 26.04 in WSL 2. To build it there:
+
+```sh
+sudo apt update && sudo apt install build-essential pkg-config curl git jq unzip
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # then open a new terminal
+git clone https://github.com/justanotherspy/stockpot ~/stockpot
+cd ~/stockpot
+cargo install --path crates/stockpot --locked
+stockpot doctor          # what is there and what is missing
+stockpot setup           # the plan for Claude Code, then again with --apply
+```
+
+Keep the checkout in the Linux home directory, not under `/mnt/c`, where building is
+much slower. A few things are different there:
+
+- **`restock`** updates the tools of Linux only. WSL puts Windows' programs on the
+  `PATH` as well, and stockpot passes by an `npm` or a `claude` it finds there.
+- Fonts that `restock` updates are for programs of Linux. A terminal of Windows
+  uses the fonts installed in Windows.
+- **`restock --clean`** frees space inside Linux. The file on the Windows drive that
+  holds it stays as big as it was, and Windows has to shrink that.
+- **`stove`** has nothing to do, because Windows updates the firmware.
+- **`freeze`** can write to a Windows drive, such as `/mnt/d/backup`. One on `C:`
+  counts as being on this machine's own disk, so copy it somewhere else too.
+- Links open in the browser of Windows.
 
 ## The screen
 
@@ -43,7 +73,7 @@ to that name.
 
 - **Home** lists what needs you, most pressing first. Enter goes there.
 - **Software** plans updates and frees disk space.
-- **Hardware** has the firmware updates and the facts of the laptop.
+- **Hardware** has the firmware updates and the facts of the machine.
 - **Backups** says where you stand, makes the next backup and restores one.
 - **Station** checks the whole machine and links the short names.
 - **Claude** manages plugins, skills, hooks, MCP servers and the status line, for
@@ -179,7 +209,7 @@ stockpot doctor          # what is wired, what is missing, what to do about it
 
 `link` never overwrites an installed original: it says what is in the way, and
 `--force` moves it to `NAME.bak`. `link --remove` puts it back. `setup` keeps the
-settings file from before as `settings.json.stockpot.bak`, leaves a status line
+settings file from before as `settings.json.bak-<seconds>`, leaves a status line
 that is not one of these tools alone, and adds no hook that an enabled garlic or
 shuck plugin already brings.
 

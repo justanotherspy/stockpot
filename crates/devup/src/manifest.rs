@@ -86,6 +86,9 @@ pub struct Module {
     pub cadence: Option<String>,
     /// The commands that must exist, when the entry names any.
     pub requires: Option<Vec<String>>,
+    /// The file or folder without which there is nothing to update. It may
+    /// start with `~`, `$DATA` or `$NVM`: see [`Env::place`].
+    pub needs: Option<String>,
     /// The commands that update the tool, run in one shell.
     pub update: Vec<String>,
     /// The script that updates the tool, instead of `update`.
@@ -114,6 +117,7 @@ impl Module {
             description: text(field("description")).unwrap_or_default(),
             cadence: text(field("cadence")),
             requires: given(field("requires")).map(lines),
+            needs: text(field("needs")),
             update: given(field("update")).map(lines).unwrap_or_default(),
             // The original asks whether it is empty, not whether it is there.
             script: text(field("script")).filter(|script| !script.is_empty()),
@@ -287,6 +291,7 @@ mod tests {
                     [
                         "description",
                         "requires",
+                        "needs",
                         "update",
                         "script",
                         "completions",

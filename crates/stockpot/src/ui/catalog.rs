@@ -238,7 +238,7 @@ pub const ENTRIES: &[Entry] = &[
                 ),
             ],
         ),
-        "Update the toolchain on this laptop?",
+        "Update the toolchain on this machine?",
         &[],
     ),
     show(
@@ -404,7 +404,7 @@ pub const ENTRIES: &[Entry] = &[
              word it asks you to type.",
             &[field("devices", Kind::Words, "only these, by name or id")],
         ),
-        "Install firmware updates? The laptop may restart.",
+        "Install firmware updates? The machine may restart.",
         &[],
     ),
     show(

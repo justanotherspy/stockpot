@@ -18,6 +18,21 @@ intel_only() { # intel_only <module>
     return 1
 }
 
+# Whether the tool that runs is the one a module puts in place. One from apt,
+# snap, mise or the home directory has its own way to stay up to date, and a
+# second copy beside it would never be the one that runs. The plan reads these
+# lines too, so keep them as `ours <tool> <path>... || return 90`.
+ours() { # ours <tool> <path>...
+    local tool="$1" found path
+    found="$(command -v "$tool")"
+    shift
+    for path in "$@"; do
+        [ "$(readlink -f "$found")" != "$(readlink -f "$path")" ] || return 0
+    done
+    echo "$tool is at $found, which this does not update"
+    return 1
+}
+
 # Latest release tag of a GitHub repo, read from the /releases/latest
 # redirect (no API rate limit). Prints the part after /releases/tag/, which
 # may itself contain a slash (kustomize tags as kustomize/v5.8.1).

@@ -181,7 +181,10 @@ fn fresh(item: &PlanItem) -> Step {
 
 /// A module whose tool is not on this machine.
 fn missing(item: &PlanItem) -> Step {
-    let right = format!("needs {}", plain(&item.needs.join(", ")));
+    let right = item
+        .skip
+        .as_deref()
+        .map_or_else(|| format!("needs {}", plain(&item.needs.join(", "))), plain);
     let step = Step::shown(plain(&item.name), plain(&item.description), Tone::Plain);
     Step { id: item.name.clone(), ..step.with_right(right) }
 }
@@ -227,6 +230,9 @@ fn stands(item: &PlanItem) -> String {
             )
         }
         PlanState::Missing => {
+            if let Some(why) = &item.skip {
+                return format!("Skipped, because there is nothing here for it: {}.", plain(why));
+            }
             let verb = if item.needs.len() == 1 { "is" } else { "are" };
             format!(
                 "Skipped: {} {verb} not installed, so there is nothing to update.",
@@ -265,6 +271,7 @@ pub mod tests {
             due_in_seconds: None,
             sudo: false,
             needs: Vec::new(),
+            skip: None,
             commands: vec![format!("{name} update")],
             script: None,
         }

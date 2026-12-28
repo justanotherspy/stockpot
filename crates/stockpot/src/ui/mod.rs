@@ -205,13 +205,33 @@ fn open(address: &str) {
     if !web_address(address) {
         return;
     }
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = Command::new(opener)
-        .arg(address)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    for (opener, words) in openers(cfg!(target_os = "macos"), devup::wsl()) {
+        let started = Command::new(opener)
+            .args(*words)
+            .arg(address)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if started.is_ok() {
+            return;
+        }
+    }
+}
+
+/// A program that opens a web page, and the words before the address.
+type Opener = (&'static str, &'static [&'static str]);
+
+/// What opens a web page, first choice first. A Linux in WSL has no browser
+/// of its own as a rule, so there it is Windows that is asked.
+const fn openers(mac: bool, wsl: bool) -> &'static [Opener] {
+    if mac {
+        &[("open", &[])]
+    } else if wsl {
+        &[("wslview", &[]), ("rundll32.exe", &["url.dll,FileProtocolHandler"]), ("xdg-open", &[])]
+    } else {
+        &[("xdg-open", &[])]
+    }
 }
 
 fn enter() -> Result<DefaultTerminal> {
@@ -264,6 +284,14 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_wsl_windows_is_asked_to_open_a_page() {
+        let names = |mac, wsl| openers(mac, wsl).iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        assert_eq!(names(true, false), ["open"]);
+        assert_eq!(names(false, false), ["xdg-open"]);
+        assert_eq!(names(false, true), ["wslview", "rundll32.exe", "xdg-open"]);
+    }
 
     #[test]
     fn base64_pads() {

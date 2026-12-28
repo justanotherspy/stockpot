@@ -77,6 +77,7 @@ impl World {
             .env("HOME", self.home())
             .env("STOCKPOT_RESTIC", restic)
             .env("STOCKPOT_ROOT", self.path("sysroot"))
+            .env("STOCKPOT_WSL", "0")
             // Meant for some other backup: must not be used.
             .env("RESTIC_PASSWORD", "wrong")
             .env("RESTIC_REPOSITORY", "/nonexistent")
@@ -925,6 +926,26 @@ fn without_fwupd_the_stove_says_so() {
     let plan = world.json(&["stove", "--json"], "");
     assert_eq!(plan["available"], false);
     assert!(plan["note"].as_str().unwrap().contains("fwupd is not installed"), "{plan}");
+}
+
+/// In WSL there is no firmware to see to, and a folder in the home directory
+/// is on the same drive as Windows.
+#[test]
+fn in_wsl_the_stove_and_the_backup_say_where_they_are() {
+    let world = stove();
+    let run = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_stockpot"));
+        command.args(args);
+        world.dress(&mut command);
+        command.env("STOCKPOT_WSL", "1");
+        feed(command, "")
+    };
+    assert!(run(&["stove"]).good().contains("Windows updates the firmware"));
+    assert!(run(&["stove", "--apply"]).bad().contains("Windows updates the firmware"));
+    assert!(installed(&world).is_empty());
+    let said = run(&["freeze", "--to", "~/back"]).good();
+    assert!(said.contains("a file on the Windows drive"), "{said}");
+    assert!(!world.run(&["freeze", "--to", "~/back"], "").good().contains("Windows"));
 }
 
 #[test]

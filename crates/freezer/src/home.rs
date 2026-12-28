@@ -110,7 +110,8 @@ fn resolve(path: &Path) -> PathBuf {
 
 /// Whether this name is an executable on `PATH`.
 pub(crate) fn on_path(tool: &str) -> Option<PathBuf> {
-    search(&std::env::var_os("PATH")?, tool)
+    // In WSL a `code` or a `restic` of Windows is on it too.
+    search(&devup::linux_path(&std::env::var_os("PATH")?), tool)
 }
 
 /// `tool` in the folders `path` lists. One that is not absolute is passed

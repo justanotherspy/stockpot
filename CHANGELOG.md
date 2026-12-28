@@ -47,7 +47,16 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   builds, logs and thumbnails take up, and asks about each before it removes
   anything. `restock --clean --plan` only shows it. When uv's cache is in use, it
   names the apps to quit, and tries again or skips it.
-- `restock` only runs on Pop!_OS, the one system its modules are written for.
+- `restock` runs on Pop!_OS and Ubuntu, the systems its modules are written for.
+- stockpot runs on Ubuntu 26.04 in WSL. `restock` leaves the programs of Windows
+  alone, `stove` says that Windows updates the firmware, the Hardware tab shows the
+  Windows drives, a backup on `C:` counts as being on the machine's own disk, and
+  links open in the browser of Windows.
+- `restock` updates a tool only where it keeps one itself. A Go from mise or apt,
+  or an AWS CLI in the home directory, is left alone, and the plan says so.
+- The plan of `restock` no longer counts tools there is nothing to update for.
+- `restock` prints no colours into a file or a pipe, or with `NO_COLOR` set.
+- `freeze` leaves out the tools that mise, Claude Code and Grok download again.
 - `restock` no longer counts a failed installer download as a success, verifies
   release downloads against a published sha256, and checks that most updates
   took.

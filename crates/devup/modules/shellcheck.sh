@@ -11,6 +11,7 @@ section_shellcheck() {
     # track the upstream release binary instead. It installs to
     # /usr/local/bin, which shadows the apt copy in /usr/bin.
     command -v shellcheck >/dev/null || return 90
+    ours shellcheck /usr/local/bin/shellcheck /usr/bin/shellcheck || return 90
     intel_only shellcheck || return 1
     local current latest tmp rc=0
     current="$(shellcheck_version shellcheck)"

@@ -186,7 +186,7 @@ fn steps(found: &freezer::Firmware) -> Vec<Step> {
                 parts.push(format!("{} urgency", plain(urgency).to_lowercase()));
             }
             if update.reboot {
-                parts.push("restarts the laptop".to_owned());
+                parts.push("restarts the machine".to_owned());
             }
             if update.ac {
                 parts.push("needs the charger".to_owned());
@@ -231,7 +231,7 @@ impl View for Stove {
             let note = found.note.as_deref().unwrap_or("fwupd cannot be asked here.");
             let why = format!(
                 "{} So there is nothing to install from this page, and nothing here would run. \
-                 This laptop, one part to the right, still says what the machine is.",
+                 This machine, one part to the right, still says what it is.",
                 plain(note)
             );
             return empty(f, area, "No firmware updates from here", &why);
@@ -395,7 +395,7 @@ mod tests {
         let text = drawn(&mut page, &cx, 110, 24);
         assert!(text.contains("FIRMWARE   2 waiting · all 2 chosen"), "{text}");
         let engine =
-            "◉ Engine  1.0 to 1.2 · high urgency · restarts the laptop · needs the charger";
+            "◉ Engine  1.0 to 1.2 · high urgency · restarts the machine · needs the charger";
         assert!(text.contains(engine), "{text}");
         assert!(text.contains("◉ Reader  5 to 6"), "{text}");
         assert!(text.contains("BEFORE ANYTHING IS WRITTEN"), "{text}");
@@ -412,7 +412,7 @@ mod tests {
             (Risk::Destroys, APPLY, Some("flash"))
         );
         let all = unfolded(&ask.lines);
-        assert!(all.contains("Engine: 1.0 to 1.2 · high urgency · restarts the laptop"), "{all}");
+        assert!(all.contains("Engine: 1.0 to 1.2 · high urgency · restarts the machine"), "{all}");
         assert!(!all.contains("Reader"), "{all}");
         assert!(all.contains("Backup: checked 9 days ago, in ~/safe."), "{all}");
         assert!(all.contains("Keep the charger in and the lid open"), "{all}");

@@ -31,7 +31,39 @@ fn home(list: &str) -> TempDir {
 
 /// Runs a module and returns its exit code, its output and the installs.
 fn run(home: &Path, module: &str) -> (Option<i32>, String, String) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("modules").join(module);
+    run_from(&Path::new(env!("CARGO_MANIFEST_DIR")).join("modules"), home, module)
+}
+
+/// A copy of the modules that take `/usr/local`, `/usr/bin` and `/opt` to be
+/// folders of this home.
+fn moved_modules(home: &Path) -> PathBuf {
+    let dir = home.join("modules");
+    fs::create_dir(&dir).unwrap();
+    for file in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("modules")).unwrap() {
+        let file = file.unwrap();
+        let mut text = fs::read_to_string(file.path()).unwrap();
+        for place in ["/usr/local/", "/usr/bin/", "/opt/"] {
+            text = text.replace(&format!(" {place}"), &format!(" {}{place}", home.display()));
+        }
+        fs::write(dir.join(file.file_name()), text).unwrap();
+    }
+    dir
+}
+
+/// Runs a module that finds `tool` of this home where it keeps its own copy.
+fn run_its_own(home: &Path, module: &str, tool: &str) -> (Option<i32>, String, String) {
+    let dir = moved_modules(home);
+    let text = fs::read_to_string(dir.join(module)).unwrap();
+    let ours = text.lines().find_map(|line| line.trim().strip_prefix("ours ")).unwrap();
+    let place = Path::new(ours.split(' ').nth(1).unwrap());
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(home.join("bin").join(tool), place).unwrap();
+    run_from(&dir, home, module)
+}
+
+/// As [`run`], with the modules in `dir`.
+fn run_from(dir: &Path, home: &Path, module: &str) -> (Option<i32>, String, String) {
+    let script = dir.join(module);
     let path = std::env::var("PATH").unwrap();
     let output = Command::new("bash")
         .arg(script)
@@ -142,6 +174,33 @@ fn flatpak_offers_nothing_where_nobody_can_answer() {
     assert_eq!(text, "+ flatpak update\nran update\n");
 }
 
+/// A tool from apt, from mise or from the home directory has its own way to
+/// stay up to date: the module says where it is and asks nobody for anything.
+#[test]
+fn a_tool_somebody_else_keeps_is_left_alone() {
+    let modules = [
+        ("go.sh", "go"),
+        ("nvim.sh", "nvim"),
+        ("awscli.sh", "aws"),
+        ("helm.sh", "helm"),
+        ("kubectl.sh", "kubectl"),
+        ("ollama.sh", "ollama"),
+        ("shellcheck.sh", "shellcheck"),
+        ("gocryptfs.sh", "gocryptfs"),
+    ];
+    for (module, tool) in modules {
+        let home = home("");
+        let bin = home.path().join("bin");
+        for name in [tool, "curl", "gh", "sudo"] {
+            write_script(&bin.join(name), "#!/bin/sh\necho asked >> \"$HOME/installs\"\nexit 1\n");
+        }
+        let (code, text, asked) = run(home.path(), module);
+        assert_eq!((code, asked.as_str()), (Some(90), ""), "{module}: {text}");
+        let at = format!("{tool} is at {}", bin.join(tool).canonicalize().unwrap().display());
+        assert!(text.contains(&at), "{module}: {text}");
+    }
+}
+
 /// The builds these modules fetch are made for Intel and AMD processors. On
 /// another one each stops before it asks the network or sudo for anything, so
 /// the tool that works is left as it is.
@@ -167,7 +226,7 @@ fn a_build_for_another_cpu_is_not_fetched() {
         for asks in ["curl", "gh", "sudo"] {
             write_script(&bin.join(asks), noting);
         }
-        let (code, text, asked) = run(home.path(), module);
+        let (code, text, asked) = run_its_own(home.path(), module, tool);
         assert_eq!(code, Some(1), "{module}: {text}");
         assert!(text.contains("this machine is aarch64"), "{module}: {text}");
         assert_eq!(asked, "", "{module} went on: {text}");
@@ -180,7 +239,7 @@ fn a_build_for_another_cpu_is_not_fetched() {
     for asks in ["curl", "gh", "sudo"] {
         write_script(&bin.join(asks), noting);
     }
-    let (code, text, asked) = run(home.path(), "hadolint.sh");
+    let (code, text, asked) = run_its_own(home.path(), "hadolint.sh", "hadolint");
     assert_eq!(code, Some(1), "{text}");
     assert!(asked.starts_with("curl "), "{asked}");
 }

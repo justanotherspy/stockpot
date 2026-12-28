@@ -11,7 +11,7 @@ section_gocryptfs() {
     # module never sees it (and would drop the build tag). Must run after
     # the go module.
     command -v gocryptfs >/dev/null || return 90
-    [ "$(command -v gocryptfs)" = /usr/local/bin/gocryptfs ] || return 90   # apt's copy
+    ours gocryptfs /usr/local/bin/gocryptfs || return 90
     command -v go >/dev/null || { echo "go is required to build gocryptfs" >&2; return 1; }
     local current latest tmp rc=0
     current="$(gocryptfs_version)"

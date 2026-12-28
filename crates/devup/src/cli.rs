@@ -97,7 +97,7 @@ pub fn run(args: &[String], env: &Env, also: Option<&dyn Fn() -> String>) -> i32
         Err(code) => return code,
     };
     if !crate::supported() {
-        eprintln!("{}: only for Pop!_OS, so there is nothing to do here", me());
+        eprintln!("{}: only for Pop!_OS and Ubuntu, so there is nothing to do here", me());
         return FAILED;
     }
     #[cfg(unix)]
@@ -289,6 +289,7 @@ mod tests {
             due_in_seconds: None,
             sudo: false,
             needs: Vec::new(),
+            skip: None,
             commands: Vec::new(),
             script: None,
         }

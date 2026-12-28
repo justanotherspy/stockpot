@@ -70,6 +70,7 @@ impl World {
             .env("HOME", self.home(home))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("RESTOCK_ANY_OS", "1")
+            .env("STOCKPOT_WSL", "0")
             .current_dir(self.root.path())
             .stdin(Stdio::null());
         command

@@ -15,7 +15,7 @@ use super::menu::Menu;
 use crate::ui::{kit::sections::Sections, view::View};
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "Firmware for this laptop and what is plugged into it. Updates are listed first and written only when you say so, on mains power and with a backup behind you.";
+pub const ABOUT: &str = "Firmware for this machine and what is plugged into it. Updates are listed first and written only when you say so, on mains power and with a backup behind you.";
 
 /// The picture that goes with it.
 pub const SCENE: usize = 6;

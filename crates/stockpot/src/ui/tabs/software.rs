@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn on_this_machine_the_real_page_offers_nothing_that_would_run() {
         // The real looks, on whatever the tests run on. Only a machine that
-        // is not Pop!_OS has something to check here.
+        // is not Pop!_OS or Ubuntu has something to check here.
         if devup::supported() {
             return;
         }
@@ -199,7 +199,7 @@ mod tests {
         settle(page.as_mut(), &cx);
         for _ in 0..2 {
             let text = drawn(page.as_mut(), 100, 24, &cx);
-            assert!(text.contains("restock is only for Pop!_OS"), "{text}");
+            assert!(text.contains(devup::ELSEWHERE), "{text}");
             for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char(' '), KeyCode::Char('*')]
             {
                 assert!(!matches!(press(page.as_mut(), code, &cx), Act::Ask(_) | Act::Run(_)));

@@ -4,7 +4,8 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    time::Duration,
 };
 
 use color_eyre::eyre::{Result, bail};
@@ -14,8 +15,8 @@ use crate::{
     Freeze, ask,
     groups::{self, GROUPS, PACKAGES},
     home::{
-        Home, capital, note, on_path, pattern_file, private_dir, quoted, say, size, within,
-        write_private,
+        Home, Said, answer, capital, note, on_path, pattern_file, private_dir, quoted, say, size,
+        within, write_private,
     },
     keyring::{self, Keyring},
     place::{self, Mounts, Place},
@@ -359,6 +360,11 @@ fn show(plan: &BackupPlan, applying: bool) {
     if let Some(free) = plan.free {
         say(format_args!("Free there   {}", size(free)));
     }
+    // Drives of Windows, and disks attached to WSL, are under /mnt.
+    if devup::wsl() && !plan.to.starts_with("/mnt/") {
+        say("             This is inside Linux's own disk, a file on the Windows drive: lose");
+        say("             one and both are gone. --to /mnt/d/backup, say, is another drive.");
+    }
     say(format_args!("Passphrase   {}", plan.passphrase.words));
     if !plan.restic {
         say(format_args!("restic       {}", restic::FETCHED));
@@ -643,6 +649,9 @@ fn forget(args: &Freeze, home: &Home) -> Result<()> {
     Ok(())
 }
 
+/// How long a package manager may take to say what it installed.
+const LIST_LIMIT: Duration = Duration::from_secs(60);
+
 /// Writes one list for each package manager that is here.
 fn list_packages(home: &Path) -> Result<()> {
     const LISTS: &[&[&str]] = &[
@@ -662,10 +671,9 @@ fn list_packages(home: &Path) -> Result<()> {
         let Some((tool, args)) = list.split_first() else { continue };
         let Some(program) = on_path(tool) else { continue };
         // Not in the current directory: a checkout can name the cargo to run.
-        let out = Command::new(program).args(args).current_dir(home).stdin(Stdio::null()).output();
-        match out {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout);
+        let mut command = Command::new(program);
+        match answer(command.args(args).current_dir(home), Some(LIST_LIMIT)) {
+            Ok(Some(Said { code: Some(0), out: text, .. })) => {
                 write_private(
                     &dir.join(format!("{tool}.txt")),
                     &format!("# {}\n{text}", list.join(" ")),

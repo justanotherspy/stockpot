@@ -193,6 +193,9 @@ pub fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> 
     print(&table(&plan(&found)));
     if !apply {
         print(&format!("\n{}\n", how_to_remove(names, typed())));
+        if crate::wsl() {
+            print(&format!("{IN_WINDOWS}\n"));
+        }
         return Ok(0);
     }
     // An update may be filling the very caches this empties.
@@ -206,6 +209,10 @@ pub fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> 
         remove(&found, None, env)
     }
 }
+
+/// Said in WSL, where the space goes back to Linux and not to Windows.
+const IN_WINDOWS: &str = "This frees space inside Linux. The file on the Windows drive that holds \
+                          it stays as big as it is until Windows shrinks it.";
 
 /// The last line of a plan: that nothing went, and what to type so that it
 /// does.

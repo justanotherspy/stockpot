@@ -23,12 +23,9 @@ use crate::ui::{
     view::{Act, Ask, Cx, Hint, Reply, Run, Tone, View, hint},
 };
 
-/// What is said on a machine restock is not for.
-pub const ELSEWHERE: &str = "restock is only for Pop!_OS";
-
-/// And why, under it.
-const ELSEWHERE_WHY: &str = "Its modules install apt packages and Linux builds made for that \
-                             system. On this machine there is nothing to plan, and nothing on \
+/// Why there is nothing here on a machine restock is not for.
+const ELSEWHERE_WHY: &str = "Its modules install apt packages and Linux builds made for those \
+                             systems. On this machine there is nothing to plan, and nothing on \
                              this page will run. Different kitchen, different pantry.";
 
 /// From this many lines for the list and what is under it, the lines under
@@ -155,7 +152,7 @@ impl<K: Kind> PlanPage<K> {
     fn ask(&mut self, cx: &Cx<'_>) -> Act {
         let found = match self.task.get() {
             Some(Look::Found(found)) => found,
-            Some(Look::Elsewhere) => return Act::Say(ELSEWHERE.to_owned(), Tone::Plain),
+            Some(Look::Elsewhere) => return Act::Say(devup::ELSEWHERE.to_owned(), Tone::Plain),
             None if self.task.running() || self.task.idle() => {
                 return Act::Say(format!("{}, one moment", K::LOOKING), Tone::Plain);
             }
@@ -211,7 +208,7 @@ impl<K: Kind> View for PlanPage<K> {
         self.area = Rect::ZERO;
         let found = match self.task.get() {
             Some(Look::Found(found)) => found,
-            Some(Look::Elsewhere) => return empty(f, area, ELSEWHERE, ELSEWHERE_WHY),
+            Some(Look::Elsewhere) => return empty(f, area, devup::ELSEWHERE, ELSEWHERE_WHY),
             Some(Look::Failed(why)) => {
                 let why = format!("{why}. Press p to try again.");
                 return empty(f, area, "That did not work", &why);
@@ -267,7 +264,7 @@ impl<K: Kind> View for PlanPage<K> {
         if self.elsewhere() {
             return match key.code {
                 KeyCode::Char('a' | 'p') | KeyCode::Enter if !ctrl => {
-                    Act::Say(ELSEWHERE.to_owned(), Tone::Plain)
+                    Act::Say(devup::ELSEWHERE.to_owned(), Tone::Plain)
                 }
                 // `r` is the screen's: the other tabs still look again.
                 _ => Act::Pass,
@@ -383,7 +380,7 @@ impl<K: Kind> View for PlanPage<K> {
 
     fn command(&mut self, index: usize, cx: &Cx<'_>) -> Act {
         if self.elsewhere() {
-            return Act::Say(ELSEWHERE.to_owned(), Tone::Plain);
+            return Act::Say(devup::ELSEWHERE.to_owned(), Tone::Plain);
         }
         match K::COMMANDS.get(index).map(|(_, _, what)| *what) {
             Some(Do::Again) => {
@@ -694,7 +691,7 @@ pub mod tests {
         let cx = tabs::test_cx(&snapshot);
         let mut page = looked::<Soup>(|| Look::Elsewhere, &cx);
         let text = drawn(&mut page, 80, 16, &cx);
-        assert!(text.contains("restock is only for Pop!_OS"), "{text}");
+        assert!(text.contains(devup::ELSEWHERE), "{text}");
         assert!(words(&text).contains("nothing on this page will run"), "{text}");
         assert!(page.hints(&cx).is_empty());
         assert_eq!(page.badge(&cx), None);

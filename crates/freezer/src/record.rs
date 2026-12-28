@@ -200,7 +200,10 @@ fn judge(home: &Home, record: &Record, now: u64) -> Standing {
     let disk = |path: &Path| path.metadata().map(|m| m.dev());
     match disk(&record.to.join("repo/config")) {
         Err(_) => Standing::Moved(what),
-        Ok(there) => Standing::Good(what, disk(&home.dir).is_ok_and(|here| here == there)),
+        Ok(there) => {
+            let same = disk(&home.dir).is_ok_and(|here| here == there);
+            Standing::Good(what, same || devup::on_windows_disk(&record.to))
+        }
     }
 }
 

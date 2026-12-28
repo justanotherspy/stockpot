@@ -117,12 +117,15 @@ fn machine(root: &Path) -> Vec<Fact> {
         }
         out.push(memory);
     }
-    if let Some(kernel) = line(&root.join("proc/sys/kernel/osrelease")) {
+    let kernel = line(&root.join("proc/sys/kernel/osrelease"));
+    let wsl = kernel.as_deref().is_some_and(devup::wsl_kernel);
+    if let Some(kernel) = kernel {
         out.push(fact(part, "Kernel", kernel));
     }
     let release = fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
     if let Some(name) = keyed(&release, "PRETTY_NAME", '=') {
-        out.push(fact(part, "System", name));
+        let inside = if wsl { ", in WSL on Windows" } else { "" };
+        out.push(fact(part, "System", name + inside));
     }
     out
 }
@@ -194,14 +197,21 @@ fn disks(df: &str) -> Vec<Fact> {
         // A mount point may have spaces in it.
         let mount = words.collect::<Vec<_>>().join(" ");
         let (Ok(total), Ok(used)) = (total.parse::<u64>(), used.parse::<u64>()) else { continue };
-        let real = device.starts_with("/dev/") && !device.starts_with("/dev/loop");
+        // In WSL the drives of Windows are here as well, as `C:\\`. The disk of
+        // this Linux is a file on one, and full when that is.
+        let windows = device.ends_with(":\\") && device.len() == 3;
+        let real = windows || (device.starts_with("/dev/") && !device.starts_with("/dev/loop"));
         // One row for a disk mounted in several places, and none for the
         // system's own little ones. Whole names of folders: /development is
         // not under /dev, and a drive under /run/media is someone's own.
         let at = Path::new(&mount);
-        let system = ["/boot", "/snap", "/var/lib", "/System", "/private", "/run", "/dev", "/sys"]
-            .iter()
-            .any(|under| at.starts_with(under))
+        // WSL mounts the kernel's headers and modules from images that are full.
+        let system = [
+            "/boot", "/snap", "/var/lib", "/System", "/private", "/run", "/dev", "/sys",
+            "/usr/src", "/usr/lib",
+        ]
+        .iter()
+        .any(|under| at.starts_with(under))
             && !at.starts_with("/run/media");
         if total == 0 || !(real || mount == "/") || (system && mount != "/") {
             continue;
@@ -318,6 +328,28 @@ mod tests {
         put(tmp.path(), "sys/class/power_supply/BAT1/charge_full_design", "0\n");
         let facts = facts(tmp.path(), Some("garbage\nmore garbage here that is not a table\n"));
         assert_eq!(facts, []);
+    }
+
+    #[test]
+    fn in_wsl_it_says_so_and_shows_the_windows_drives() {
+        let tmp = tempfile::tempdir().unwrap();
+        put(tmp.path(), "etc/os-release", "PRETTY_NAME=\"Ubuntu 26.04.1 LTS\"\n");
+        put(tmp.path(), "proc/sys/kernel/osrelease", "6.6.87.2-microsoft-standard-WSL2\n");
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+                  none 8000000 4 7999996 1% /mnt/wsl\n\
+                  drivers 499000000 480000000 19000000 97% /usr/lib/wsl/drivers\n\
+                  /dev/loop0 60000 60000 0 100% /usr/src/linux-headers-6.18\n\
+                  /dev/sdd 1055762868 5000000 1000000000 1% /\n\
+                  C:\\ 499000000 460000000 39000000 93% /mnt/c\n";
+        let facts = facts(tmp.path(), Some(df));
+        let system = value(&facts, "Machine", "System");
+        assert_eq!(system, Some("Ubuntu 26.04.1 LTS, in WSL on Windows"));
+        let disks: Vec<(&str, Mark)> = facts
+            .iter()
+            .filter(|fact| fact.part == "Disks")
+            .map(|fact| (fact.name.as_str(), fact.mark))
+            .collect();
+        assert_eq!(disks, [("/", Mark::Plain), ("/mnt/c", Mark::Warn)]);
     }
 
     #[test]
