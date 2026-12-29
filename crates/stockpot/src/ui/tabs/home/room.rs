@@ -25,7 +25,7 @@ use crate::ui::{
 
 /// The tag of every command the dressing room runs. Whoever shows the sous
 /// reads its file again when one of these has ended.
-pub const RAN: &str = "home.sous.ran";
+pub(super) const RAN: &str = "home.sous.ran";
 const NAME: &str = "home.sous.name";
 const HAT: &str = "home.sous.hat";
 const COLOUR: &str = "home.sous.colour";
@@ -108,7 +108,7 @@ fn picked<C: Choice>(at: usize, now: C) -> Option<C> {
 }
 
 /// The sous's page.
-pub struct Room {
+pub(super) struct Room {
     pal: Companion,
     rows: Rows,
     list: Rect,
@@ -116,7 +116,7 @@ pub struct Room {
 
 impl Room {
     /// The page of this sous.
-    pub fn new(pal: Companion) -> Self {
+    pub(super) fn new(pal: Companion) -> Self {
         Self { pal, rows: Rows::default(), list: Rect::ZERO }
     }
 
@@ -285,13 +285,13 @@ impl View for Room {
         // With room to spare: air above the card and its stats under it.
         // Without: the card and the list, and then the list alone, which
         // keeps three rows before the card gets any.
-        let needed = card + 2 + listed;
+        let needed = card.saturating_add(2).saturating_add(listed);
         let airy = area.height > needed;
-        let with_card = area.height >= card + 2 + listed.min(3);
-        let with_stats = area.height >= needed + 1 + STATS;
+        let with_card = area.height >= card.saturating_add(2).saturating_add(listed.min(3));
+        let with_stats = area.height >= needed.saturating_add(1).saturating_add(STATS);
         let (_, rest) = top(area, u16::from(airy));
         let rest = if with_card {
-            let (head, rest) = top(rest, card + 1);
+            let (head, rest) = top(rest, card.saturating_add(1));
             self.card(f, Rect { height: card, ..head }, cx);
             rest
         } else {
@@ -339,7 +339,10 @@ impl View for Room {
         {
             let room = usize::from(foot.width).saturating_sub(4);
             let line = Line::from(vec![faint("  "), muted(clip(item.about(), room))]);
-            f.render_widget(Paragraph::new(line), Rect { y: foot.y + 1, height: 1, ..foot });
+            f.render_widget(
+                Paragraph::new(line),
+                Rect { y: foot.y.saturating_add(1), height: 1, ..foot },
+            );
         }
     }
 

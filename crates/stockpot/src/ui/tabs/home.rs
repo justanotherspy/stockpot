@@ -42,12 +42,12 @@ use crate::{
 };
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "What needs you, worst first, and the day at a glance. The sous in the \
+pub(crate) const ABOUT: &str = "What needs you, worst first, and the day at a glance. The sous in the \
                          corner is this machine's own: press s on the first page to visit it, or \
                          run its commands from here.";
 
 /// The picture that goes with the tab.
-pub const SCENE: usize = 0;
+pub(crate) const SCENE: usize = 0;
 
 /// How long a look at the set-up stays good enough.
 const FRESH: Duration = Duration::from_secs(30);
@@ -123,7 +123,7 @@ fn corner(page: Page) -> Option<u16> {
 
 /// One thing worth doing something about.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Need {
+pub(crate) struct Need {
     /// How badly.
     pub tone: Tone,
     /// What it is.
@@ -145,7 +145,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// What the machine asks for, worst first.
-pub fn needs(s: &Snapshot, looked: bool, steps: &[Step]) -> Vec<Need> {
+pub(crate) fn needs(s: &Snapshot, looked: bool, steps: &[Step]) -> Vec<Need> {
     let mut found = Vec::new();
     let mut add = |tone, tab, text: String| found.push(Need { tone, text, tab });
     if looked {
@@ -202,7 +202,7 @@ pub fn needs(s: &Snapshot, looked: bool, steps: &[Step]) -> Vec<Need> {
 }
 
 /// The tab's first page: what needs you, and then its commands.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     let commands = Menu::new(super::HOME, ABOUT, SCENE);
     Box::new(Sections::new("Home", vec![Box::new(Home::default()), Box::new(commands)]))
 }
@@ -234,7 +234,7 @@ impl Home {
     }
 
     /// Whether everything that is looked at has been.
-    fn known(&self, cx: &Cx<'_>) -> bool {
+    const fn known(&self, cx: &Cx<'_>) -> bool {
         cx.looked && self.steps.get().is_some()
     }
 }
@@ -255,22 +255,25 @@ impl View for Home {
         hints
     }
 
+    // One page drawn from its top to its bottom: each part places the next.
+    #[allow(clippy::too_many_lines)]
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) {
         let needs = self.needs(cx);
         self.rows.fit(needs.len());
         let since = if cx.motion { cx.clock } else { Duration::ZERO };
 
         // The name in big letters, when there is room to be generous.
-        let tall = area.height >= 30 && area.width >= art::TITLE.0 + 4;
-        let (banner, rest) = top(area, if tall { art::TITLE.1 + 3 } else { 1 });
+        let tall = area.height >= 30 && area.width >= art::TITLE.0.saturating_add(4);
+        let (banner, rest) = top(area, if tall { art::TITLE.1.saturating_add(3) } else { 1 });
         if tall {
             let place = centred(
-                Rect::new(banner.x, banner.y + 1, banner.width, art::TITLE.1),
+                Rect::new(banner.x, banner.y.saturating_add(1), banner.width, art::TITLE.1),
                 art::TITLE.0,
                 art::TITLE.1,
             );
             art::title(f.buffer_mut(), place, since);
-            let under = Rect::new(banner.x, banner.y + art::TITLE.1 + 1, banner.width, 1);
+            let under_title = banner.y.saturating_add(art::TITLE.1).saturating_add(1);
+            let under = Rect::new(banner.x, under_title, banner.width, 1);
             let line = Line::from(muted("the machine you work on, on one screen"));
             f.render_widget(Paragraph::new(line).alignment(Alignment::Center), under);
         }
@@ -288,7 +291,7 @@ impl View for Home {
             looked: cx.looked,
         });
         let rows = if stood.is_some() { wanted.max(companion::TALL - 1) } else { wanted };
-        let (block, below) = top(rest, rows + 2);
+        let (block, below) = top(rest, rows.saturating_add(2));
         let (name, list) = top(block, 1);
         let mut title = heading("  what needs you");
         if !self.known(cx) || cx.looking || self.steps.running() {
@@ -475,7 +478,7 @@ mod tests {
     fn busy() -> Snapshot {
         let mut s = Snapshot::default();
         s.ci.verdict = "failing".into();
-        s.ci.failed = vec![Default::default()];
+        s.ci.failed = vec![crate::snapshot::FailedJob::default()];
         s.laptop.backup.recent = true;
         s.toolchain.due = vec!["go".into(), "uv".into()];
         s
@@ -708,7 +711,8 @@ mod tests {
         assert_eq!(page.title(), "Home › Commands");
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         terminal.draw(|f| page.draw(f, f.area(), &cx)).unwrap();
-        let text: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+        let text: String =
+            terminal.backend().buffer().content.iter().map(ratatui::buffer::Cell::symbol).collect();
         for name in ["COMMANDS", "Your sous", "Give it a hat", "Change its manner"] {
             assert!(text.contains(name), "{name}");
         }
@@ -737,7 +741,7 @@ mod tests {
         everything.drops.dead = 2;
         everything.laptop.backup.recent = false;
         everything.pins.unpinned = 1;
-        everything.laptop.firmware = vec![Default::default()];
+        everything.laptop.firmware = vec![freezer::Update::default()];
         let steps =
             [step(station::CLAUDE_CODE, false), step("GitHub", false), step("Short names", false)];
         let all = needs(&everything, true, &steps);
@@ -785,8 +789,13 @@ mod tests {
                     let mut home = Home::default();
                     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                     terminal.draw(|f| home.draw(f, f.area(), &cx)).unwrap();
-                    let text: String =
-                        terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+                    let text: String = terminal
+                        .backend()
+                        .buffer()
+                        .content
+                        .iter()
+                        .map(ratatui::buffer::Cell::symbol)
+                        .collect();
                     assert!(text.contains("WHAT NEEDS YOU"), "{width}x{height}");
                 }
             }

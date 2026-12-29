@@ -19,7 +19,7 @@ use crate::TOOLS;
 
 /// What stands at one of the tool names.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Found {
+pub(crate) enum Found {
     /// No file and no link.
     Nothing,
     /// A link to this binary, or one an earlier version of it left.
@@ -76,7 +76,7 @@ impl Step {
 ///
 /// When this binary cannot say where it is, the answer cannot be written,
 /// or a plan that was to be carried out is refused or fails.
-pub fn run(dir: Option<PathBuf>, remove: bool, force: bool, apply: bool) -> Result<()> {
+pub(crate) fn run(dir: Option<PathBuf>, remove: bool, force: bool, apply: bool) -> Result<()> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let to = launcher(&exe, dir.as_deref(), std::env::var_os("PATH").as_deref());
     let dir = match dir {
@@ -134,7 +134,7 @@ fn act(
     }
     match steps.iter().filter(|step| step.acts()).count() {
         0 if remove => {
-            writeln!(out, "No links to this binary in {}. Nothing to do.", dir.display())?
+            writeln!(out, "No links to this binary in {}. Nothing to do.", dir.display())?;
         }
         0 => writeln!(out, "Every name links here already. Nothing to do.")?,
         1 => writeln!(out, "1 step to do: {command}")?,
@@ -156,7 +156,7 @@ fn launcher(exe: &Path, dir: Option<&Path>, path: Option<&std::ffi::OsStr>) -> P
 }
 
 /// What is at `path` now.
-pub fn look(path: &Path, exe: &Path) -> Found {
+pub(crate) fn look(path: &Path, exe: &Path) -> Found {
     if path.symlink_metadata().is_err() {
         return Found::Nothing;
     }

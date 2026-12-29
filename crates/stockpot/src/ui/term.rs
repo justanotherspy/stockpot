@@ -41,7 +41,7 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 /// How a command stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
+pub(super) enum State {
     /// Still going.
     Running,
     /// Ended, with its exit code unless a signal ended it.
@@ -49,7 +49,7 @@ pub enum State {
 }
 
 /// One command and the terminal it runs in.
-pub struct Term {
+pub(super) struct Term {
     parser: vt100::Parser,
     pty: Option<Arc<Pty>>,
     child: Option<Child>,
@@ -73,7 +73,7 @@ pub struct Term {
 
 impl Term {
     /// Starts `program args` in `dir`, in a terminal of `rows` by `cols`.
-    pub fn start(
+    pub(super) fn start(
         program: &Path,
         args: &[String],
         dir: &Path,
@@ -128,18 +128,23 @@ impl Term {
 
     /// Takes in what the command wrote and whether it ended. Whether there was
     /// any news.
-    pub fn pump(&mut self) -> bool {
-        let mut news = false;
-        if self.ending.is_none()
+    pub(super) fn pump(&mut self) -> bool {
+        let mut news = if self.ending.is_none()
             && let Some(status) = self.child.as_mut().and_then(|c| c.try_wait().ok().flatten())
         {
             self.child = None;
             self.ending = Some((status.code(), Instant::now()));
             // It ended because it was asked to: what it started has a moment
-            // to follow, and is then made to.
-            self.reap = self.stopped.then(|| Instant::now() + PATIENCE);
-            news = true;
-        }
+            // to follow, and is then made to. A clock with no later moment to
+            // name makes it now.
+            self.reap = self.stopped.then(|| {
+                let now = Instant::now();
+                now.checked_add(PATIENCE).unwrap_or(now)
+            });
+            true
+        } else {
+            false
+        };
         if self.reap.is_some_and(|due| Instant::now() >= due) {
             self.finish();
         }
@@ -170,7 +175,7 @@ impl Term {
     }
 
     /// Gives the terminal another size.
-    pub fn resize(&mut self, rows: u16, cols: u16) {
+    pub(super) fn resize(&mut self, rows: u16, cols: u16) {
         let (rows, cols) = (rows.max(2), cols.max(10));
         if self.size == (rows, cols) {
             return;
@@ -183,7 +188,7 @@ impl Term {
     }
 
     /// Types `bytes` into the command.
-    pub fn send(&mut self, bytes: &[u8]) {
+    pub(super) fn send(&mut self, bytes: &[u8]) {
         if let Some(pty) = &self.pty {
             let _ = (&**pty).write_all(bytes);
         }
@@ -191,7 +196,7 @@ impl Term {
     }
 
     /// Types a key into the command.
-    pub fn key(&mut self, key: KeyEvent) {
+    pub(super) fn key(&mut self, key: KeyEvent) {
         let bytes = key_bytes(key, self.parser.screen().application_cursor());
         if !bytes.is_empty() {
             self.send(&bytes);
@@ -199,7 +204,7 @@ impl Term {
     }
 
     /// Types pasted text into the command, marked as a paste where it asked for that.
-    pub fn paste(&mut self, text: &str) {
+    pub(super) fn paste(&mut self, text: &str) {
         if self.parser.screen().bracketed_paste() {
             // The end mark inside the text would end the paste early.
             let text = text.replace("\x1b[201~", "");
@@ -210,19 +215,19 @@ impl Term {
     }
 
     /// Moves what is in sight: up by `rows` (down when negative).
-    pub fn scroll(&mut self, rows: isize) {
+    pub(super) fn scroll(&mut self, rows: isize) {
         let screen = self.parser.screen_mut();
         let to = screen.scrollback().saturating_add_signed(rows).min(screen.scrollback_len());
         screen.set_scrollback(to);
     }
 
     /// Whether older output than the newest is in sight.
-    pub fn scrolled(&self) -> bool {
+    pub(super) fn scrolled(&self) -> bool {
         self.parser.screen().scrollback() > 0
     }
 
     /// Everything the command wrote that is still kept, as plain text.
-    pub fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         let (rows, cols) = self.size;
         let screen = self.parser.screen_mut();
         let was = screen.scrollback();
@@ -250,25 +255,29 @@ impl Term {
         while lines.last().is_some_and(|line| line.trim().is_empty()) {
             lines.pop();
         }
-        lines.iter().map(|line| format!("{}\n", line.trim_end())).collect()
+        lines.iter().fold(String::new(), |mut text, line| {
+            text.push_str(line.trim_end());
+            text.push('\n');
+            text
+        })
     }
 
     /// The last row that has something on it, for a one-line look at the command.
-    pub fn last_line(&self) -> String {
+    pub(super) fn last_line(&self) -> String {
         let (_, cols) = self.size;
-        let rows: Vec<String> = self.parser.screen().rows(0, cols).collect();
-        rows.into_iter().rev().find(|row| !row.trim().is_empty()).unwrap_or_default()
+        let rows = self.parser.screen().rows(0, cols);
+        rows.filter(|row| !row.trim().is_empty()).last().unwrap_or_default()
     }
 
     /// How long it has run, or ran.
-    pub fn took(&self) -> Duration {
+    pub(super) fn took(&self) -> Duration {
         if self.state == State::Running { self.started.elapsed() } else { self.took }
     }
 
     /// Asks the command and everything it started to end; a second time
     /// makes them. A command that ended by itself is left alone, with
     /// whatever it left running.
-    pub fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if self.child.is_none() && self.reap.is_none() {
             return;
         }
@@ -288,7 +297,7 @@ impl Term {
     }
 
     /// Paints the terminal into `area`, with its cursor when `focus` is on it.
-    pub fn draw(&self, buffer: &mut Buffer, area: Rect, focus: bool) {
+    pub(super) fn draw(&self, buffer: &mut Buffer, area: Rect, focus: bool) {
         let screen = self.parser.screen();
         for row in 0..area.height {
             for col in 0..area.width {
@@ -383,7 +392,7 @@ fn nonzero(n: u16) -> NonZeroU16 {
 }
 
 /// A terminal colour as one of this screen's, or `None` for "the usual one".
-fn colour(from: vt100::Color) -> Option<Color> {
+const fn colour(from: vt100::Color) -> Option<Color> {
     match from {
         vt100::Color::Default => None,
         vt100::Color::Idx(n) => Some(Color::Indexed(n)),
@@ -404,7 +413,7 @@ fn signal(group: u32, which: &str) -> bool {
 }
 
 /// What a terminal sends for a key.
-pub fn key_bytes(key: KeyEvent, application: bool) -> Vec<u8> {
+pub(super) fn key_bytes(key: KeyEvent, application: bool) -> Vec<u8> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let arrow = |letter: char| {

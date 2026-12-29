@@ -14,7 +14,12 @@ use super::store::tests::sha;
 use crate::ui::view::{Cx, View};
 
 /// Draws `view` on a screen of `width` by `height` and gives its rows back.
-pub fn screen<V: View + ?Sized>(view: &mut V, cx: &Cx<'_>, width: u16, height: u16) -> Vec<String> {
+pub(super) fn screen<V: View + ?Sized>(
+    view: &mut V,
+    cx: &Cx<'_>,
+    width: u16,
+    height: u16,
+) -> Vec<String> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|f| view.draw(f, f.area(), cx)).unwrap();
     let buffer = terminal.backend().buffer().clone();
@@ -27,7 +32,7 @@ pub fn screen<V: View + ?Sized>(view: &mut V, cx: &Cx<'_>, width: u16, height: u
 
 /// The lines of a question as they were before `common::asked` folded them
 /// to the question's width: a row that is set in goes on from the row before.
-pub fn whole(rows: &[String]) -> Vec<String> {
+pub(super) fn whole(rows: &[String]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for row in rows {
         match lines.last_mut() {
@@ -42,7 +47,7 @@ pub fn whole(rows: &[String]) -> Vec<String> {
 }
 
 /// A posture check, with a one-request fix when `with_fix`.
-pub fn check(id: &str, title: &str, verdict: Verdict, with_fix: bool) -> Check {
+pub(super) fn check(id: &str, title: &str, verdict: Verdict, with_fix: bool) -> Check {
     Check {
         id: id.to_owned(),
         title: title.to_owned(),
@@ -61,12 +66,12 @@ pub fn check(id: &str, title: &str, verdict: Verdict, with_fix: bool) -> Check {
 
 /// The patch of `src/main.rs`: two hunks, a tab, a long line, and a line
 /// with an escape code in it.
-pub const PATCH: &str = "@@ -1,4 +1,5 @@ fn main() {\n fn main() {\n-    let width = 1;\n+    let width = 4;\n+    let\ttabs = \u{1b}[31mtrue;\n     run(width);\n }\n@@ -40,3 +41,3 @@ fn run(width: usize) {\n     // The widest line of the file goes on and on so that it has to be wrapped or scrolled sideways to be read to its end.\n-    old();\n+    new();\n     done();\n\\ No newline at end of file";
+pub(super) const PATCH: &str = "@@ -1,4 +1,5 @@ fn main() {\n fn main() {\n-    let width = 1;\n+    let width = 4;\n+    let\ttabs = \u{1b}[31mtrue;\n     run(width);\n }\n@@ -40,3 +41,3 @@ fn run(width: usize) {\n     // The widest line of the file goes on and on so that it has to be wrapped or scrolled sideways to be read to its end.\n-    old();\n+    new();\n     done();\n\\ No newline at end of file";
 
 /// `o/r#12`: two files, a failed and a passed check, one review with a
 /// thread on a line, at head `aaaa...`. Its checks failed, so it is not
 /// ready to merge.
-pub fn detail() -> PullDetail {
+pub(super) fn detail() -> PullDetail {
     PullDetail {
         owner: "o".to_owned(),
         repo: "r".to_owned(),
@@ -148,7 +153,7 @@ pub fn detail() -> PullDetail {
 }
 
 /// Why the fixture's `test` check failed, as shuck's distiller would say it.
-pub fn failure() -> Failure {
+pub(super) fn failure() -> Failure {
     Failure {
         job: "CI / test".to_owned(),
         check: "test".to_owned(),

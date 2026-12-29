@@ -33,7 +33,7 @@ use crate::ui::{
 };
 
 /// The store, as the pages of the tab hold it.
-pub type Shared = Rc<RefCell<Store>>;
+pub(super) type Shared = Rc<RefCell<Store>>;
 
 /// How long a reading stands before coming back to the tab reads again.
 const FRESH: Duration = Duration::from_secs(600);
@@ -74,7 +74,7 @@ enum News {
 
 /// The repositories, and where the reading stands.
 #[derive(Default)]
-pub struct Store {
+pub(super) struct Store {
     dir: Option<PathBuf>,
     /// The repositories known, the ones that need their owner first.
     pub repos: Vec<Repo>,
@@ -107,7 +107,7 @@ fn now_seconds() -> i64 {
 
 impl Store {
     /// A store that keeps its reading under `dir`, with what is kept there.
-    pub fn new(dir: Option<PathBuf>) -> Self {
+    pub(super) fn new(dir: Option<PathBuf>) -> Self {
         let mut store = Self { started: Some(Instant::now()), reads: true, ..Self::default() };
         if let Some(dir) = &dir {
             let kept: Option<Kept> = fs::read_to_string(dir.join(KEPT))
@@ -118,9 +118,8 @@ impl Store {
                 store.kept_age = Some(Duration::from_secs(u64::try_from(age).unwrap_or(0)));
                 store.repos = kept.repos;
             }
-            store.whose = fs::read_to_string(dir.join(WHOSE))
-                .map(|text| plain(text.trim()))
-                .unwrap_or_default();
+            store.whose =
+                fs::read_to_string(dir.join(WHOSE)).map_or_default(|text| plain(text.trim()));
         }
         store.dir = dir;
         store.sort();
@@ -130,7 +129,7 @@ impl Store {
     /// A store that holds `repos` and reads nothing: for a page that is
     /// handed what it shows.
     #[cfg(test)]
-    pub fn with(repos: Vec<Repo>) -> Self {
+    pub(super) fn with(repos: Vec<Repo>) -> Self {
         let fresh = repos.iter().map(Repo::slug).collect();
         let mut store = Self { repos, fresh, read: Some(Instant::now()), ..Self::default() };
         store.sort();
@@ -138,7 +137,7 @@ impl Store {
     }
 
     /// The store behind a handle the pages can share.
-    pub fn shared(self) -> Shared {
+    pub(super) fn shared(self) -> Shared {
         Rc::new(RefCell::new(self))
     }
 
@@ -147,17 +146,19 @@ impl Store {
     }
 
     /// Whether a reading is under way.
-    pub const fn loading(&self) -> bool {
+    pub(super) const fn loading(&self) -> bool {
         self.coming.is_some()
     }
 
     /// How many repositories are still to be read.
-    pub fn left(&self) -> usize {
+    // `BTreeSet::len` is a const fn on nightly only, and the code builds on stable.
+    #[allow(clippy::missing_const_for_fn)]
+    pub(super) fn left(&self) -> usize {
         self.waiting.len()
     }
 
     /// The names still being read that nothing is known about yet.
-    pub fn unknown(&self) -> Vec<&str> {
+    pub(super) fn unknown(&self) -> Vec<&str> {
         self.waiting
             .iter()
             .filter(|slug| !self.repos.iter().any(|r| &r.slug() == *slug))
@@ -167,12 +168,12 @@ impl Store {
 
     /// Whether `repo` was read since the screen started. One that was not
     /// comes from the kept reading.
-    pub fn is_fresh(&self, repo: &Repo) -> bool {
+    pub(super) fn is_fresh(&self, repo: &Repo) -> bool {
         self.fresh.contains(&repo.slug())
     }
 
     /// How old the kept reading is, while anything shown still comes from it.
-    pub fn kept_age(&self) -> Option<Duration> {
+    pub(super) fn kept_age(&self) -> Option<Duration> {
         let stale = self.repos.iter().any(|repo| !self.is_fresh(repo));
         let since = self.started.map_or(Duration::ZERO, |at| at.elapsed());
         self.kept_age.filter(|_| stale).map(|age| age.saturating_add(since))
@@ -190,7 +191,7 @@ impl Store {
     }
 
     /// Where the reading stands, in a few words for the top of a page.
-    pub fn status(&self, offline: bool) -> String {
+    pub(super) fn status(&self, offline: bool) -> String {
         let mut said = Vec::new();
         if self.loading() {
             said.push(match self.left() {
@@ -211,21 +212,22 @@ impl Store {
     }
 
     /// The repository named `slug`.
-    pub fn repo(&self, slug: &str) -> Option<&Repo> {
+    pub(super) fn repo(&self, slug: &str) -> Option<&Repo> {
         self.repos.iter().find(|repo| repo.slug() == slug)
     }
 
     /// The tab's mark: updates that are ready plus default branches whose
     /// checks fail.
-    pub fn badge(&self) -> Option<(String, Tone)> {
+    pub(super) fn badge(&self) -> Option<(String, Tone)> {
         let ready: usize = self.repos.iter().map(Repo::ready_updates).sum();
         let failing = self.repos.iter().filter(|r| r.ci.state == CiState::Failing).count();
         let tone = if failing > 0 { Tone::Bad } else { Tone::Warn };
-        (ready + failing > 0).then(|| ((ready + failing).to_string(), tone))
+        let both = ready.saturating_add(failing);
+        (both > 0).then(|| (both.to_string(), tone))
     }
 
     /// Says whose repositories to list from now on, and keeps it.
-    pub fn set_whose(&mut self, text: &str) {
+    pub(super) fn set_whose(&mut self, text: &str) {
         self.whose = plain(text.trim());
         if let Some(dir) = &self.dir {
             // A choice that cannot be kept still holds until the screen closes.
@@ -239,14 +241,14 @@ impl Store {
         self.failed.clear();
         self.trouble = None;
         self.read = None;
-        self.version += 1;
+        self.version = self.version.saturating_add(1);
     }
 
     /// Starts a reading, unless one is under way, the last one is recent
     /// enough (and `force` does not insist), or the network is off limits.
     /// `dir` is where the screen was started: its checkout says whose
     /// repositories to list when nobody did.
-    pub fn look(&mut self, dir: &Path, offline: bool, force: bool) {
+    pub(super) fn look(&mut self, dir: &Path, offline: bool, force: bool) {
         if offline {
             if self.repos.is_empty() {
                 self.trouble = Some(Trouble::Offline);
@@ -262,19 +264,19 @@ impl Store {
         std::thread::spawn(move || read(&dir, &whose, &tell));
         self.coming = Some(coming);
         self.failed.clear();
-        self.version += 1;
+        self.version = self.version.saturating_add(1);
     }
 
     /// The look the screen takes when it starts, before the tab was opened:
     /// only when nothing is kept, or what is kept is older than an hour.
-    pub fn look_at_start(&mut self, dir: &Path, offline: bool) {
+    pub(super) fn look_at_start(&mut self, dir: &Path, offline: bool) {
         if self.age().is_none_or(|age| age >= AT_START) {
             self.look(dir, offline, false);
         }
     }
 
     /// Takes in what the reader has sent so far. Whether anything changed.
-    pub fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self) -> bool {
         let mut changed = false;
         loop {
             let news = match self.coming.as_ref().map(Receiver::try_recv) {
@@ -315,7 +317,7 @@ impl Store {
             }
         }
         if changed {
-            self.version += 1;
+            self.version = self.version.saturating_add(1);
         }
         changed
     }
@@ -401,18 +403,18 @@ fn read(dir: &Path, whose: &str, tell: &Sender<News>) {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use skim::model::{Ci, Kind, PullSummary, Readiness, Ready, Update};
 
     use super::*;
 
     /// A commit id made of one character.
-    pub fn sha(c: char) -> String {
+    pub(crate) fn sha(c: char) -> String {
         c.to_string().repeat(40)
     }
 
     /// One of Renovate's pull requests.
-    pub fn update(number: u64, title: &str, state: Readiness, why: &str) -> PullSummary {
+    pub(crate) fn update(number: u64, title: &str, state: Readiness, why: &str) -> PullSummary {
         PullSummary {
             number,
             title: title.to_owned(),
@@ -430,7 +432,7 @@ pub mod tests {
     }
 
     /// A repository with checks in `ci` and these updates.
-    pub fn repo(name: &str, ci: CiState, updates: Vec<PullSummary>) -> Repo {
+    pub(crate) fn repo(name: &str, ci: CiState, updates: Vec<PullSummary>) -> Repo {
         Repo {
             owner: "o".to_owned(),
             name: name.to_owned(),
@@ -519,7 +521,7 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(KEPT), "{ not json").unwrap();
         let mut store = Store::new(Some(dir.path().to_owned()));
-        assert!(store.repos.is_empty());
+        assert_eq!(store.repos, Vec::<Repo>::new());
         store.set_whose("  someone o/r \u{1b}[2J ");
         assert_eq!(Store::new(Some(dir.path().to_owned())).whose, "someone o/r [2J");
     }

@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Pages side by side, one in sight.
-pub struct Sections {
+pub(crate) struct Sections {
     title: String,
     parts: Vec<Box<dyn View>>,
     at: usize,
@@ -29,7 +29,7 @@ pub struct Sections {
 
 impl Sections {
     /// A tab of these pages, the first in sight.
-    pub fn new(title: impl Into<String>, parts: Vec<Box<dyn View>>) -> Self {
+    pub(crate) fn new(title: impl Into<String>, parts: Vec<Box<dyn View>>) -> Self {
         Self { title: title.into(), parts, at: 0, names: Vec::new(), strip: 0, body: Rect::ZERO }
     }
 
@@ -58,7 +58,7 @@ impl View for Sections {
     }
 
     fn hints(&self, cx: &Cx<'_>) -> Vec<Hint> {
-        let mut hints = self.parts.get(self.at).map(|part| part.hints(cx)).unwrap_or_default();
+        let mut hints = self.parts.get(self.at).map_or_default(|part| part.hints(cx));
         if self.parts.len() > 1 && !self.typing() {
             hints.push(hint("←→", "section"));
         }
@@ -109,9 +109,13 @@ impl View for Sections {
             return act;
         }
         let count = self.parts.len().max(1);
+        // Round the end in either direction; `count` is never 0.
+        let round = |at: usize| at.checked_rem(count).unwrap_or(0);
         match key.code {
-            KeyCode::Left | KeyCode::Char('h') => self.go((self.at + count - 1) % count, cx),
-            KeyCode::Right | KeyCode::Char('l') => self.go((self.at + 1) % count, cx),
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.go(round(self.at.saturating_add(count).saturating_sub(1)), cx)
+            }
+            KeyCode::Right | KeyCode::Char('l') => self.go(round(self.at.saturating_add(1)), cx),
             _ => Act::Pass,
         }
     }
@@ -185,16 +189,16 @@ impl View for Sections {
     }
 
     fn command(&mut self, index: usize, cx: &Cx<'_>) -> Act {
-        let mut before = 0;
+        let mut before: usize = 0;
         for at in 0..self.parts.len() {
             let Some(part) = self.parts.get_mut(at) else { break };
             let count = part.commands().len();
-            if index < before + count {
-                let act = part.command(index - before, cx);
+            if index < before.saturating_add(count) {
+                let act = part.command(index.saturating_sub(before), cx);
                 let moved = self.go(at, cx);
                 return Act::Many(vec![moved, act]);
             }
-            before += count;
+            before = before.saturating_add(count);
         }
         Act::None
     }

@@ -113,7 +113,7 @@ fn steps(store: &Store) -> (Vec<Step>, Vec<What>) {
 const fn merged(step: &plan::Step) -> Option<u64> {
     match &step.ground {
         Ground::Pull { number, .. } => Some(*number),
-        _ => None,
+        Ground::Check { .. } => None,
     }
 }
 
@@ -159,7 +159,7 @@ fn commands(repo: &Repo, chosen: &[u64]) -> (Vec<Vec<String>>, Vec<plan::Step>) 
 }
 
 /// The updates of every repository, as one plan.
-pub struct Updates {
+pub(super) struct Updates {
     store: Shared,
     list: PlanList,
     what: Vec<What>,
@@ -175,7 +175,7 @@ pub struct Updates {
 
 impl Updates {
     /// The section over `store`.
-    pub fn new(store: Shared) -> Self {
+    pub(super) fn new(store: Shared) -> Self {
         Self {
             store,
             list: PlanList::default(),
@@ -327,7 +327,7 @@ impl View for Updates {
             match &store.trouble {
                 Some(trouble) if store.repos.is_empty() => trouble.draw(f, area),
                 _ if store.repos.is_empty() => {
-                    waiting(f, area, "Reading your repositories", cx.clock)
+                    waiting(f, area, "Reading your repositories", cx.clock);
                 }
                 _ => draw::empty(
                     f,
@@ -354,7 +354,7 @@ impl View for Updates {
             Some(What::Pull(slug, number)) => store
                 .repo(slug)
                 .and_then(|repo| repo.updates.iter().find(|pull| pull.number == *number))
-                .map(|pull| {
+                .map_or_default(|pull| {
                     let mut said = pull_about(pull);
                     said.push(
                         if self.list.current().is_some_and(|step| step.open) {
@@ -365,8 +365,7 @@ impl View for Updates {
                         .to_owned(),
                     );
                     said
-                })
-                .unwrap_or_default(),
+                }),
             None => Vec::new(),
         };
         drop(store);
@@ -504,7 +503,7 @@ mod tests {
         .shared()
     }
 
-    fn online<'a>(snapshot: &'a Snapshot) -> Cx<'a> {
+    fn online(snapshot: &Snapshot) -> Cx<'_> {
         Cx { offline: false, ..tabs::test_cx(snapshot) }
     }
 
@@ -569,11 +568,10 @@ mod tests {
         assert_eq!(lines[0], "merge o/busy#4 (squash): Update serde");
         assert!(
             lines.iter().any(|line| line == "merge o/calm#2 (squash): Update jiff"),
-            "{:?}",
-            lines
+            "{lines:?}"
         );
         let runs: Vec<&String> = lines.iter().filter(|line| line.starts_with("Runs: ")).collect();
-        assert_eq!(runs.len(), 2, "{:?}", lines);
+        assert_eq!(runs.len(), 2, "{lines:?}");
         assert!(
             runs[0]
                 .starts_with("Runs: stockpot skim updates o/busy --merge-ready --apply --expect "),
@@ -614,7 +612,7 @@ mod tests {
             panic!()
         };
         assert_eq!(said, "Stopped there: 1 more command(s) were not run.");
-        assert!(page.queue.is_empty());
+        assert_eq!(page.queue, VecDeque::new());
     }
 
     #[test]
@@ -638,8 +636,7 @@ mod tests {
             lines.iter().any(|l| l.starts_with(
                 "Runs: stockpot skim updates o/busy --merge-ready --include-major --apply"
             )),
-            "{:?}",
-            lines
+            "{lines:?}"
         );
 
         // Leave the patch update out: what is left is not what either

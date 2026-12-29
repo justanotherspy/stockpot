@@ -3,29 +3,26 @@
 //! A cell is two pixels, one above the other: `▀` in the upper one's colour
 //! on the lower one's. That works in every font. A scene is a function of
 //! the time alone, so it moves as smoothly as frames come.
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "pixels are small numbers"
-)]
 
 use std::{f32::consts::TAU, time::Duration};
 
 use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
-use crate::theme::{self, mix};
+use crate::{
+    num,
+    theme::{self, mix},
+};
 
 /// Every scene is this many cells.
-pub const WIDTH: u16 = 26;
-pub const HEIGHT: u16 = 8;
+pub(super) const WIDTH: u16 = 26;
+pub(super) const HEIGHT: u16 = 8;
 
 /// The same in pixels.
 const W: i32 = 26;
 const H: i32 = 16;
 
 /// How long the confetti falls.
-pub const PARTY: Duration = Duration::from_millis(1600);
+pub(super) const PARTY: Duration = Duration::from_millis(1600);
 
 const WHITE: Color = Color::Rgb(0xf6, 0xf2, 0xe9);
 const GREY: Color = Color::Rgb(0xc9, 0xc3, 0xd6);
@@ -44,12 +41,15 @@ struct Canvas {
 
 impl Canvas {
     fn new() -> Self {
-        let size = (W * H) as usize;
+        let size = usize::try_from(W * H).unwrap_or_default();
         Self { pixels: vec![None; size], solid: vec![false; size] }
     }
 
     fn at(x: i32, y: i32) -> Option<usize> {
-        ((0..W).contains(&x) && (0..H).contains(&y)).then_some((y * W + x) as usize)
+        if !(0..W).contains(&x) || !(0..H).contains(&y) {
+            return None;
+        }
+        usize::try_from(y.checked_mul(W)?.checked_add(x)?).ok()
     }
 
     fn dot(&mut self, x: i32, y: i32, colour: Color) {
@@ -65,7 +65,7 @@ impl Canvas {
         if strength < 0.08 {
             return;
         }
-        let at = Self::at(x.round() as i32, y.round() as i32);
+        let at = Self::at(num::f32_to_i32(x.round()), num::f32_to_i32(y.round()));
         if let Some(pixel) = at.and_then(|at| self.pixels.get_mut(at)) {
             *pixel = Some(mix(pixel.unwrap_or(theme::back()), colour, strength));
         }
@@ -76,7 +76,7 @@ impl Canvas {
         for (dy, row) in (0..).zip(rows) {
             for (dx, c) in (0..).zip(row.chars()) {
                 if let Some(colour) = paint.colour(c) {
-                    self.dot(x + dx, y + dy, colour);
+                    self.dot(x.saturating_add(dx), y.saturating_add(dy), colour);
                 }
             }
         }
@@ -90,7 +90,9 @@ impl Canvas {
         for y in 0..H {
             for x in 0..W {
                 let near = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-                if !solid(x, y) && near.iter().any(|(dx, dy)| solid(x + dx, y + dy)) {
+                let beside =
+                    |&(dx, dy): &(i32, i32)| solid(x.saturating_add(dx), y.saturating_add(dy));
+                if !solid(x, y) && near.iter().any(beside) {
                     edges.push((x, y));
                 }
             }
@@ -106,8 +108,10 @@ impl Canvas {
         };
         for y in 0..HEIGHT.min(area.height) {
             for x in 0..WIDTH.min(area.width) {
-                let Some(cell) = buffer.cell_mut((area.x + x, area.y + y)) else { continue };
-                match (pixel(x, 2 * y), pixel(x, 2 * y + 1)) {
+                let place = (area.x.saturating_add(x), area.y.saturating_add(y));
+                let Some(cell) = buffer.cell_mut(place) else { continue };
+                let upper = y.saturating_mul(2);
+                match (pixel(x, upper), pixel(x, upper.saturating_add(1))) {
                     (None, None) => {}
                     (Some(up), None) => {
                         cell.set_symbol("▀").set_fg(up);
@@ -160,9 +164,14 @@ impl Paint {
     }
 }
 
+/// The theme's colour for the `n`th of a row of things, counted from 0.
+fn hue(n: i32) -> Color {
+    theme::hue(usize::try_from(n).unwrap_or_default())
+}
+
 /// A number from 0 to 1 that only depends on `n`.
 fn chance(n: i32, salt: f32) -> f32 {
-    ((n as f32 + 1.0) * salt).sin().abs() * 97.0 % 1.0
+    ((num::i32_to_f32(n) + 1.0) * salt).sin().abs() * 97.0 % 1.0
 }
 
 /// From 0 to 1 without a jolt at either end.
@@ -172,6 +181,8 @@ fn smooth(x: f32) -> f32 {
 }
 
 /// Things that rise from (`x`, `y`) and fade, `count` of them, over `high`.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn rise(
     canvas: &mut Canvas,
     t: f32,
@@ -183,39 +194,44 @@ fn rise(
 ) {
     for n in 0..count {
         let way = (t * 0.45 + chance(n, 12.9)).fract();
-        let sway = (way * 5.0 + n as f32).sin() * 1.3;
+        let sway = (way * 5.0 + num::i32_to_f32(n)).sin() * 1.3;
         let x = (chance(n, 78.2) - 0.5).mul_add(wide, from.0) + sway;
         canvas.glow(x, way.mul_add(-high, from.1), colour, (1.0 - way) * 0.8);
     }
 }
 
 /// Stars that come and go in the upper part.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn stars(canvas: &mut Canvas, t: f32, colour: Color) {
     for n in 0..9 {
         let shine = (t * 1.3 + chance(n, 3.1) * TAU).sin();
-        let (x, y) = (chance(n, 41.7) * W as f32, chance(n, 7.7) * 11.0);
+        let (x, y) = (chance(n, 41.7) * num::i32_to_f32(W), chance(n, 7.7) * 11.0);
         canvas.glow(x, y, colour, shine * 0.8);
     }
 }
 
 /// A pot that simmers: the lid hops, and carrots and peas jump.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn pot(canvas: &mut Canvas, t: f32, body: Color) {
     let paint = Paint::new(body, GOLD, t);
     rise(canvas, t, (13.0, 5.0), 14.0, 6.0, 9, theme::text());
     let boil = t.rem_euclid(2.6);
     for (n, colour) in (0..).zip([CARROT, LEAF, GOLD]) {
-        let way = boil / 0.9 - n as f32 * 0.12;
+        let way = boil / 0.9 - num::i32_to_f32(n) * 0.12;
         if (0.0..1.0).contains(&way) {
-            let x = (n as f32 - 1.0).mul_add(7.0 * way, 13.0);
+            let x = (num::i32_to_f32(n) - 1.0).mul_add(7.0 * way, 13.0);
             let y = 6.0 - (way * std::f32::consts::PI).sin() * 6.0;
-            canvas.dot(x.round() as i32, y.round() as i32, colour);
-            canvas.dot(x.round() as i32 + 1, y.round() as i32, mix(colour, INK, 0.2));
+            let (x, y) = (num::f32_to_i32(x.round()), num::f32_to_i32(y.round()));
+            canvas.dot(x, y, colour);
+            canvas.dot(x.saturating_add(1), y, mix(colour, INK, 0.2));
         }
     }
-    let hop = i32::from(boil < 0.75) + i32::from((0.12..0.5).contains(&boil));
+    let hop = i32::from(boil < 0.75).saturating_add(i32::from((0.12..0.5).contains(&boil)));
     let tilt = i32::from((0.1..0.3).contains(&boil));
     #[rustfmt::skip]
-    canvas.sprite(4 + tilt, 4 - hop, &[
+    canvas.sprite(4_i32.saturating_add(tilt), 4_i32.saturating_sub(hop), &[
         "........yy........",
         "....bbaaaaaaac....",
         "..bbaaaaaaaaaacc..",
@@ -234,13 +250,15 @@ fn pot(canvas: &mut Canvas, t: f32, body: Color) {
 }
 
 /// A laptop that fills its bar, is pleased, and begins again.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn laptop(canvas: &mut Canvas, t: f32, body: Color) {
     let paint = Paint::new(mix(body, INK, 0.72), body, t);
     let turn = t.rem_euclid(5.0) / 5.0;
     let done = turn > 0.7;
     let bob = i32::from(done && (t * 5.0).sin() > 0.0);
     #[rustfmt::skip]
-    canvas.sprite(3, 1 - bob + 1, &[
+    canvas.sprite(3, 1_i32.saturating_sub(bob).saturating_add(1), &[
         "vvvvvvvvvvvvvvvvvvvv",
         "vaaaaaaaaaaaaaaaaaav",
         "vaaaaaaaaaaaaaaaaaav",
@@ -258,16 +276,16 @@ fn laptop(canvas: &mut Canvas, t: f32, body: Color) {
         "vwowowowowowowowowowowwv",
         "vvvvvvvvvwwwwwwvvvvvvvvv",
     ], &paint);
-    let top = 4 - bob;
+    let top = 4_i32.saturating_sub(bob);
     let lit = mix(body, WHITE, 0.45);
-    for x in [8, 17] {
+    for x in [8_i32, 17] {
         if done {
             // Pleased: eyes like little roofs.
             for (dx, dy) in [(-1, 1), (0, 0), (1, 1)] {
-                canvas.dot(x + dx, top + dy, lit);
+                canvas.dot(x.saturating_add(dx), top.saturating_add(dy), lit);
             }
         } else {
-            canvas.dot(x, top + 1, lit);
+            canvas.dot(x, top.saturating_add(1), lit);
             if !paint.blink {
                 canvas.dot(x, top, lit);
             }
@@ -275,21 +293,22 @@ fn laptop(canvas: &mut Canvas, t: f32, body: Color) {
     }
     for x in 11..=14 {
         let corner = x == 11 || x == 14;
-        canvas.dot(x, top + if corner { 2 } else { 3 }, if done { PINK } else { lit });
+        let low = top.saturating_add(if corner { 2 } else { 3 });
+        canvas.dot(x, low, if done { PINK } else { lit });
     }
     let full = smooth(turn / 0.65) * 16.0;
     for x in 0..16 {
-        let share = (full - x as f32).clamp(0.12, 1.0);
-        let colour = mix(theme::hue(1), theme::hue(5), x as f32 / 16.0);
-        canvas.dot(5 + x, top + 5, mix(paint.body, colour, share));
+        let share = (full - num::i32_to_f32(x)).clamp(0.12, 1.0);
+        let colour = mix(theme::hue(1), theme::hue(5), num::i32_to_f32(x) / 16.0);
+        canvas.dot(x.saturating_add(5), top.saturating_add(5), mix(paint.body, colour, share));
     }
     if done {
         for n in 0..10 {
             let way = (turn - 0.7) / 0.3;
-            let angle = n as f32 / 10.0 * TAU;
+            let angle = num::i32_to_f32(n) / 10.0 * TAU;
             let far = 5.0 + way * 9.0;
             let (x, y) = (13.0 + angle.cos() * far, 6.0 + angle.sin() * far * 0.7);
-            canvas.glow(x, y, theme::hue(n as usize), (1.0 - way) * 0.9);
+            canvas.glow(x, y, hue(n), (1.0 - way) * 0.9);
         }
     }
 }
@@ -299,19 +318,20 @@ fn oyster(canvas: &mut Canvas, t: f32, body: Color) {
     let paint = Paint::new(body, theme::hue(5), t);
     let turn = t.rem_euclid(6.0) / 6.0;
     let open = smooth(turn / 0.18) * smooth((0.92 - turn) / 0.14);
-    let lift = (open * 6.0).round() as i32;
+    let lift = num::f32_to_i32((open * 6.0).round());
     rise(canvas, t, (13.0, 15.0), 26.0, 15.0, 10, theme::hue(1));
     // Inside it is dark, and rosy at the back.
     for y in 0..lift {
         let inset = i32::from(y == 0);
-        for x in 3 + inset..23 - inset {
-            let depth = y as f32 / lift.max(1) as f32;
-            canvas.dot(x, 11 - lift + y, mix(mix(PINK, INK, 0.65), PINK, depth * 0.5));
+        for x in 3_i32.saturating_add(inset)..23_i32.saturating_sub(inset) {
+            let depth = num::i32_to_f32(y) / num::i32_to_f32(lift.max(1));
+            let row = 11_i32.saturating_sub(lift).saturating_add(y);
+            canvas.dot(x, row, mix(mix(PINK, INK, 0.65), PINK, depth * 0.5));
         }
     }
     if lift > 2 {
         let pearl = Paint::new(WHITE, GREY, t + 1.0);
-        let up = 11 - lift.min(5);
+        let up = 11_i32.saturating_sub(lift.min(5));
         #[rustfmt::skip]
         let rows = [
             "..aaaa..",
@@ -327,7 +347,7 @@ fn oyster(canvas: &mut Canvas, t: f32, body: Color) {
         }
     }
     #[rustfmt::skip]
-    canvas.sprite(2, 7 - lift, &[
+    canvas.sprite(2, 7_i32.saturating_sub(lift), &[
         "......baacaacaac......",
         "...baacaaacaacaaacc...",
         "..baacaaaacaacaaaacc..",
@@ -343,6 +363,8 @@ fn oyster(canvas: &mut Canvas, t: f32, body: Color) {
 }
 
 /// The bat circles the garlic, and the garlic keeps an eye on it.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn garlic(canvas: &mut Canvas, t: f32, body: Color) {
     stars(canvas, t, GOLD);
     #[rustfmt::skip]
@@ -372,7 +394,8 @@ fn garlic(canvas: &mut Canvas, t: f32, body: Color) {
                 "a...a...a",
             ]
         };
-        canvas.sprite(x.round() as i32 - 4, y.round() as i32 - 2, &rows, &paint);
+        let (left, top) = (num::f32_to_i32(x.round()), num::f32_to_i32(y.round()));
+        canvas.sprite(left.saturating_sub(4), top.saturating_sub(2), &rows, &paint);
     };
     let behind = round.sin() < 0.0;
     if behind {
@@ -395,18 +418,20 @@ fn garlic(canvas: &mut Canvas, t: f32, body: Color) {
         "...vvvvvvvv...",
         "....v.vv.v....",
     ], &paint);
-    let look = (round.cos() * 1.4).round() as i32;
+    let look = num::f32_to_i32((round.cos() * 1.4).round());
     let up = i32::from(behind);
-    for eye in [9, 15] {
+    for eye in [9_i32, 15] {
         for dy in 0..2 {
-            canvas.dot(eye + look, 10 + dy - up, INK);
+            let y = 10_i32.saturating_add(dy).saturating_sub(up);
+            canvas.dot(eye.saturating_add(look), y, INK);
         }
     }
     let near = !behind && (x - 13.0).abs() < 7.0;
     for dx in 0..2 {
-        canvas.dot(12 + dx, 12, if near { theme::bad() } else { INK });
+        let x = 12_i32.saturating_add(dx);
+        canvas.dot(x, 12, if near { theme::bad() } else { INK });
         if near {
-            canvas.dot(12 + dx, 13, INK);
+            canvas.dot(x, 13, INK);
         }
     }
     if !behind {
@@ -415,6 +440,8 @@ fn garlic(canvas: &mut Canvas, t: f32, body: Color) {
 }
 
 /// A plate with a sprig in the wind, on a line of colours.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn sprig(canvas: &mut Canvas, t: f32, body: Color) {
     let wind = (t * 1.7).sin() + (t * 0.6).sin() * 0.5;
     #[rustfmt::skip]
@@ -431,18 +458,20 @@ fn sprig(canvas: &mut Canvas, t: f32, body: Color) {
     ];
     let paint = Paint::new(body, body, t);
     for (n, row) in (0..).zip(leaves) {
-        let lean = (wind * (9 - n) as f32 / 4.5).round() as i32;
-        canvas.sprite(5 + lean, n, &[row], &paint);
+        let above = num::i32_to_f32(9_i32.saturating_sub(n));
+        let lean = num::f32_to_i32((wind * above / 4.5).round());
+        canvas.sprite(lean.saturating_add(5), n, &[row], &paint);
     }
     // A flower in the tab's colour, and its petals on the wind.
-    let lean = (wind * 1.4).round() as i32;
+    let lean = num::f32_to_i32((wind * 1.4).round());
     for (dx, dy, c) in [(0, 0, 'y'), (1, 0, 'a'), (-1, 0, 'a'), (0, 1, 'a'), (0, -1, 'a')] {
-        canvas.dot(13 + lean + dx, 2 + dy, paint.colour(c).unwrap_or(body));
+        let (x, y) = (13_i32.saturating_add(lean).saturating_add(dx), 2_i32.saturating_add(dy));
+        canvas.dot(x, y, paint.colour(c).unwrap_or(body));
     }
     for n in 0..6 {
         let way = (t * 0.22 + chance(n, 5.3)).fract();
         let x = way.mul_add(30.0, -2.0);
-        let y = chance(n, 9.1).mul_add(7.0, way * 4.0) + (t * 2.0 + n as f32).sin();
+        let y = chance(n, 9.1).mul_add(7.0, way * 4.0) + (t * 2.0 + num::i32_to_f32(n)).sin();
         canvas.glow(x, y, body, (way * std::f32::consts::PI).sin() * 0.9);
     }
     #[rustfmt::skip]
@@ -453,26 +482,28 @@ fn sprig(canvas: &mut Canvas, t: f32, body: Color) {
         "...avvvvvvvvvvvvvvv...",
     ], &Paint::new(WHITE, GREY, t));
     for x in 0..W {
-        let colour = theme::band(x as f32 / 5.0 - t * 1.6);
+        let colour = theme::band(num::i32_to_f32(x) / 5.0 - t * 1.6);
         canvas.dot(x, 14, colour);
-        canvas.glow(x as f32, 15.0, colour, 0.35);
+        canvas.glow(num::i32_to_f32(x), 15.0, colour, 0.35);
     }
 }
 
 /// A letter comes down by parachute, between the clouds.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn letter(canvas: &mut Canvas, t: f32, body: Color) {
-    for n in 0..3 {
+    for (n, y) in (0..).zip([3.0, 9.0, 13.0]) {
         let speed = chance(n, 4.4).mul_add(2.0, 2.0);
         let x = (chance(n, 8.8) * 40.0 - t * speed).rem_euclid(40.0) - 8.0;
-        let y = [3.0, 9.0, 13.0].get(n as usize).copied().unwrap_or(3.0);
         for (dx, dy) in [(1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (2, 1), (3, 1), (4, 1), (5, 1)] {
-            canvas.glow(x + dx as f32, y + dy as f32, theme::text(), 0.22);
+            let (x, y) = (x + num::i32_to_f32(dx), y + num::i32_to_f32(dy));
+            canvas.glow(x, y, theme::text(), 0.22);
         }
     }
     let sway = (t * 1.4).sin();
-    let x = 5 + (sway * 3.0).round() as i32;
-    let y = ((t * 0.9).sin() * 1.4).round() as i32 + 1;
-    let hang = x + 2 - (sway * 1.6).round() as i32;
+    let x = 5_i32.saturating_add(num::f32_to_i32((sway * 3.0).round()));
+    let y = num::f32_to_i32(((t * 0.9).sin() * 1.4).round()).saturating_add(1);
+    let hang = x.saturating_add(2).saturating_sub(num::f32_to_i32((sway * 1.6).round()));
     #[rustfmt::skip]
     canvas.sprite(x, y, &[
         ".....aawwoo.....",
@@ -481,15 +512,19 @@ fn letter(canvas: &mut Canvas, t: f32, body: Color) {
         ".aaaaawwwwooooo.",
         ".a..aa.ww.oo..o.",
     ], &Paint::new(body, theme::hue(6), t));
-    for n in 0..3 {
-        let share = (n + 1) as f32 / 4.0;
-        let line = |from: i32, to: i32| (to - from) as f32 * share + from as f32;
+    for n in 0..3_i32 {
+        let share = num::i32_to_f32(n.saturating_add(1)) / 4.0;
+        let line = |from: i32, to: i32| {
+            let at = num::i32_to_f32(to.saturating_sub(from)) * share + num::i32_to_f32(from);
+            num::f32_to_i32(at.round())
+        };
         let colour = mix(theme::back(), theme::text(), 0.6);
-        canvas.dot(line(x + 1, hang + 1).round() as i32, y + 5 + n, colour);
-        canvas.dot(line(x + 14, hang + 10).round() as i32, y + 5 + n, colour);
+        let row = y.saturating_add(5).saturating_add(n);
+        canvas.dot(line(x.saturating_add(1), hang.saturating_add(1)), row, colour);
+        canvas.dot(line(x.saturating_add(14), hang.saturating_add(10)), row, colour);
     }
     #[rustfmt::skip]
-    canvas.sprite(hang, y + 8, &[
+    canvas.sprite(hang, y.saturating_add(8), &[
         "caaaaaaaaaac",
         "acaaeaaeaaca",
         "aacafaafacaa",
@@ -500,27 +535,30 @@ fn letter(canvas: &mut Canvas, t: f32, body: Color) {
 }
 
 /// A plug and its socket find each other, and there is light.
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
 fn plug(canvas: &mut Canvas, t: f32, body: Color) {
     let turn = t.rem_euclid(4.4) / 4.4;
     let near = smooth(turn / 0.3) * smooth((1.0 - turn) / 0.16);
     let joined = near > 0.97;
-    let apart = ((1.0 - near) * 5.0).round() as i32;
+    let apart = num::f32_to_i32(((1.0 - near) * 5.0).round());
     let shake = i32::from(joined && turn < 0.4 && (t * 40.0).sin() > 0.0);
-    let (left, right) = (4 - apart, 14 + apart);
+    let (left, right) = (4_i32.saturating_sub(apart), 14_i32.saturating_add(apart));
     let other = theme::hue(3);
     // The leads, and what runs through them once they meet.
     for x in 0..W {
-        if x < left + 1 || x > right + 7 {
-            let y = 9.0 + (x as f32 * 0.7 + t * 2.0).sin() * 1.2;
-            let pulse = joined && (x as f32 / 3.0 - t * 9.0).sin() > 0.3;
+        if x < left.saturating_add(1) || x > right.saturating_add(7) {
+            let across = num::i32_to_f32(x);
+            let y = 9.0 + (across * 0.7 + t * 2.0).sin() * 1.2;
+            let pulse = joined && (across / 3.0 - t * 9.0).sin() > 0.3;
             let lead = mix(theme::back(), theme::text(), 0.5);
-            canvas.dot(x, y.round() as i32, if pulse { GOLD } else { lead });
+            canvas.dot(x, num::f32_to_i32(y.round()), if pulse { GOLD } else { lead });
         }
     }
     let mut paint = Paint::new(body, GREY, t);
     paint.blink |= joined && turn < 0.36;
     #[rustfmt::skip]
-    canvas.sprite(left, 5 - shake, &[
+    canvas.sprite(left, 5_i32.saturating_sub(shake), &[
         ".bbbbbb..",
         "baaaaaac.",
         "baeaaeacoo",
@@ -532,7 +570,7 @@ fn plug(canvas: &mut Canvas, t: f32, body: Color) {
     ], &paint);
     paint.body = other;
     #[rustfmt::skip]
-    canvas.sprite(right, 5 - shake, &[
+    canvas.sprite(right, 5_i32.saturating_sub(shake), &[
         ".bbbbbb.",
         "baaaaaac",
         "daeaaeac",
@@ -545,10 +583,10 @@ fn plug(canvas: &mut Canvas, t: f32, body: Color) {
     if joined {
         let way = ((turn - 0.28) / 0.55).clamp(0.0, 1.0);
         for n in 0..14 {
-            let angle = n as f32 / 14.0 * TAU + chance(n, 6.6);
+            let angle = num::i32_to_f32(n) / 14.0 * TAU + chance(n, 6.6);
             let far = smooth(way * 1.6) * (6.0 + chance(n, 2.2) * 7.0);
             let (x, y) = (13.0 + angle.cos() * far, 8.0 + angle.sin() * far * 0.8);
-            let colour = if n % 2 == 0 { GOLD } else { theme::hue(n as usize) };
+            let colour = if n % 2 == 0 { GOLD } else { hue(n) };
             canvas.glow(x, y, colour, 1.0 - way);
         }
         #[rustfmt::skip]
@@ -558,17 +596,18 @@ fn plug(canvas: &mut Canvas, t: f32, body: Color) {
             ".aaa.",
             "..a..",
         ];
-        let up = (way * 3.0).round() as i32;
-        canvas.sprite(11, 3 - up, &heart, &Paint::new(mix(PINK, theme::bad(), 0.4), GOLD, 1.0));
+        let up = num::f32_to_i32((way * 3.0).round());
+        let paint = Paint::new(mix(PINK, theme::bad(), 0.4), GOLD, 1.0);
+        canvas.sprite(11, 3_i32.saturating_sub(up), &heart, &paint);
     }
 }
 
 /// How many scenes there are.
-pub const SCENES: usize = 7;
+pub(super) const SCENES: usize = 7;
 
 /// Draws a scene at this moment, in the colour of the tab in sight: the
 /// pot, a laptop, an oyster, a garlic bulb, a sprig, a letter, a plug.
-pub fn draw(buffer: &mut Buffer, area: Rect, scene: usize, since: Duration) {
+pub(super) fn draw(buffer: &mut Buffer, area: Rect, scene: usize, since: Duration) {
     let mut canvas = Canvas::new();
     // Somewhat in, so that a still picture has something going on.
     let t = since.as_secs_f32() + 1.1;
@@ -584,10 +623,17 @@ pub fn draw(buffer: &mut Buffer, area: Rect, scene: usize, since: Duration) {
 }
 
 /// How big `title` draws.
-pub const TITLE: (u16, u16) = (39, 4);
+pub(super) const TITLE: (u16, u16) = (39, 4);
+
+/// The same in pixels: as wide, and two to a cell's height.
+// `From` is not const, and a `u16` always fits a `usize`.
+#[allow(clippy::as_conversions)]
+const TITLE_PIXELS: (usize, usize) = (TITLE.0 as usize, TITLE.1 as usize * 2);
 
 /// The name in big letters, in every colour, a wave running through it.
-pub fn title(buffer: &mut Buffer, area: Rect, since: Duration) {
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
+pub(super) fn title(buffer: &mut Buffer, area: Rect, since: Duration) {
     #[rustfmt::skip]
     const LETTERS: [[&str; 5]; 6] = [
         ["####", "#...", "####", "...#", "####"],
@@ -600,15 +646,16 @@ pub fn title(buffer: &mut Buffer, area: Rect, since: Duration) {
     const NAME: [usize; 8] = [0, 1, 2, 3, 4, 5, 2, 1];
     let t = since.as_secs_f32();
     // Two pixels a cell again; the wave needs some above and below.
-    let mut pixels = [[None; TITLE.0 as usize]; TITLE.1 as usize * 2];
+    let mut pixels = [[None; TITLE_PIXELS.0]; TITLE_PIXELS.1];
     for (n, letter) in NAME.iter().filter_map(|at| LETTERS.get(*at)).enumerate() {
-        let wave = ((t * 2.4 - n as f32 * 0.7).sin() + 1.0).round() as usize;
+        let wave = num::f32_to_usize(((t * 2.4 - num::usize_to_f32(n) * 0.7).sin() + 1.0).round());
         for (y, row) in letter.iter().enumerate() {
             for (x, _) in row.chars().enumerate().filter(|(_, c)| *c == '#') {
-                let x = n * 5 + x;
-                let colour = theme::band(x as f32 / 7.0 - t * 0.8);
-                let colour = mix(colour, theme::text(), 0.3 - y as f32 * 0.1);
-                if let Some(pixel) = pixels.get_mut(y + wave).and_then(|row| row.get_mut(x)) {
+                let x = n.saturating_mul(5).saturating_add(x);
+                let colour = theme::band(num::usize_to_f32(x) / 7.0 - t * 0.8);
+                let colour = mix(colour, theme::text(), 0.3 - num::usize_to_f32(y) * 0.1);
+                let row = pixels.get_mut(y.saturating_add(wave));
+                if let Some(pixel) = row.and_then(|row| row.get_mut(x)) {
                     *pixel = Some(colour);
                 }
             }
@@ -617,7 +664,8 @@ pub fn title(buffer: &mut Buffer, area: Rect, since: Duration) {
     for (y, pair) in (0..area.height).zip(pixels.chunks(2)) {
         let [upper, lower] = pair else { continue };
         for (x, (up, low)) in (0..area.width).zip(upper.iter().zip(lower)) {
-            let Some(cell) = buffer.cell_mut((area.x + x, area.y + y)) else { continue };
+            let place = (area.x.saturating_add(x), area.y.saturating_add(y));
+            let Some(cell) = buffer.cell_mut(place) else { continue };
             match (*up, *low) {
                 (None, None) => {}
                 (Some(up), None) => {
@@ -636,7 +684,9 @@ pub fn title(buffer: &mut Buffer, area: Rect, since: Duration) {
 
 /// Confetti over `area`, `since` it was thrown. The same every time: each
 /// piece's way follows from its number.
-pub fn confetti(buffer: &mut Buffer, area: Rect, since: Duration) {
+// Keeps the picture bit for bit: a fused multiply-add rounds once where this rounds twice.
+#[allow(clippy::suboptimal_flops)]
+pub(super) fn confetti(buffer: &mut Buffer, area: Rect, since: Duration) {
     const PIECES: [&str; 8] = ["▪", "▴", "●", "◆", "▾", "■", "✦", "▬"];
     if since > PARTY {
         return;
@@ -653,12 +703,15 @@ pub fn confetti(buffer: &mut Buffer, area: Rect, since: Duration) {
             continue;
         }
         // Behind what there is to read, never over it.
-        let place = (area.x + x as u16, area.y + y as u16);
+        let place =
+            (area.x.saturating_add(num::f32_to_u16(x)), area.y.saturating_add(num::f32_to_u16(y)));
         let Some(cell) = buffer.cell_mut(place).filter(|cell| cell.symbol() == " ") else {
             continue;
         };
-        let piece = PIECES.get((n as usize + (t * 12.0) as usize) % PIECES.len());
-        let colour = mix(theme::back(), theme::hue(n as usize), left * 2.0);
+        let turn =
+            usize::try_from(n).unwrap_or_default().saturating_add(num::f32_to_usize(t * 12.0));
+        let piece = turn.checked_rem(PIECES.len()).and_then(|at| PIECES.get(at));
+        let colour = mix(theme::back(), hue(n), left * 2.0);
         cell.set_symbol(piece.copied().unwrap_or("▪")).set_fg(colour);
     }
 }

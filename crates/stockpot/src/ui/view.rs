@@ -18,7 +18,7 @@ use crate::snapshot::Snapshot;
 
 /// How something should be read at a glance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Tone {
+pub(super) enum Tone {
     /// Nothing to say about it.
     #[default]
     Plain,
@@ -32,7 +32,7 @@ pub enum Tone {
 
 /// What running something does to the machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub enum Risk {
+pub(super) enum Risk {
     /// Looks only.
     #[default]
     Reads,
@@ -44,7 +44,7 @@ pub enum Risk {
 
 /// One key and what it does, for the bottom row and the `?` page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hint {
+pub(super) struct Hint {
     /// The key or keys, as shown: `enter`, `space`, `a`.
     pub keys: &'static str,
     /// What they do, in a word or two.
@@ -52,13 +52,13 @@ pub struct Hint {
 }
 
 /// A [`Hint`].
-pub fn hint(keys: &'static str, does: impl Into<String>) -> Hint {
+pub(super) fn hint(keys: &'static str, does: impl Into<String>) -> Hint {
     Hint { keys, does: does.into() }
 }
 
 /// A command for the terminal inside the screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Run {
+pub(super) struct Run {
     /// What it is, in the person's words: "Update 6 things".
     pub title: String,
     /// The program, when it is not stockpot itself.
@@ -81,7 +81,7 @@ pub struct Run {
 
 /// A question with a yes and a no, asked before anything is changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Ask {
+pub(super) struct Ask {
     /// The question: "Run this plan?".
     pub title: String,
     /// What will happen, a line each.
@@ -98,7 +98,7 @@ pub struct Ask {
 
 /// A choice of one from a few.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Pick {
+pub(super) struct Pick {
     /// What is being chosen.
     pub title: String,
     /// The choices.
@@ -111,7 +111,7 @@ pub struct Pick {
 
 /// A line of text to type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Prompt {
+pub(super) struct Prompt {
     /// What is being asked for.
     pub title: String,
     /// A line under the field: what it is for, or an example.
@@ -125,7 +125,7 @@ pub struct Prompt {
 }
 
 /// What a view asks the screen to do.
-pub enum Act {
+pub(super) enum Act {
     /// Nothing more: the key was used.
     None,
     /// The key was not for this view; the screen may use it.
@@ -161,7 +161,7 @@ pub enum Act {
 
 /// The answer to something a view asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reply {
+pub(super) enum Reply {
     /// Yes to the [`Ask`] with this tag.
     Yes(&'static str),
     /// No to it.
@@ -175,7 +175,9 @@ pub enum Reply {
 }
 
 /// What every view is told when it draws or takes a key.
-pub struct Cx<'a> {
+// Four facts about the screen that do not depend on one another, not the states of one thing.
+#[allow(clippy::struct_excessive_bools)]
+pub(super) struct Cx<'a> {
     /// The last look at the machine: time, CI, pins, the laptop.
     pub snapshot: &'a Snapshot,
     /// Whether that look has happened yet, or `snapshot` is still empty.
@@ -195,7 +197,7 @@ pub struct Cx<'a> {
 }
 
 /// One page.
-pub trait View {
+pub(super) trait View {
     /// Its name, for the path at the top: "Updates", "PR 41".
     fn title(&self) -> String;
 

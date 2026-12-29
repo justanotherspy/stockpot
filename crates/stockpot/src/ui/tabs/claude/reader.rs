@@ -18,7 +18,7 @@ const MOST: u64 = 512 * 1024;
 const WIDE: usize = 100;
 
 /// Text under a title, to scroll and search.
-pub struct Reader {
+pub(super) struct Reader {
     title: String,
     pager: Pager,
     /// Sentences that are folded at words to the width they are drawn in.
@@ -31,14 +31,14 @@ pub struct Reader {
 impl Reader {
     /// A page of these lines. `lines` are drawn as they are: pass what came
     /// from outside through [`plain`] first.
-    pub fn new(title: impl Into<String>, lines: Vec<Line<'static>>) -> Self {
+    pub(super) fn new(title: impl Into<String>, lines: Vec<Line<'static>>) -> Self {
         Self { title: title.into(), pager: Pager::new(lines), sentences: Vec::new(), folded: 0 }
     }
 
     /// A page of sentences: a heading in bold where a line ends in a colon,
     /// the rest folded at words to the width of the page. A line that
     /// starts with spaces keeps them on every row it is folded into.
-    pub fn of(title: impl Into<String>, lines: &[String]) -> Self {
+    pub(super) fn of(title: impl Into<String>, lines: &[String]) -> Self {
         let mut page = Self::new(title, Vec::new());
         page.sentences = lines.to_vec();
         page.fold_to(WIDE);
@@ -74,7 +74,7 @@ impl Reader {
     /// # Errors
     ///
     /// A sentence when the file cannot be read as text.
-    pub fn file(title: impl Into<String>, path: &std::path::Path) -> Result<Self, String> {
+    pub(super) fn file(title: impl Into<String>, path: &std::path::Path) -> Result<Self, String> {
         use std::io::Read as _;
         let file = std::fs::File::open(path).map_err(|e| format!("cannot be opened: {e}"))?;
         if !file.metadata().is_ok_and(|about| about.is_file()) {
@@ -94,7 +94,7 @@ impl Reader {
 
     /// What the page says, without its colours.
     #[cfg(test)]
-    pub fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         self.pager.text()
     }
 }

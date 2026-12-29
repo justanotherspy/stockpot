@@ -29,14 +29,14 @@ use serde_json::{Map, Value, json};
 use crate::{TOOLS, snapshot};
 
 /// The plugin, as Claude Code names it.
-pub const PLUGIN: &str = "stockpot@justanotherspy";
+pub(crate) const PLUGIN: &str = "stockpot@justanotherspy";
 
 /// The marketplace the plugin comes from, and where Claude Code fetches it.
 const MARKETPLACE: &str = "justanotherspy";
 const MARKETPLACE_SOURCE: &str = "justanotherspy/claude-plugins";
 
 /// The oldest Claude Code the plugin is for.
-pub const PLUGIN_NEEDS: [u32; 3] = [2, 1, 347];
+pub(crate) const PLUGIN_NEEDS: [u32; 3] = [2, 1, 347];
 
 /// The name the MCP server is registered under.
 const MCP_NAME: &str = "stockpot";
@@ -59,8 +59,10 @@ const HOOKS: [(&str, &str, &str); 6] = [
 const WATCH: &str = "watch";
 
 /// What was asked for on the command line.
+// One bool for each flag of `stockpot setup`: they are the command line, not a state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Options {
+pub(crate) struct Options {
     /// The settings file, when it is not Claude Code's own.
     pub settings: Option<PathBuf>,
     /// Take the wiring out instead of putting it in.
@@ -96,7 +98,7 @@ impl Options {
 
 /// Everything setup looks at, handed in so that a test can make its own.
 #[derive(Debug, Clone)]
-pub struct Scene {
+pub(crate) struct Scene {
     /// Where Claude Code keeps its files, the project, `PATH` and `claude`.
     pub roots: Roots,
     /// The settings file the hooks and the status line go in.
@@ -118,7 +120,7 @@ impl Scene {
     ///
     /// When there is no home directory to find Claude Code's files under,
     /// or this binary cannot say where it is.
-    pub fn from_process(settings: Option<PathBuf>) -> Result<Self> {
+    pub(crate) fn from_process(settings: Option<PathBuf>) -> Result<Self> {
         Self::of(Roots::from_env(None)?, settings)
     }
 
@@ -129,7 +131,7 @@ impl Scene {
     /// # Errors
     ///
     /// When this binary cannot say where it is, or no settings file is known.
-    pub fn of(roots: Roots, settings: Option<PathBuf>) -> Result<Self> {
+    pub(crate) fn of(roots: Roots, settings: Option<PathBuf>) -> Result<Self> {
         let exe = std::env::current_exe()
             .and_then(|path| path.canonicalize())
             .map_err(|e| eyre!("cannot tell where this binary is: {e}"))?;
@@ -221,7 +223,7 @@ fn shown(path: &Path, roots: &Roots) -> String {
 
 /// Which of the two ways keeps the time and watches CI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
+pub(crate) enum Way {
     /// The stockpot plugin, installed and on.
     Plugin,
     /// The classic hooks, in the settings file.
@@ -230,7 +232,7 @@ pub enum Way {
 
 /// How one line of the checklist stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
+pub(crate) enum State {
     /// In place.
     Done,
     /// Not in place, and `--apply` would do it.
@@ -243,7 +245,7 @@ pub enum State {
 
 /// One line of the checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Item {
+pub(crate) struct Item {
     /// A short name that stays the same: `binary`, `claude`, `time`,
     /// `line`, `mcp`, `token`.
     pub key: &'static str,
@@ -260,7 +262,7 @@ pub struct Item {
 }
 
 impl Item {
-    fn new(key: &'static str, name: &'static str, about: &'static str) -> Self {
+    const fn new(key: &'static str, name: &'static str, about: &'static str) -> Self {
         Self { key, name, state: State::Done, detail: String::new(), would: Vec::new(), about }
     }
 
@@ -312,7 +314,7 @@ fn clip(line: &str) -> String {
 
 /// What a look found: the checklist, and the steps that would finish it.
 #[derive(Debug, Clone)]
-pub struct Survey {
+pub(crate) struct Survey {
     /// The way the time is kept, as found or as planned.
     pub way: Way,
     /// Why that way.
@@ -338,19 +340,19 @@ impl Survey {
 
     /// How many lines `--apply` would put in place.
     #[must_use]
-    pub fn missing(&self) -> usize {
+    pub(crate) fn missing(&self) -> usize {
         self.items.iter().filter(|item| item.state == State::Missing).count()
     }
 
     /// How many lines only you can put in place.
     #[must_use]
-    pub fn by_hand(&self) -> usize {
+    pub(crate) fn by_hand(&self) -> usize {
         self.items.iter().filter(|item| item.state == State::ByHand).count()
     }
 
     /// The steps as a plan the pantry can carry out.
     #[must_use]
-    pub fn plan(&self) -> Plan {
+    pub(crate) fn plan(&self) -> Plan {
         Plan { changes: Vec::new(), steps: self.steps.clone() }
     }
 }
@@ -364,13 +366,15 @@ const ABOUT_TOKEN: &str = "shuck reads CI runs and reviews from GitHub, and need
 
 /// Looks at the scene, and plans.
 #[must_use]
-pub fn look(scene: &Scene, options: &Options) -> Survey {
+pub(crate) fn look(scene: &Scene, options: &Options) -> Survey {
     survey(scene, &pantry::inventory(&scene.roots), options)
 }
 
 /// The checklist and the plan for what a look found.
+// The checklist from top to bottom: each item's steps depend on the drafts the one before left.
+#[allow(clippy::too_many_lines)]
 #[must_use]
-pub fn survey(scene: &Scene, inventory: &Inventory, options: &Options) -> Survey {
+pub(crate) fn survey(scene: &Scene, inventory: &Inventory, options: &Options) -> Survey {
     if options.remove {
         return removal(scene, inventory);
     }
@@ -479,8 +483,7 @@ pub fn survey(scene: &Scene, inventory: &Inventory, options: &Options) -> Survey
         .as_ref()
         .and_then(|doc| doc.pointer("/statusLine/command"))
         .and_then(Value::as_str)
-        .map(one_line)
-        .unwrap_or_default();
+        .map_or_default(one_line);
     let line = Item::new("line", "Status line", ABOUT_LINE);
     let line = match kept {
         Some(why) => line.is(State::Optional, why).by_hand([format!(
@@ -585,7 +588,7 @@ fn switch(
 }
 
 /// A step that never acts: it says why nothing can be done.
-fn refused(title: String, why: String) -> Step {
+const fn refused(title: String, why: String) -> Step {
     Step {
         change: 0,
         title,
@@ -696,10 +699,10 @@ fn mcp_item(
     let by_hand = format!("claude mcp add --scope user {MCP_NAME} -- {} mcp", quote(&program));
     match (there, way) {
         (Some(server), _) if server.state == McpState::On => {
-            let from = match &server.source.plugin {
-                Some(plugin) => format!("the plugin {plugin} brings it"),
-                None => format!("registered in the {} scope", server.source.scope),
-            };
+            let from = server.source.plugin.as_ref().map_or_else(
+                || format!("registered in the {} scope", server.source.scope),
+                |plugin| format!("the plugin {plugin} brings it"),
+            );
             (item.is(State::Done, format!("`{}` is on: {from}.", server.target)), Vec::new())
         }
         (Some(server), _) => (
@@ -856,7 +859,7 @@ fn removal(scene: &Scene, inventory: &Inventory) -> Survey {
 ///
 /// When there is nowhere to look, the answer cannot be written, or a plan
 /// that was to be carried out is refused or fails.
-pub fn run(options: &Options) -> Result<()> {
+pub(crate) fn run(options: &Options) -> Result<()> {
     let scene = Scene::from_process(options.settings.clone())?;
     act(&scene, options, &mut std::io::stdout().lock())
 }
@@ -866,7 +869,7 @@ pub fn run(options: &Options) -> Result<()> {
 /// # Errors
 ///
 /// As [`run`].
-pub fn act(scene: &Scene, options: &Options, out: &mut impl Write) -> Result<()> {
+pub(crate) fn act(scene: &Scene, options: &Options, out: &mut impl Write) -> Result<()> {
     let found = look(scene, options);
     print(&found, options, out)?;
     if !options.apply {
@@ -977,7 +980,7 @@ fn print(found: &Survey, options: &Options, out: &mut impl Write) -> Result<()> 
             one_line(why)
         )?,
         (None, 0) if options.remove => {
-            writeln!(out, "Nothing of stockpot's is wired. Nothing to do.")?
+            writeln!(out, "Nothing of stockpot's is wired. Nothing to do.")?;
         }
         (None, 0) => writeln!(out, "Everything --apply does is in place. Nothing to do.{hand}")?,
         (None, 1) => writeln!(out, "1 step to do: {command}{hand}")?,
@@ -991,7 +994,7 @@ fn print(found: &Survey, options: &Options, out: &mut impl Write) -> Result<()> 
 /// # Errors
 ///
 /// When the file cannot be read, is not JSON, or is not an object.
-pub fn read(path: &Path) -> Result<Value> {
+pub(crate) fn read(path: &Path) -> Result<Value> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -1087,7 +1090,7 @@ fn is_stockpot(name: &str) -> bool {
 }
 
 /// Whether a command runs this program.
-pub fn runs_us(command: &str) -> bool {
+pub(crate) fn runs_us(command: &str) -> bool {
     is_stockpot(split_command(command).0)
 }
 
@@ -1106,6 +1109,8 @@ fn is_our_hook(command: &str) -> bool {
 /// comment (`#`), a substitution (`$(`, `${`, a backtick), a backslash, a
 /// bracket or a here-document. Cutting such a line in two would turn text
 /// that never ran into a command that does.
+// One arm for each rule, in the order a shell reads a line: two merged would hide one.
+#[allow(clippy::match_same_arms)]
 fn split_first(line: &str) -> Option<(&str, &str)> {
     let mut quote = None;
     let mut before = ' ';
@@ -1319,7 +1324,7 @@ fn drop_hooks(
 
 /// How many hook commands in these settings run stockpot.
 #[must_use]
-pub fn ours(settings: &Value) -> usize {
+pub(crate) fn ours(settings: &Value) -> usize {
     settings
         .get("hooks")
         .and_then(Value::as_object)
@@ -1517,7 +1522,7 @@ mod tests {
         assert_eq!(s["statusLine"]["command"], "stockpot line");
         assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "stockpot hook stop");
         assert_eq!(s["hooks"].as_object().unwrap().len(), 5);
-        assert!(notes.is_empty());
+        assert_eq!(notes, Vec::<String>::new());
     }
 
     #[test]

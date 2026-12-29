@@ -2,11 +2,11 @@
 //! a list with a cursor, a line of text, text to read, a plan to tick,
 //! pages side by side, and something looked up in the background.
 
-pub mod draw;
-pub mod input;
-pub mod pager;
-pub mod plan;
-pub mod rows;
-pub mod sections;
-pub mod task;
-pub mod text;
+pub(super) mod draw;
+pub(super) mod input;
+pub(super) mod pager;
+pub(super) mod plan;
+pub(super) mod rows;
+pub(super) mod sections;
+pub(super) mod task;
+pub(super) mod text;

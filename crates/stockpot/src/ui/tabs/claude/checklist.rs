@@ -32,7 +32,7 @@ const ASK: &str = "claude.setup.ask";
 const RUN: &str = "claude.setup.run";
 
 /// The checklist and the doctor's findings, as one list.
-pub struct Checklist {
+pub(super) struct Checklist {
     shared: Handle,
     rows: Rows,
     list: Rect,
@@ -110,7 +110,7 @@ fn shown(stock: &Stock) -> Vec<Shown> {
 
 impl Checklist {
     /// The part, on the tab's shared look.
-    pub fn new(shared: Handle) -> Self {
+    pub(super) fn new(shared: Handle) -> Self {
         Self { shared, rows: Rows::default(), list: Rect::ZERO }
     }
 
@@ -197,17 +197,17 @@ impl View for Checklist {
         self.rows.fit(rows.len());
         let (name, rest) = top(area, 2);
         let items = stock.survey.items.len();
-        let open = stock.survey.missing() + stock.survey.by_hand();
+        let open = stock.survey.missing().saturating_add(stock.survey.by_hand());
         let mut title = heading("  is claude code set up?");
         title.spans.push(match (open, stock.survey.missing()) {
             (0, _) => toned("  yes, all of it. Nothing to do here", Tone::Good),
             (_, 0) => faint(format!(
                 "  {} of {items} in place, the rest is yours",
-                items - open.min(items)
+                items.saturating_sub(open)
             )),
             _ => faint(format!(
                 "  {} of {items} in place · a sets up the rest",
-                items - open.min(items)
+                items.saturating_sub(open)
             )),
         });
         if shared.running() {
@@ -330,7 +330,7 @@ impl View for Checklist {
     fn badge(&self, _cx: &Cx<'_>) -> Option<(String, Tone)> {
         let shared = self.shared.borrow();
         let stock = shared.stock()?;
-        let open = stock.survey.missing() + stock.survey.by_hand();
+        let open = stock.survey.missing().saturating_add(stock.survey.by_hand());
         if open > 0 {
             return Some((open.to_string(), Tone::Warn));
         }
@@ -477,7 +477,7 @@ mod tests {
         let kitchen = Kitchen::empty();
         let mut stock = kitchen.stock();
         let why = stock.survey.why.clone();
-        assert!(!why.is_empty());
+        assert_ne!(why, "");
         let at = stock.survey.items.iter().position(|item| item.key == "time").unwrap();
         // The row says it itself while there is something to do.
         let more = shown(&stock)[at].more.join("\n");

@@ -18,10 +18,10 @@ use crate::ui::{
 };
 
 /// The updates, as a kind of plan.
-pub struct Updates;
+pub(super) struct Updates;
 
 /// What a bare run would do with each module. Reads only.
-pub fn look() -> Look<Vec<PlanItem>> {
+pub(super) fn look() -> Look<Vec<PlanItem>> {
     if !devup::supported() {
         return Look::Elsewhere;
     }
@@ -101,8 +101,7 @@ impl Kind for Updates {
         found
             .iter()
             .find(|item| item.name == id)
-            .map(|item| vec![plain(&item.description), runs(item), stands(item)])
-            .unwrap_or_default()
+            .map_or_default(|item| vec![plain(&item.description), runs(item), stands(item)])
     }
 
     fn ask(found: &Self::Found, list: &PlanList) -> Ask {
@@ -251,7 +250,7 @@ fn stands(item: &PlanItem) -> String {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::{
@@ -287,7 +286,7 @@ pub mod tests {
     }
 
     /// A plan with one of everything: fresh, due with and without sudo, missing.
-    pub fn plan() -> Vec<PlanItem> {
+    pub(crate) fn plan() -> Vec<PlanItem> {
         vec![
             PlanItem {
                 age_seconds: Some(3 * 3600),
@@ -392,7 +391,7 @@ pub mod tests {
         let hot = PlanItem { age_seconds: Some(4), ..item("rustup", PlanState::Due) };
         assert_eq!(due(&hot).right, "checked just now");
         assert_eq!(stands(&hot), "Checked on every run. It was last checked just now.");
-        assert!(about("nope").is_empty());
+        assert_eq!(about("nope"), Vec::<String>::new());
     }
 
     #[test]

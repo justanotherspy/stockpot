@@ -14,7 +14,7 @@ const DRAWN: Duration = Duration::from_millis(1500);
 
 /// How old a look may get before the next one starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pace {
+pub(crate) struct Pace {
     /// While its page is on the screen.
     pub in_sight: Duration,
     /// Otherwise, for the badge on the tab.
@@ -22,7 +22,7 @@ pub struct Pace {
 }
 
 /// What one way of looking last found, and when to look again.
-pub struct Watch<T> {
+pub(crate) struct Watch<T> {
     look: Arc<dyn Fn() -> T + Send + Sync>,
     pace: Pace,
     task: Task<T>,
@@ -32,34 +32,34 @@ pub struct Watch<T> {
 
 impl<T: Send + 'static> Watch<T> {
     /// A watch that has not looked yet. `look` only reads.
-    pub fn new(pace: Pace, look: impl Fn() -> T + Send + Sync + 'static) -> Self {
+    pub(crate) fn new(pace: Pace, look: impl Fn() -> T + Send + Sync + 'static) -> Self {
         Self { look: Arc::new(look), pace, task: Task::default(), drawn: None, armed: false }
     }
 
     /// What the last look found.
-    pub const fn get(&self) -> Option<&T> {
+    pub(crate) const fn get(&self) -> Option<&T> {
         self.task.get()
     }
 
     /// The page was drawn: it is in sight.
-    pub fn drawn(&mut self) {
+    pub(crate) fn drawn(&mut self) {
         self.drawn = Some(Instant::now());
     }
 
     /// Whether the page was drawn a moment ago.
-    pub fn in_sight(&self) -> bool {
+    pub(crate) fn in_sight(&self) -> bool {
         self.drawn.is_some_and(|at| at.elapsed() < DRAWN)
     }
 
     /// The page came into sight: look, unless a look is fresh.
-    pub fn shown(&mut self) {
+    pub(crate) fn shown(&mut self) {
         self.armed = true;
         self.drawn();
         self.refresh(self.pace.in_sight);
     }
 
     /// Looks now, whatever is known: something was just changed.
-    pub fn again(&mut self) {
+    pub(crate) fn again(&mut self) {
         self.armed = true;
         let look = Arc::clone(&self.look);
         self.task.start(move || look());
@@ -72,7 +72,7 @@ impl<T: Send + 'static> Watch<T> {
 
     /// Takes in a look that came back and starts the next one when it is
     /// due. Whether there is news to draw.
-    pub fn tick(&mut self) -> bool {
+    pub(crate) fn tick(&mut self) -> bool {
         let news = self.task.poll();
         if self.armed {
             self.refresh(if self.in_sight() { self.pace.in_sight } else { self.pace.out_of_sight });
@@ -82,7 +82,11 @@ impl<T: Send + 'static> Watch<T> {
 
     /// A watch that holds `value` as if it had just found it, for tests.
     #[cfg(test)]
-    pub fn holding(pace: Pace, look: impl Fn() -> T + Send + Sync + 'static, value: T) -> Self {
+    pub(crate) fn holding(
+        pace: Pace,
+        look: impl Fn() -> T + Send + Sync + 'static,
+        value: T,
+    ) -> Self {
         let mut watch = Self::new(pace, look);
         watch.task.start(move || value);
         while !watch.task.poll() {
@@ -93,7 +97,7 @@ impl<T: Send + 'static> Watch<T> {
 
     /// A watch that has already looked, for tests.
     #[cfg(test)]
-    pub fn looked(pace: Pace, look: impl Fn() -> T + Send + Sync + 'static) -> Self {
+    pub(crate) fn looked(pace: Pace, look: impl Fn() -> T + Send + Sync + 'static) -> Self {
         let value = look();
         Self::holding(pace, look, value)
     }
@@ -111,7 +115,8 @@ mod tests {
     fn counting() -> (Arc<AtomicUsize>, impl Fn() -> usize + Send + Sync + 'static) {
         let count = Arc::new(AtomicUsize::new(0));
         let inner = Arc::clone(&count);
-        (count, move || inner.fetch_add(1, Ordering::SeqCst) + 1)
+        // The count after this look, as `fetch_add` left it.
+        (count, move || inner.fetch_add(1, Ordering::SeqCst).wrapping_add(1))
     }
 
     fn settle(watch: &mut Watch<usize>) {

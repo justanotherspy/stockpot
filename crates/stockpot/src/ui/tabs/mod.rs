@@ -4,40 +4,40 @@
 //! A tab is a stack of pages. This file only says which tabs there are; a
 //! tab's own pages live in the file named after it.
 
-pub mod backups;
-pub mod claude;
-pub mod drops;
-pub mod hardware;
-pub mod home;
-pub mod menu;
-pub mod repos;
-pub mod software;
-pub mod station;
-pub mod time;
+pub(super) mod backups;
+pub(super) mod claude;
+pub(super) mod drops;
+pub(super) mod hardware;
+pub(super) mod home;
+pub(super) mod menu;
+pub(super) mod repos;
+pub(super) mod software;
+pub(super) mod station;
+pub(super) mod time;
 
 use super::view::{Cx, Tone, View};
 
 /// The id of the tab that says what needs you.
-pub const HOME: &str = "home";
+pub(super) const HOME: &str = "home";
 /// The id of the tab for what is installed.
-pub const SOFTWARE: &str = "software";
+pub(super) const SOFTWARE: &str = "software";
 /// The id of the tab for firmware and devices.
-pub const HARDWARE: &str = "hardware";
+pub(super) const HARDWARE: &str = "hardware";
 /// The id of the tab for backups.
-pub const BACKUPS: &str = "backups";
+pub(super) const BACKUPS: &str = "backups";
 /// The id of the tab for how the machine is set up.
-pub const STATION: &str = "station";
+pub(super) const STATION: &str = "station";
 /// The id of the tab for how Claude Code is set up.
-pub const CLAUDE: &str = "claude";
+pub(super) const CLAUDE: &str = "claude";
 /// The id of the tab for repositories.
-pub const REPOS: &str = "repos";
+pub(super) const REPOS: &str = "repos";
 /// The id of the tab for time.
-pub const TIME: &str = "time";
+pub(super) const TIME: &str = "time";
 /// The id of the tab for dead drops.
-pub const DROPS: &str = "drops";
+pub(super) const DROPS: &str = "drops";
 
 /// One tab.
-pub struct Tab {
+pub(super) struct Tab {
     /// What code calls it, and `stockpot ui <id>`.
     pub id: &'static str,
     /// What the tab bar calls it.
@@ -54,7 +54,7 @@ pub struct Tab {
 
 impl Tab {
     /// Whether it goes by `name`: its id, its name, or a command that lives there.
-    pub fn answers_to(&self, name: &str) -> bool {
+    pub(super) fn answers_to(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         self.id == name
             || self.name.to_lowercase() == name
@@ -63,13 +63,13 @@ impl Tab {
     }
 
     /// A small mark for the tab bar: how much there wants attention.
-    pub fn badge(&self, cx: &Cx<'_>) -> Option<(String, Tone)> {
+    pub(super) fn badge(&self, cx: &Cx<'_>) -> Option<(String, Tone)> {
         self.stack.first().and_then(|page| page.badge(cx))
     }
 }
 
 /// Every tab, in the order of the number keys.
-pub fn all() -> Vec<Tab> {
+pub(super) fn all() -> Vec<Tab> {
     vec![
         Tab {
             id: HOME,
@@ -160,13 +160,13 @@ pub fn all() -> Vec<Tab> {
 }
 
 /// The number of the tab that answers to `name`.
-pub fn named(tabs: &[Tab], name: &str) -> Option<usize> {
+pub(super) fn named(tabs: &[Tab], name: &str) -> Option<usize> {
     tabs.iter().position(|tab| tab.answers_to(name))
 }
 
 /// What a page is told in a test: a look that has happened, nothing running.
 #[cfg(test)]
-pub fn test_cx(snapshot: &crate::snapshot::Snapshot) -> Cx<'_> {
+pub(super) fn test_cx(snapshot: &crate::snapshot::Snapshot) -> Cx<'_> {
     Cx {
         snapshot,
         looked: true,
@@ -279,7 +279,7 @@ mod tests {
                     let Some(page) = tab.stack.first_mut() else { continue };
                     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                     terminal.draw(|f| page.draw(f, f.area(), &cx)).unwrap();
-                    assert!(!page.title().is_empty());
+                    assert_ne!(page.title(), "");
                     let _ = page.hints(&cx);
                     let _ = tab.badge(&cx);
                 }

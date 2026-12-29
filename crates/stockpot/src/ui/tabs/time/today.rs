@@ -40,19 +40,19 @@ const RESET: &str = "time.today.reset";
 const WORD: &str = "reset";
 
 /// The day so far.
-pub struct Today {
+pub(super) struct Today {
     watch: Watch,
 }
 
 impl Today {
     /// The page over `source`.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         Self { watch: Watch::new(source) }
     }
 
     /// The page over a look already taken, for tests.
     #[cfg(test)]
-    pub fn looked(source: Source) -> Self {
+    pub(super) fn looked(source: Source) -> Self {
         Self { watch: Watch::looked(source) }
     }
 
@@ -144,7 +144,7 @@ fn reset_ask(day: &Day, backend: &Backend) -> Ask {
 }
 
 /// An hour of the day as a clock shows it.
-pub fn hour(hour: i64) -> String {
+pub(super) fn hour(hour: i64) -> String {
     format!("{:02}:00", hour.clamp(0, 23))
 }
 
@@ -167,8 +167,7 @@ fn next_words(day: &Day) -> String {
 fn date_words(date: &str) -> String {
     date.parse::<jiff::civil::Date>()
         .ok()
-        .map(|date| date.strftime("%a %-d %b").to_string())
-        .unwrap_or_default()
+        .map_or_default(|date| date.strftime("%a %-d %b").to_string())
 }
 
 /// The mark for the tab: the day's total once it is past the last nudge, or
@@ -273,7 +272,8 @@ fn lines(
         part(both, "you and agents at once", day.both),
         part(agents, "only agents", day.only_agents),
     ];
-    let one_line: usize = split.iter().map(|part| super::shapes::width_of(part) + 3).sum();
+    let one_line: usize =
+        split.iter().map(|part| super::shapes::width_of(part).saturating_add(3)).sum();
     if one_line <= width {
         let mut spans = Vec::new();
         for part in split {
@@ -354,7 +354,10 @@ impl View for Today {
             width,
             [you, agents],
         );
-        if roomy && !strip.is_empty() && shown.len() + 1 + strip.len() < room {
+        if roomy
+            && !strip.is_empty()
+            && shown.len().saturating_add(1).saturating_add(strip.len()) < room
+        {
             shown.push(Line::default());
             shown.extend(strip);
         }
@@ -641,7 +644,7 @@ mod tests {
         // Paused, with each thing the next nudge can be.
         day.paused = true;
         for (next, total) in [(Some(690), 700.0), (Some(720), 700.0), (None, 700.0)] {
-            let day = Day { next, total, ..day.clone() };
+            let day = Day { total, next, ..day.clone() };
             let ask = pause_ask(&day, 2);
             assert!(fits(&ask.lines), "{:?}", ask.lines);
             assert!(!ask.lines[1].ends_with(".."), "{:?}", ask.lines);

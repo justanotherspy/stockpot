@@ -4,7 +4,7 @@
 //! The page only reads. `a` asks, and a yes runs `stockpot freeze --apply`
 //! in the terminal inside the screen, where the passphrase is typed.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt::Write as _, path::PathBuf, sync::Arc, time::Duration};
 
 use freezer::{BackupPlan, Freeze, Health, Last, Place};
 use ratatui::{
@@ -44,7 +44,7 @@ const FORGOT: &str = "backups.backup.forgot";
 const FRESH: Duration = Duration::from_secs(60);
 
 /// The page.
-pub struct Backup {
+pub(super) struct Backup {
     source: Arc<dyn Freezer>,
     last: Task<Last>,
     plan: Task<Result<BackupPlan, String>>,
@@ -58,7 +58,7 @@ pub struct Backup {
 
 impl Backup {
     /// The page over `source`. Nothing is looked at until it is shown.
-    pub fn new(source: Arc<dyn Freezer>) -> Self {
+    pub(super) fn new(source: Arc<dyn Freezer>) -> Self {
         Self {
             source,
             last: Task::default(),
@@ -150,13 +150,16 @@ impl Backup {
         let mut names: Vec<String> = chosen.iter().map(|step| step.name.clone()).collect();
         names.extend(plan.include.iter().map(|path| plain(path)));
         // What a group only makes when the backup starts is in no count.
-        let also: String = plan
+        let also = plan
             .groups
             .iter()
             .filter(|group| chosen.iter().any(|step| step.id == group.name))
             .filter_map(|group| group.also.as_deref())
-            .map(|also| format!(" And {}.", plain(also)))
-            .collect();
+            .fold(String::new(), |mut all, also| {
+                // Writing into a `String` cannot fail.
+                let _ = write!(all, " And {}.", plain(also));
+                all
+            });
         // "new: the first backup makes it" has a colon of its own.
         let place = plain(&plan.place.words()).replacen(": ", ", ", 1);
         let mut lines = vec![
@@ -277,14 +280,14 @@ impl Backup {
         };
         let mut wher = format!("{} ({})", plain(&plan.to), plain(&plan.place.words()));
         if let Some(free) = plan.free.filter(|_| plan.place.usable()) {
-            wher.push_str(&format!(", {} free", freezer::size(free)));
+            let _ = write!(wher, ", {} free", freezer::size(free));
         }
         lines.extend(told("Where", &wher, place, width, 3));
 
         let mut words = plain(&plan.passphrase.words);
         match &plan.passphrase.keyring {
             Some(keyring) if self.keep => {
-                words.push_str(&format!(", then kept in {} (s undoes that)", plain(keyring)));
+                let _ = write!(words, ", then kept in {} (s undoes that)", plain(keyring));
             }
             Some(_) if plan.passphrase.kept => words.push_str(" (s forgets it)"),
             Some(_) => words.push_str(" (s has the keyring keep it)"),
@@ -327,7 +330,7 @@ fn some(paths: &[String]) -> String {
     const NAMED: usize = 3;
     let mut text = paths.iter().take(NAMED).map(|path| plain(path)).collect::<Vec<_>>().join(", ");
     if paths.len() > NAMED {
-        text.push_str(&format!(" and {} more", paths.len() - NAMED));
+        let _ = write!(text, " and {} more", paths.len().saturating_sub(NAMED));
     }
     text
 }
@@ -596,7 +599,7 @@ mod tests {
 
     fn page(fake: Fake) -> (Backup, Arc<Fake>) {
         let fake = Arc::new(fake);
-        (Backup::new(Arc::clone(&fake) as Arc<dyn Freezer>), fake)
+        (Backup::new(Arc::<Fake>::clone(&fake)), fake)
     }
 
     fn ready(fake: Fake, cx: &Cx<'_>) -> (Backup, Arc<Fake>) {
@@ -800,7 +803,7 @@ mod tests {
         let (mut page, _) = ready(Fake { plan: Some(fake::plan()), ..Fake::default() }, &cx);
         press(&mut page, &cx, KeyCode::Char('*'));
         press(&mut page, &cx, KeyCode::Char('*'));
-        assert!(page.groups.chosen().is_empty());
+        assert_eq!(page.groups.chosen(), Vec::<&Step>::new());
         assert!(matches!(press(&mut page, &cx, KeyCode::Char('a')), Act::Say(_, Tone::Warn)));
 
         let (mut page, _) = ready(Fake::default(), &cx);

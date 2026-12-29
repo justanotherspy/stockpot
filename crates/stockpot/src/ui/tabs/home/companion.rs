@@ -16,6 +16,7 @@ use ratatui::{
 use sous::{Ci, Colour, Facts, Mood, Place, Seed, Sous, Today};
 
 use crate::{
+    num,
     snapshot::{Day, Snapshot},
     theme,
     ui::{
@@ -29,18 +30,18 @@ use crate::{
 
 /// How many columns the sous takes when it is drawn whole and has all the
 /// room it likes: its words, a gap, the sprite and a margin.
-pub const CORNER: u16 = 46;
+pub(super) const CORNER: u16 = 46;
 
 /// The fewest columns it can stand in with its words beside it. With less,
 /// they would be a column of single ones.
-pub const NARROW: u16 = 36;
+pub(super) const NARROW: u16 = 36;
 
 /// How many columns it stands in without its words: a gap, the sprite and a
 /// margin.
-pub const ALONE: u16 = 15;
+pub(super) const ALONE: u16 = 15;
 
 /// How many rows the sous takes when it stands.
-pub const TALL: u16 = 4;
+pub(super) const TALL: u16 = 4;
 
 /// The fewest cells worth saying anything in.
 const WORTH: usize = 12;
@@ -50,7 +51,7 @@ const AGAIN: Duration = Duration::from_secs(60);
 
 /// The colour a sous's colour is on the screen: the theme's hue in that slot,
 /// so that it changes with the theme like everything else.
-pub fn paint(colour: Colour) -> Color {
+pub(super) fn paint(colour: Colour) -> Color {
     match colour {
         Colour::Paprika => theme::hue(0),
         Colour::Blueberry => theme::hue(1),
@@ -64,13 +65,8 @@ pub fn paint(colour: Colour) -> Color {
 }
 
 /// Whole minutes out of a count that may be anything.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "checked to be finite, positive and small first"
-)]
 fn whole(minutes: f64) -> u32 {
-    if minutes.is_finite() && minutes > 0.0 { minutes.min(100_000.0) as u32 } else { 0 }
+    if minutes.is_finite() && minutes > 0.0 { num::f64_to_u32(minutes.min(100_000.0)) } else { 0 }
 }
 
 /// How many days before today went by without work, when the week shows a
@@ -99,7 +95,7 @@ fn folded(text: &str, width: usize, rows: usize) -> Vec<String> {
 
 /// What the snapshot tells a sous about the day. Before the first look
 /// nothing is known but the hour.
-pub fn facts(snapshot: &Snapshot, looked: bool, hour: u8) -> Facts {
+pub(super) fn facts(snapshot: &Snapshot, looked: bool, hour: u8) -> Facts {
     if !looked {
         return Facts { hour, ..Facts::default() };
     }
@@ -121,7 +117,7 @@ pub fn facts(snapshot: &Snapshot, looked: bool, hour: u8) -> Facts {
 }
 
 /// This machine's sous, and the time of day as it was last read.
-pub struct Companion {
+pub(super) struct Companion {
     place: Place,
     clock: fn() -> Today,
     /// The sous, as its file last said.
@@ -146,23 +142,23 @@ impl Default for Companion {
 
 impl Companion {
     /// The sous of `place`, with `clock` to tell the time by.
-    pub fn at(place: Place, clock: fn() -> Today) -> Self {
+    pub(super) fn at(place: Place, clock: fn() -> Today) -> Self {
         Self { sous: Sous::load(&place), today: clock(), place, clock, read: Duration::ZERO }
     }
 
     /// Another hold on the same sous, for a page of its own.
-    pub fn again(&self) -> Self {
+    pub(super) fn again(&self) -> Self {
         Self::at(self.place.clone(), self.clock)
     }
 
     /// Reads the file and the clock again.
-    pub fn look(&mut self) {
+    pub(super) fn look(&mut self) {
         self.sous = Sous::load(&self.place);
         self.today = (self.clock)();
     }
 
     /// Reads them again if it has been a while. Whether anything changed.
-    pub fn keep_up(&mut self, cx: &Cx<'_>) -> bool {
+    pub(super) fn keep_up(&mut self, cx: &Cx<'_>) -> bool {
         if cx.clock.saturating_sub(self.read) < AGAIN {
             return false;
         }
@@ -173,30 +169,30 @@ impl Companion {
     }
 
     /// How it feels about what the screen knows.
-    pub fn mood(&self, cx: &Cx<'_>) -> Mood {
+    pub(super) fn mood(&self, cx: &Cx<'_>) -> Mood {
         self.sous.mood(&facts(cx.snapshot, cx.looked, self.today.hour))
     }
 
     /// The frame to draw now: it moves a little, unless motion is off.
-    pub fn pose(&self, cx: &Cx<'_>) -> sous::Frame {
+    pub(super) fn pose(&self, cx: &Cx<'_>) -> sous::Frame {
         let mood = self.mood(cx);
         if cx.motion { mood.pose(cx.clock) } else { mood.frame() }
     }
 
     /// What it has to say now. Empty for a quiet sous.
-    pub fn line(&self, cx: &Cx<'_>) -> &'static str {
+    pub(super) fn line(&self, cx: &Cx<'_>) -> &'static str {
         self.sous.line(self.mood(cx), &self.today)
     }
 
     /// The sprite's rows, in its colour.
-    pub fn sprite(&self, cx: &Cx<'_>) -> Vec<Line<'static>> {
+    pub(super) fn sprite(&self, cx: &Cx<'_>) -> Vec<Line<'static>> {
         let drawn = self.sous.sprite(self.pose(cx));
         let style = Style::new().fg(paint(drawn.colour));
         drawn.lines.into_iter().map(|row| Line::from(Span::styled(row, style))).collect()
     }
 
     /// The face, in its colour.
-    pub fn face(&self, cx: &Cx<'_>) -> Span<'static> {
+    pub(super) fn face(&self, cx: &Cx<'_>) -> Span<'static> {
         let drawn = self.sous.face(self.pose(cx));
         Span::styled(drawn.lines.concat(), Style::new().fg(paint(drawn.colour)))
     }
@@ -205,7 +201,7 @@ impl Companion {
     /// right, and to its left its name, its mood and what it says, when
     /// `area` is [`NARROW`] or wider. In [`ALONE`] columns it is the sprite
     /// alone. Gives back where the sprite went, for the mouse.
-    pub fn whole(&self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) -> Rect {
+    pub(super) fn whole(&self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) -> Rect {
         let wide = u16::try_from(sous::sprite::WIDTH).unwrap_or(11).min(area.width);
         let sprite = Rect {
             x: area.right().saturating_sub(wide.saturating_add(2)).max(area.x),
@@ -238,7 +234,7 @@ impl Companion {
 
     /// What it says, on one row of at most `room` cells. Nothing when it is
     /// quiet, or when there is too little room to say anything in.
-    pub fn said(&self, cx: &Cx<'_>, room: usize) -> Vec<Span<'static>> {
+    pub(super) fn said(&self, cx: &Cx<'_>, room: usize) -> Vec<Span<'static>> {
         let said = self.line(cx);
         if said.is_empty() || room < WORTH {
             return Vec::new();
@@ -249,7 +245,7 @@ impl Companion {
     /// The sous on one row, at most `room` cells: what it says, then its
     /// face. With little room the words go first, and with none so does the
     /// face.
-    pub fn brief(&self, cx: &Cx<'_>, room: usize) -> Vec<Span<'static>> {
+    pub(super) fn brief(&self, cx: &Cx<'_>, room: usize) -> Vec<Span<'static>> {
         let face = self.face(cx);
         let wide = cells(face.content.as_ref());
         if room < wide {
@@ -265,24 +261,24 @@ impl Companion {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use jiff::civil::Date;
 
     use super::*;
     use crate::ui::tabs;
 
     /// A clock stopped at one in the afternoon.
-    pub fn noon() -> Today {
+    pub(crate) fn noon() -> Today {
         Today::at(Date::constant(2026, 12, 27), 13)
     }
 
     /// A clock stopped at three in the morning.
-    pub fn night() -> Today {
+    pub(crate) fn night() -> Today {
         Today::at(Date::constant(2026, 12, 27), 3)
     }
 
     /// A sous with no file, at a time of the test's choosing.
-    pub fn companion(clock: fn() -> Today) -> Companion {
+    pub(crate) fn companion(clock: fn() -> Today) -> Companion {
         Companion::at(Place { seed: Seed::of("a test kitchen"), file: None }, clock)
     }
 
@@ -298,7 +294,7 @@ pub mod tests {
         s.time.target_minutes = Some(240);
         s.laptop.backup.recent = true;
         s.toolchain.due = vec!["go".into(), "uv".into()];
-        s.laptop.firmware = vec![Default::default()];
+        s.laptop.firmware = vec![freezer::Update::default()];
         s.time.week = vec![day(50.0), day(0.0), day(0.0), day(0.4), day(61.7)];
         assert_eq!(facts(&s, false, 9), Facts { hour: 9, ..Facts::default() });
         assert_eq!(

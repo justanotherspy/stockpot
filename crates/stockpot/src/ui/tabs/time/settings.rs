@@ -165,7 +165,7 @@ fn join(numbers: &[i64]) -> String {
 }
 
 /// garlic's settings, and its backend.
-pub struct Settings {
+pub(super) struct Settings {
     watch: Watch,
     rows: Rows,
     /// The change that was asked about and waits for its yes: which setting,
@@ -179,7 +179,7 @@ pub struct Settings {
 
 impl Settings {
     /// The page over `source`.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         Self {
             watch: Watch::new(source),
             rows: Rows::default(),
@@ -202,8 +202,12 @@ impl Settings {
 
     /// How many rows there are: the settings, the backend, and its last sync
     /// when there is a backend.
-    fn count(&self) -> usize {
-        SETTINGS.len() + if matches!(self.watch.backend(), Backend::Set { .. }) { 2 } else { 1 }
+    const fn count(&self) -> usize {
+        SETTINGS.len().saturating_add(if matches!(self.watch.backend(), Backend::Set { .. }) {
+            2
+        } else {
+            1
+        })
     }
 
     /// Enter on the row under the cursor.
@@ -348,8 +352,8 @@ fn row(
         Tone::Plain => Style::new().fg(theme::accent()),
         tone => Style::new().fg(draw::tone(tone)),
     };
-    let fixed = 2 + NAMES + 2 + values + 2;
-    let left = width.saturating_sub(fixed + 1);
+    let fixed = (2 + NAMES + 2).saturating_add(values).saturating_add(2);
+    let left = width.saturating_sub(fixed.saturating_add(1));
     // A few words of it are a teaser; fewer than that are only noise.
     let about = if left >= 24 { pad(about, left) } else { " ".repeat(left) };
     Line::from(vec![
@@ -415,7 +419,10 @@ impl View for Settings {
         let mut title = vec![Span::raw(" ")];
         title.extend(heading("garlic's settings").spans);
         let file = if seen.config_file {
-            short(&self.watch.paths().config(), width.saturating_sub(width_of(&title) + 4))
+            short(
+                &self.watch.paths().config(),
+                width.saturating_sub(width_of(&title).saturating_add(4)),
+            )
         } else {
             "garlic's defaults: nothing is written yet".to_owned()
         };
@@ -443,7 +450,7 @@ impl View for Settings {
 
         // What the row under the cursor is about, in full, when there is room.
         let about = settings.iter().chain(&backend).nth(at).map(|(.., about)| about.clone());
-        let spare = usize::from(area.height).saturating_sub(all.len() + 1);
+        let spare = usize::from(area.height).saturating_sub(all.len().saturating_add(1));
         let (list, foot) = bottom(area, u16::try_from(spare.min(4)).unwrap_or(0));
         let room = usize::from(list.height);
         if all.len() > room {
@@ -451,7 +458,7 @@ impl View for Settings {
             all.retain(|(row, line)| row.is_some() || line.width() > 0);
         }
         let picked = all.iter().position(|(row, _)| *row == Some(at)).unwrap_or(0);
-        let skip = (picked + 1).saturating_sub(room);
+        let skip = picked.saturating_add(1).saturating_sub(room);
         let (_, list) = top(list, u16::from(all.len() < room));
         let mut lines = Vec::new();
         for (line_at, (row, line)) in all.into_iter().skip(skip).take(room).enumerate() {

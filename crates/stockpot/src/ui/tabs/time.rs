@@ -16,14 +16,14 @@ use crate::ui::{
 };
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "How long you and your agents have been at it today and this week, and the nudges that tell you to stop.";
+pub(crate) const ABOUT: &str = "How long you and your agents have been at it today and this week, and the nudges that tell you to stop.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 3;
+pub(crate) const SCENE: usize = 3;
 
 /// The tab's first page: today, the days before it, the settings, and the
 /// commands.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     let source = seen::Source::real();
     Box::new(Sections::new(
         "Time",

@@ -42,7 +42,7 @@ const PATHS: &str = "backups.inside.paths";
 const WORD: &str = "replace";
 
 /// The page for one backup.
-pub struct Inside {
+pub(super) struct Inside {
     shelf: Arc<dyn Shelf>,
     backup: Kept,
     /// Whether the passphrase was typed to get here. A restore then asks again.
@@ -60,7 +60,7 @@ pub struct Inside {
 
 impl Inside {
     /// The page for `backup` on `shelf`. Nothing is read until it is shown.
-    pub fn new(shelf: Arc<dyn Shelf>, backup: Kept, typed: bool) -> Self {
+    pub(super) fn new(shelf: Arc<dyn Shelf>, backup: Kept, typed: bool) -> Self {
         Self {
             shelf,
             backup,
@@ -160,7 +160,8 @@ impl Inside {
                 ));
                 lines.extend(plan.taken_some.iter().map(|path| format!("  {}", plain(path))));
                 if taken > plan.taken_some.len() {
-                    lines.push(format!("  and {} more", taken - plan.taken_some.len()));
+                    let more = taken.saturating_sub(plan.taken_some.len());
+                    lines.push(format!("  and {more} more"));
                 }
             }
         }
@@ -438,9 +439,9 @@ impl View for Inside {
 
     fn shown(&mut self, _cx: &Cx<'_>) -> Act {
         if self.tub.idle() {
-            let shelf = Arc::clone(&self.shelf);
+            let opened = Arc::clone(&self.shelf);
             let id = self.backup.id.clone();
-            self.tub.start(move || shelf.contents(&id));
+            self.tub.start(move || opened.contents(&id));
         }
         Act::None
     }
@@ -613,7 +614,7 @@ mod tests {
             let newest = fake::backups().remove(0);
             let mut page = Inside::new(Arc::new(FakeShelf), newest, false);
             let _ = drawn(&mut page, &cx, width, height);
-            assert!(page.hints(&cx).is_empty());
+            assert_eq!(page.hints(&cx), Vec::<Hint>::new());
             page.shown(&cx);
             settle(&mut page, &cx);
             let _ = drawn(&mut page, &cx, width, height);

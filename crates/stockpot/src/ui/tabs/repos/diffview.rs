@@ -97,13 +97,13 @@ fn pieces(text: &str, room: usize) -> Vec<(usize, usize)> {
     let (mut start, mut count, mut used) = (0_usize, 0_usize, 0_usize);
     for c in text.chars() {
         let wide = c.width().unwrap_or(0);
-        if used + wide > room && count > 0 {
+        if used.saturating_add(wide) > room && count > 0 {
             out.push((start, count));
-            start += count;
+            start = start.saturating_add(count);
             (count, used) = (0, 0);
         }
-        count += 1;
-        used += wide;
+        count = count.saturating_add(1);
+        used = used.saturating_add(wide);
     }
     out.push((start, count));
     out
@@ -116,13 +116,13 @@ fn window(text: &str, from: usize, room: usize) -> String {
     for c in text.chars() {
         let wide = c.width().unwrap_or(0);
         if at >= from {
-            if used + wide > room {
+            if used.saturating_add(wide) > room {
                 break;
             }
             out.push(c);
-            used += wide;
+            used = used.saturating_add(wide);
         }
-        at += wide;
+        at = at.saturating_add(wide);
     }
     out
 }
@@ -261,11 +261,11 @@ fn lay(
 /// How many cells stand before a line's text: the cursor, both numbers, a
 /// mark for a comment and the sign.
 const fn gutter(digits: usize) -> usize {
-    2 * digits + 7
+    digits.saturating_mul(2).saturating_add(7)
 }
 
 /// A file of a pull request, as a diff to read and comment on.
-pub struct DiffPage {
+pub(super) struct DiffPage {
     review: SharedReview,
     file: usize,
     laid: Laid,
@@ -292,7 +292,7 @@ pub struct DiffPage {
 impl DiffPage {
     /// The diff of the review's `file`th file, with the cursor on `want`
     /// (a side and a line) when that line is in it.
-    pub fn new(review: SharedReview, file: usize, want: Option<(String, u64)>) -> Self {
+    pub(super) fn new(review: SharedReview, file: usize, want: Option<(String, u64)>) -> Self {
         Self {
             review,
             file,
@@ -393,7 +393,7 @@ impl DiffPage {
         let Some(here) = self.hunk_here() else { return Act::None };
         let first_of = |hunk: usize| self.stop_of((hunk, 0));
         let target = if forward {
-            first_of(here + 1)
+            here.checked_add(1).and_then(first_of)
         } else if first_of(here) == Some(self.at) {
             here.checked_sub(1).and_then(first_of)
         } else {
@@ -437,8 +437,16 @@ impl DiffPage {
         let review = handle.borrow();
         let file = review.detail.as_ref().and_then(|detail| detail.files.get(self.file));
         let count = self.laid.stops.len();
+        // Every stop once, from the one after the cursor round to the cursor.
         let hit = (1..=count)
-            .map(|by| if forward { (self.at + by) % count } else { (self.at + count - by) % count })
+            .filter_map(|by| {
+                let turned = if forward {
+                    self.at.saturating_add(by)
+                } else {
+                    self.at.saturating_add(count).saturating_sub(by)
+                };
+                turned.checked_rem(count)
+            })
             .find(|stop| {
                 self.laid
                     .stops
@@ -497,7 +505,7 @@ impl DiffPage {
     }
 
     /// Drops the comment on the cursor's line.
-    fn drop_comment(&mut self) -> Act {
+    fn drop_comment(&self) -> Act {
         let mut review = self.review.borrow_mut();
         let Some((path, side, number)) = self.anchor_here(&review) else { return Act::None };
         if !review.pending.remove(&path, number, side) {
@@ -514,19 +522,19 @@ impl DiffPage {
     fn scroll(&mut self, height: usize) {
         let rows = self.laid.rows.len();
         if let Some(row) = self.laid.stops.get(self.at).copied() {
-            let next = self.laid.stops.get(self.at + 1).copied().unwrap_or(rows);
+            let next = self.laid.stops.get(self.at.saturating_add(1)).copied().unwrap_or(rows);
             let last = next.saturating_sub(1).max(row);
             // A hunk's header stands right over its first line.
             let lead = if matches!(self.laid.rows.get(row.wrapping_sub(1)), Some(Row::Hunk(_))) {
-                row - 1
+                row.saturating_sub(1)
             } else {
                 row
             };
-            if last >= self.top + height && last - lead < height {
-                self.top = last + 1 - height;
+            if last >= self.top.saturating_add(height) && last.saturating_sub(lead) < height {
+                self.top = last.saturating_add(1).saturating_sub(height);
             }
-            if row >= self.top + height {
-                self.top = row + 1 - height;
+            if row >= self.top.saturating_add(height) {
+                self.top = row.saturating_add(1).saturating_sub(height);
             }
             if lead < self.top {
                 self.top = lead;
@@ -549,7 +557,7 @@ impl DiffPage {
         let room = width.saturating_sub(indent);
         match row {
             Row::Hunk(hunk) => {
-                let header = file.hunks.get(*hunk).map(diff::Hunk::header).unwrap_or_default();
+                let header = file.hunks.get(*hunk).map_or_default(diff::Hunk::header);
                 Line::from(Span::styled(
                     format!(" {}", clip(&plain(&header), width.saturating_sub(2))),
                     Style::new().fg(theme::accent()),
@@ -681,12 +689,12 @@ impl View for DiffPage {
         let files = review.detail.as_ref().map_or(0, |detail| detail.files.len());
         let cursor = self.laid.stops.get(self.at).copied();
         let here = self.hunk_here().map_or_else(String::new, |hunk| {
-            format!(" · hunk {} of {}", hunk + 1, file.hunks.len())
+            format!(" · hunk {} of {}", hunk.saturating_add(1), file.hunks.len())
         });
         let shifted = if self.wrap || self.shift == 0 {
             String::new()
         } else {
-            format!(" · from column {}", self.shift + 1)
+            format!(" · from column {}", self.shift.saturating_add(1))
         };
         let mine = review.pending.notes.iter().filter(|note| note.path == file.path).count();
         let noted =
@@ -697,9 +705,9 @@ impl View for DiffPage {
             plain(&file.status),
             file.additions,
             file.deletions,
-            self.file + 1
+            self.file.saturating_add(1)
         );
-        let room = usize::from(head.width).saturating_sub(cells(&name) + 6);
+        let room = usize::from(head.width).saturating_sub(cells(&name).saturating_add(6));
         f.render_widget(
             Paragraph::new(vec![
                 Line::default(),
@@ -734,16 +742,20 @@ impl View for DiffPage {
         f.render_widget(Paragraph::new(lines), list);
 
         let said = match self.anchor_here(&review) {
-            Some((path, side, number)) => match review.pending.note(&path, number, side) {
-                Some(note) => vec![
-                    format!("Your comment on line {number}, not sent. e edits it, x drops it."),
-                    plain(&note.body),
-                ],
-                None => vec![format!(
-                    "Line {number}{}. c writes a comment on it; it is kept here and sent with your review.",
-                    if side == "LEFT" { " of the old file" } else { "" }
-                )],
-            },
+            Some((path, side, number)) => review.pending.note(&path, number, side).map_or_else(
+                || {
+                    vec![format!(
+                        "Line {number}{}. c writes a comment on it; it is kept here and sent with your review.",
+                        if side == "LEFT" { " of the old file" } else { "" }
+                    )]
+                },
+                |note| {
+                    vec![
+                        format!("Your comment on line {number}, not sent. e edits it, x drops it."),
+                        plain(&note.body),
+                    ]
+                },
+            ),
             None if self.laid.stops.is_empty() => {
                 vec!["There are no lines to comment on here.".to_owned()]
             }
@@ -760,9 +772,9 @@ impl View for DiffPage {
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::PageDown | KeyCode::Char(' ') => self.step(page),
-            KeyCode::PageUp => self.step(-page),
+            KeyCode::PageUp => self.step(page.saturating_neg()),
             KeyCode::Char('d') if ctrl => self.step(page / 2),
-            KeyCode::Char('u') if ctrl => self.step(-(page / 2)),
+            KeyCode::Char('u') if ctrl => self.step((page / 2).saturating_neg()),
             KeyCode::Home | KeyCode::Char('g') => self.step(isize::MIN / 2),
             KeyCode::End | KeyCode::Char('G') => self.step(isize::MAX / 2),
             KeyCode::Char(']') => return self.hunk(true),
@@ -785,7 +797,9 @@ impl View for DiffPage {
                 self.wrap = !self.wrap;
                 self.shift = 0;
             }
-            KeyCode::Right | KeyCode::Char('>') if !self.wrap => self.shift += SIDEWAYS,
+            KeyCode::Right | KeyCode::Char('>') if !self.wrap => {
+                self.shift = self.shift.saturating_add(SIDEWAYS);
+            }
             KeyCode::Left | KeyCode::Char('<') if !self.wrap => {
                 self.shift = self.shift.saturating_sub(SIDEWAYS);
             }
@@ -845,7 +859,7 @@ impl View for DiffPage {
         if !self.area.contains((x, y).into()) {
             return Act::None;
         }
-        let row = self.top + usize::from(y.saturating_sub(self.area.y));
+        let row = self.top.saturating_add(usize::from(y.saturating_sub(self.area.y)));
         let Some(Row::Code { hunk, line, .. }) = self.laid.rows.get(row) else { return Act::None };
         match self.stop_of((*hunk, *line)) {
             Some(stop) => {
@@ -859,6 +873,8 @@ impl View for DiffPage {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use skim::{diff::parse, pending::Pending};
 
     use super::*;
@@ -1022,7 +1038,7 @@ mod tests {
         page.reply(&Reply::Text(NOTE, "Was one ever right?".into()), &cx);
         assert_eq!(page.review.borrow().pending.notes[0].side, "LEFT");
         assert!(matches!(press(&mut page, &cx, KeyCode::Char('x')), Act::Say(..)));
-        assert!(page.review.borrow().pending.notes.is_empty());
+        assert_eq!(page.review.borrow().pending.notes, Vec::<Note>::new());
     }
 
     #[test]
@@ -1112,7 +1128,7 @@ mod tests {
         let cx = tabs::test_cx(&snapshot);
         let mut patch = String::from("@@ -1,6000 +1,6000 @@");
         for n in 0..6000 {
-            patch.push_str(&format!("\n+line number {n}"));
+            let _ = write!(patch, "\n+line number {n}");
         }
         let mut big = detail();
         big.files[0].hunks = parse(&patch);

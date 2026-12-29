@@ -34,7 +34,7 @@ enum Item<'a> {
 }
 
 /// How a posture check reads at a glance.
-pub const fn check_tone(verdict: Verdict) -> Tone {
+pub(super) const fn check_tone(verdict: Verdict) -> Tone {
     match verdict {
         Verdict::Pass => Tone::Good,
         Verdict::Warn => Tone::Warn,
@@ -44,7 +44,7 @@ pub const fn check_tone(verdict: Verdict) -> Tone {
 }
 
 /// The posture checks, the ones that fail first.
-pub fn by_need(checks: &[Check]) -> Vec<&Check> {
+pub(super) fn by_need(checks: &[Check]) -> Vec<&Check> {
     let rank = |check: &Check| match check.verdict {
         Verdict::Fail => 0,
         Verdict::Warn => 1,
@@ -58,7 +58,12 @@ pub fn by_need(checks: &[Check]) -> Vec<&Check> {
 }
 
 /// A posture check as one row.
-pub fn check_row(check: &Check, name_width: usize, width: usize, picked: bool) -> Line<'static> {
+pub(super) fn check_row(
+    check: &Check,
+    name_width: usize,
+    width: usize,
+    picked: bool,
+) -> Line<'static> {
     let tone = check_tone(check.verdict);
     let right = match (&check.fix, check.verdict) {
         (Some(_), _) => "can be fixed here",
@@ -77,7 +82,7 @@ pub fn check_row(check: &Check, name_width: usize, width: usize, picked: bool) -
 }
 
 /// Why a check matters and what puts it right, for under a list.
-pub fn check_about(check: &Check) -> Vec<String> {
+pub(super) fn check_about(check: &Check) -> Vec<String> {
     let mut lines = vec![format!("{}: {}", plain(&check.id), plain(&check.why))];
     lines.push(match (&check.fix, check.verdict) {
         (Some(fix), _) => format!(
@@ -97,7 +102,7 @@ pub fn check_about(check: &Check) -> Vec<String> {
 }
 
 /// The page of the repository named `slug`.
-pub struct RepoPage {
+pub(super) struct RepoPage {
     store: Shared,
     slug: String,
     listing: Listing,
@@ -105,7 +110,7 @@ pub struct RepoPage {
 
 impl RepoPage {
     /// The page of `slug`, over what `store` knows.
-    pub fn new(store: Shared, slug: String) -> Self {
+    pub(super) fn new(store: Shared, slug: String) -> Self {
         Self { store, slug, listing: Listing::default() }
     }
 }
@@ -175,7 +180,7 @@ impl View for RepoPage {
                 let ready = repo.ready_updates();
                 group(&mut lines, format!("updates ({ready} of {updates} ready)"));
             }
-            if row == pulls + updates {
+            if row == pulls.saturating_add(updates) {
                 let fail = repo.count(Verdict::Fail);
                 group(&mut lines, format!("posture ({fail} to fix)"));
             }

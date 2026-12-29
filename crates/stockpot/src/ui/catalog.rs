@@ -5,7 +5,7 @@
 
 /// What an option takes.
 #[derive(Debug, Clone, Copy)]
-pub enum Kind {
+pub(super) enum Kind {
     /// On or off.
     Switch(&'static str),
     /// One of these. The first is the default and is not passed.
@@ -22,7 +22,7 @@ pub enum Kind {
 
 /// One option of a command.
 #[derive(Debug)]
-pub struct Field {
+pub(super) struct Field {
     /// What it is called on the page.
     pub label: &'static str,
     /// A line about it.
@@ -35,7 +35,7 @@ pub struct Field {
 
 /// A question before a command that changes something.
 #[derive(Debug)]
-pub struct Confirm {
+pub(super) struct Confirm {
     /// The question.
     pub question: &'static str,
     /// The switches that make the command harmless, and the question needless.
@@ -44,7 +44,7 @@ pub struct Confirm {
 
 /// One command.
 #[derive(Debug)]
-pub struct Entry {
+pub(super) struct Entry {
     /// The id of the tab it belongs to.
     pub tab: &'static str,
     /// What a person calls it.
@@ -89,6 +89,8 @@ const fn show(
 }
 
 /// A command that is asked about before it runs.
+// A builder inside a constant: it takes the entry whole and hands it back with the question.
+#[allow(clippy::needless_pass_by_value)]
 const fn asking(entry: Entry, question: &'static str, unless: &'static [&'static str]) -> Entry {
     Entry { confirm: Some(Confirm { question, unless }), ..entry }
 }
@@ -209,7 +211,7 @@ const SKIM_FIXES: Field = field(
     "only these; none picked means every check that has a fix",
 );
 
-pub const ENTRIES: &[Entry] = &[
+pub(super) const ENTRIES: &[Entry] = &[
     show(
         SOFTWARE,
         "Update plan",
@@ -1229,25 +1231,26 @@ pub const ENTRIES: &[Entry] = &[
 ];
 
 /// The command spelled with exactly these words.
-pub fn find(words: &[&str]) -> Option<&'static Entry> {
+pub(super) fn find(words: &[&str]) -> Option<&'static Entry> {
     ENTRIES.iter().find(|entry| entry.words == words)
 }
 
 /// One line for each command: its words, a tab, its flags.
-pub fn listing() -> String {
-    ENTRIES
-        .iter()
-        .map(|entry| {
-            let flags: Vec<&str> = entry
-                .fields
-                .iter()
-                .filter_map(|field| match field.kind {
-                    Kind::Switch(flag) | Kind::Choice(flag, _) | Kind::Text(flag) => Some(flag),
-                    Kind::Many(flag, _) => flag,
-                    Kind::Words | Kind::Message => None,
-                })
-                .collect();
-            format!("{}\t{}\n", entry.words.join(" "), flags.join(" "))
-        })
-        .collect()
+pub(crate) fn listing() -> String {
+    ENTRIES.iter().fold(String::new(), |mut lines, entry| {
+        let flags: Vec<&str> = entry
+            .fields
+            .iter()
+            .filter_map(|field| match field.kind {
+                Kind::Switch(flag) | Kind::Choice(flag, _) | Kind::Text(flag) => Some(flag),
+                Kind::Many(flag, _) => flag,
+                Kind::Words | Kind::Message => None,
+            })
+            .collect();
+        lines.push_str(&entry.words.join(" "));
+        lines.push('\t');
+        lines.push_str(&flags.join(" "));
+        lines.push('\n');
+        lines
+    })
 }

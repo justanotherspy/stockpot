@@ -9,26 +9,20 @@ use ratatui::{
 };
 
 use crate::{
-    theme,
+    num, theme,
     ui::kit::text::{cells, fold, quoted},
 };
 
 /// The cell a share of `width` ends at.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "cells on a screen"
-)]
-pub fn edge(width: usize, share: f64) -> usize {
+pub(crate) fn edge(width: usize, share: f64) -> usize {
     let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
-    (((width as f64) * share).round() as usize).min(width)
+    num::f64_to_usize((num::usize_to_f64(width) * share).round()).min(width)
 }
 
 /// A bar `width` cells long. Each part is filled in its colour, one after
 /// the other, as its share of `whole`; what is left stays empty. The bar is
 /// `width` cells whatever the numbers are.
-pub fn parts_bar(width: usize, parts: &[(f64, Color)], whole: f64) -> Vec<Span<'static>> {
+pub(crate) fn parts_bar(width: usize, parts: &[(f64, Color)], whole: f64) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut used = 0;
     let mut sum = 0.0;
@@ -38,17 +32,20 @@ pub fn parts_bar(width: usize, parts: &[(f64, Color)], whole: f64) -> Vec<Span<'
         }
         let to = if whole > 0.0 { edge(width, sum / whole) } else { 0 };
         if to > used {
-            spans.push(Span::styled("█".repeat(to - used), Style::new().fg(colour)));
+            spans.push(Span::styled("█".repeat(to.saturating_sub(used)), Style::new().fg(colour)));
             used = to;
         }
     }
-    spans.push(Span::styled("░".repeat(width - used), Style::new().fg(theme::faint())));
+    spans.push(Span::styled(
+        "░".repeat(width.saturating_sub(used)),
+        Style::new().fg(theme::faint()),
+    ));
     spans
 }
 
 /// A row `width` cells long with a mark under each share of a bar above it.
 /// A later mark takes the cell of an earlier one.
-pub fn marks(width: usize, marks: &[(f64, &'static str, Color)]) -> Line<'static> {
+pub(crate) fn marks(width: usize, marks: &[(f64, &'static str, Color)]) -> Line<'static> {
     let mut row: Vec<Option<(&'static str, Color)>> = vec![None; width];
     for &(share, mark, colour) in marks {
         let at = edge(width, share).saturating_sub(1);
@@ -67,18 +64,18 @@ pub fn marks(width: usize, marks: &[(f64, &'static str, Color)]) -> Line<'static
 }
 
 /// `count` of a thing, with its plural: `1 day`, `3 days`.
-pub fn count(count: usize, one: &str) -> String {
+pub(crate) fn count(count: usize, one: &str) -> String {
     format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
 /// How wide a line of a question may be: the sheet that asks cuts a longer
 /// one short instead of folding it.
-pub const ASK_WIDTH: usize = 56;
+pub(crate) const ASK_WIDTH: usize = 56;
 
 /// `line` as lines of a question, none wider than [`ASK_WIDTH`]. A line too
 /// long breaks at its spaces, and a word too long for a line of its own is
 /// cut where the line ends: all of it is there, on indented lines.
-pub fn asked(line: &str) -> Vec<String> {
+pub(crate) fn asked(line: &str) -> Vec<String> {
     if cells(line) <= ASK_WIDTH {
         return vec![line.to_owned()];
     }
@@ -87,7 +84,7 @@ pub fn asked(line: &str) -> Vec<String> {
         let lead = if at == 0 && !line.starts_with(' ') { "" } else { "  " };
         let mut held = lead.to_owned();
         for c in row.chars() {
-            if cells(&held) + cells(c.encode_utf8(&mut [0; 4])) > ASK_WIDTH {
+            if cells(&held).saturating_add(cells(c.encode_utf8(&mut [0; 4]))) > ASK_WIDTH {
                 rows.push(std::mem::replace(&mut held, "  ".to_owned()));
             }
             held.push(c);
@@ -100,13 +97,15 @@ pub fn asked(line: &str) -> Vec<String> {
 /// `Runs: stockpot <words>` as the last lines of a question. A command too
 /// long for one line goes on, indented, on the next: broken between its
 /// words, and inside one only when it is longer than a line.
-pub fn runs(words: &[String]) -> Vec<String> {
+pub(crate) fn runs(words: &[String]) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = "Runs: stockpot".to_owned();
     for word in words {
         let word = quoted(std::slice::from_ref(word));
         // A line that has a word on it is full when the next does not fit.
-        if !line.trim().is_empty() && cells(&line) + 1 + cells(&word) > ASK_WIDTH {
+        if !line.trim().is_empty()
+            && cells(&line).saturating_add(1).saturating_add(cells(&word)) > ASK_WIDTH
+        {
             lines.push(std::mem::replace(&mut line, " ".to_owned()));
         }
         line.push(' ');
@@ -118,25 +117,25 @@ pub fn runs(words: &[String]) -> Vec<String> {
 
 /// Whether every line of a question fits its sheet, for the pages' tests.
 #[cfg(test)]
-pub fn fits(lines: &[String]) -> bool {
+pub(crate) fn fits(lines: &[String]) -> bool {
     lines.iter().all(|line| cells(line) <= ASK_WIDTH)
 }
 
 /// How many cells some spans take.
-pub fn width_of(spans: &[Span<'_>]) -> usize {
+pub(crate) fn width_of(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|span| cells(span.content.as_ref())).sum()
 }
 
 /// `left` at the start of a line `width` cells long and `right` at its end.
 /// When both do not fit with a gap between them, only `left` is drawn.
-pub fn spread(
+pub(crate) fn spread(
     mut left: Vec<Span<'static>>,
     right: Vec<Span<'static>>,
     width: usize,
 ) -> Line<'static> {
-    let taken = width_of(&left) + width_of(&right);
-    if !right.is_empty() && taken + 2 <= width {
-        left.push(Span::raw(" ".repeat(width - taken)));
+    let taken = width_of(&left).saturating_add(width_of(&right));
+    if !right.is_empty() && taken.saturating_add(2) <= width {
+        left.push(Span::raw(" ".repeat(width.saturating_sub(taken))));
         left.extend(right);
     }
     Line::from(left)

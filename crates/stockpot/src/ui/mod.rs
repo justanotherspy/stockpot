@@ -34,7 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use catalog::listing;
+pub(crate) use catalog::listing;
 use color_eyre::{Result, eyre::bail};
 use ratatui::{
     DefaultTerminal,
@@ -55,18 +55,19 @@ use crate::{board, summary::directory, theme};
 const GRACE: Duration = Duration::from_secs(1);
 
 /// Runs the screen until somebody quits.
-pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()> {
+pub(crate) fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()> {
     let dir = directory(dir)?;
     let tabs = tabs::all();
     let start = match tool {
         None => 0,
-        Some(tool) => match tabs::named(&tabs, tool) {
-            Some(at) => at,
-            None => {
+        Some(tool) => {
+            if let Some(at) = tabs::named(&tabs, tool) {
+                at
+            } else {
                 let ids: Vec<_> = tabs.iter().map(|tab| tab.id).collect();
                 bail!("no tab called {tool} (one of: {})", ids.join(", "));
             }
-        },
+        }
     };
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         bail!("the screen needs a terminal (stockpot status prints the same as text)");
@@ -112,6 +113,8 @@ pub fn run(tool: Option<&str>, offline: bool, dir: Option<PathBuf>) -> Result<()
 /// of keys never comes back from it: without this, a closed window leaves a
 /// process behind that keeps one processor busy. The command behind the
 /// screen loses its terminal with the process, which ends it too.
+// The loop this ends is stuck reading keys and never returns to `main`: only an exit ends it.
+#[allow(clippy::exit)]
 fn see_out(told_to_end: Arc<AtomicBool>, left: Arc<AtomicBool>) -> Result<()> {
     std::thread::Builder::new().name("see-out".into()).spawn(move || {
         while !told_to_end.load(Ordering::Relaxed) {
@@ -268,12 +271,13 @@ fn leave() -> Result<()> {
 /// For the clipboard sequence, which every terminal takes in base64.
 fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut text = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
         let bits = (0..3)
             .fold(0, |bits: u32, at| bits << 8 | u32::from(chunk.get(at).copied().unwrap_or(0)));
-        for at in 0..4 {
-            let digit = usize::try_from(bits >> (18 - 6 * at) & 63).unwrap_or(0);
+        // Four digits of six bits each, the highest first.
+        for (at, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            let digit = usize::try_from(bits.checked_shr(shift).unwrap_or(0) & 63).unwrap_or(0);
             let digit = DIGITS.get(digit).copied().unwrap_or(b'A');
             text.push(if at > chunk.len() { '=' } else { char::from(digit) });
         }

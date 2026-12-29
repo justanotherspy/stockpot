@@ -37,7 +37,7 @@ const NO_PLAN: &str = "There is no plan to run. Press p to make one.";
 
 /// What a look at the machine brought back.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Look<T> {
+pub(super) enum Look<T> {
     /// restock is not for this system: nothing to plan and nothing to run.
     Elsewhere,
     /// The look failed, and why.
@@ -48,7 +48,7 @@ pub enum Look<T> {
 
 /// What a command of the palette does on a plan page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Do {
+pub(super) enum Do {
     /// Look again.
     Again,
     /// Choose every step that can be chosen, then ask.
@@ -57,7 +57,7 @@ pub enum Do {
 
 /// One kind of plan: what it shows, what it asks and what it runs. Every
 /// function only reads what a look found.
-pub trait Kind: 'static {
+pub(super) trait Kind: 'static {
     /// What a look finds.
     type Found: Send + 'static;
     /// The page's name.
@@ -102,7 +102,7 @@ pub trait Kind: 'static {
 }
 
 /// The page.
-pub struct PlanPage<K: Kind> {
+pub(super) struct PlanPage<K: Kind> {
     look: fn() -> Look<K::Found>,
     task: Task<Look<K::Found>>,
     list: PlanList,
@@ -115,7 +115,7 @@ pub struct PlanPage<K: Kind> {
 
 impl<K: Kind> PlanPage<K> {
     /// A page that looks with `look`.
-    pub fn new(look: fn() -> Look<K::Found>) -> Self {
+    pub(super) fn new(look: fn() -> Look<K::Found>) -> Self {
         Self {
             look,
             task: Task::default(),
@@ -140,7 +140,7 @@ impl<K: Kind> PlanPage<K> {
         self.task.start(self.look);
     }
 
-    fn elsewhere(&self) -> bool {
+    const fn elsewhere(&self) -> bool {
         matches!(self.task.get(), Some(Look::Elsewhere))
     }
 
@@ -245,7 +245,7 @@ impl<K: Kind> View for PlanPage<K> {
         let (foot, _) = top(rest, under);
         self.area = list;
         // The whole of what the step under the cursor is, for when the row cut it.
-        let about = self.list.current().map(|step| K::about(found, &step.id)).unwrap_or_default();
+        let about = self.list.current().map_or_default(|step| K::about(found, &step.id));
         self.list.draw(f, list, true);
         let width = usize::from(foot.width).saturating_sub(4);
         let mut lines = vec![Line::default()];
@@ -405,7 +405,7 @@ impl<K: Kind> View for PlanPage<K> {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
@@ -415,7 +415,7 @@ pub mod tests {
     };
 
     /// Waits for the look a page started and takes it in.
-    pub fn settle<K: Kind>(page: &mut PlanPage<K>, cx: &Cx<'_>) {
+    pub(crate) fn settle<K: Kind>(page: &mut PlanPage<K>, cx: &Cx<'_>) {
         while page.busy() {
             if matches!(page.tick(cx), Act::Redraw) {
                 return;
@@ -425,7 +425,7 @@ pub mod tests {
     }
 
     /// A page that has looked with `look`.
-    pub fn looked<K: Kind>(look: fn() -> Look<K::Found>, cx: &Cx<'_>) -> PlanPage<K> {
+    pub(crate) fn looked<K: Kind>(look: fn() -> Look<K::Found>, cx: &Cx<'_>) -> PlanPage<K> {
         let mut page = PlanPage::<K>::new(look);
         page.shown(cx);
         settle(&mut page, cx);
@@ -433,7 +433,12 @@ pub mod tests {
     }
 
     /// What a page draws at a size, as one string with a line for each row.
-    pub fn drawn<K: Kind>(page: &mut PlanPage<K>, width: u16, height: u16, cx: &Cx<'_>) -> String {
+    pub(crate) fn drawn<K: Kind>(
+        page: &mut PlanPage<K>,
+        width: u16,
+        height: u16,
+        cx: &Cx<'_>,
+    ) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| page.draw(f, f.area(), cx)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -447,12 +452,12 @@ pub mod tests {
 
     /// What was drawn as words with one space between them, whatever the
     /// width folded them to.
-    pub fn words(text: &str) -> String {
+    pub(crate) fn words(text: &str) -> String {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     /// A key with no modifier.
-    pub fn press<K: Kind>(page: &mut PlanPage<K>, code: KeyCode, cx: &Cx<'_>) -> Act {
+    pub(crate) fn press<K: Kind>(page: &mut PlanPage<K>, code: KeyCode, cx: &Cx<'_>) -> Act {
         page.key(KeyEvent::new(code, KeyModifiers::NONE), cx)
     }
 
@@ -503,6 +508,8 @@ pub mod tests {
             format!("Cook {}", ids.len())
         }
 
+        // The shape is the trait's: a kind may also answer from the screen's last look.
+        #[allow(clippy::single_option_map)]
         fn badge(found: Option<&Self::Found>, _cx: &Cx<'_>) -> Option<(String, Tone)> {
             found.map(|found| (found.len().to_string(), Tone::Warn))
         }
@@ -693,7 +700,7 @@ pub mod tests {
         let text = drawn(&mut page, 80, 16, &cx);
         assert!(text.contains(devup::ELSEWHERE), "{text}");
         assert!(words(&text).contains("nothing on this page will run"), "{text}");
-        assert!(page.hints(&cx).is_empty());
+        assert_eq!(page.hints(&cx), Vec::<Hint>::new());
         assert_eq!(page.badge(&cx), None);
         for code in [KeyCode::Char('a'), KeyCode::Enter, KeyCode::Char('p')] {
             assert!(matches!(press(&mut page, code, &cx), Act::Say(..)), "{code:?}");

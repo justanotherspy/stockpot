@@ -23,28 +23,28 @@ mod reader;
 mod stock;
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "How Claude Code is set up here: stockpot's hooks and status line, and the plugins, skills and MCP servers around them.";
+pub(crate) const ABOUT: &str = "How Claude Code is set up here: stockpot's hooks and status line, and the plugins, skills and MCP servers around them.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 4;
+pub(crate) const SCENE: usize = 4;
 
 /// The tab's first page.
-pub fn page() -> Box<dyn View> {
-    parts(stock::Shared::new(stock::look), line::current)
+pub(crate) fn page() -> Box<dyn View> {
+    parts(&stock::Shared::new(stock::look), line::current)
 }
 
 /// The tab's parts over one shared look.
-fn parts(shared: stock::Handle, current: line::Current) -> Box<dyn View> {
-    let list = |kind| -> Box<dyn View> { Box::new(list::List::new(kind, Rc::clone(&shared))) };
+fn parts(shared: &stock::Handle, current: line::Current) -> Box<dyn View> {
+    let list = |kind| -> Box<dyn View> { Box::new(list::List::new(kind, Rc::clone(shared))) };
     Box::new(Sections::new(
         "Claude",
         vec![
-            Box::new(checklist::Checklist::new(Rc::clone(&shared))),
+            Box::new(checklist::Checklist::new(Rc::clone(shared))),
             list(list::Kind::Plugins),
             list(list::Kind::Skills),
             list(list::Kind::Hooks),
             list(list::Kind::Mcp),
-            Box::new(line::StatusLine::new(Rc::clone(&shared), current)),
+            Box::new(line::StatusLine::new(Rc::clone(shared), current)),
             Box::new(Menu::new(super::CLAUDE, ABOUT, SCENE)),
         ],
     ))
@@ -135,7 +135,7 @@ mod tests {
         let kitchen = Kitchen::empty();
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
-        let mut page = parts(kitchen.shared(), defaults);
+        let mut page = parts(&kitchen.shared(), defaults);
         let text = drawn(&mut page, 70, 16, &cx);
         let strip = text.lines().next().unwrap();
         for name in ["Setup", "Plugins", "Skills", "Hooks", "MCP", "Status line", "Commands"] {
@@ -153,7 +153,7 @@ mod tests {
         let kitchen = Kitchen::stocked();
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
-        let mut page = parts(kitchen.shared(), defaults);
+        let mut page = parts(&kitchen.shared(), defaults);
         let mut titles = vec![page.title()];
         for _ in 0..6 {
             press(&mut page, KeyCode::Right, &cx);
@@ -185,7 +185,7 @@ mod tests {
         let snapshot = Snapshot::default();
         let mut cx = tabs::test_cx(&snapshot);
         cx.dir = &kitchen.repo;
-        let mut page = parts(kitchen.shared(), defaults);
+        let mut page = parts(&kitchen.shared(), defaults);
         // The parts' answers come back together.
         let all = |act: Act| match act {
             Act::Many(acts) => acts,

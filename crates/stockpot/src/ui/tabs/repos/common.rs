@@ -22,7 +22,7 @@ use crate::ui::{
 
 /// Why there is nothing to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trouble {
+pub(super) enum Trouble {
     /// The screen was started with `--offline`.
     Offline,
     /// There is no token to ask GitHub with.
@@ -39,7 +39,7 @@ pub enum Trouble {
 
 impl Trouble {
     /// What went wrong, from the error of a read.
-    pub fn of(err: &color_eyre::Report) -> Self {
+    pub(super) fn of(err: &color_eyre::Report) -> Self {
         let said = format!("{err:#}");
         match api_status(err) {
             _ if said.contains("no GitHub token found") => Self::NoToken,
@@ -51,7 +51,7 @@ impl Trouble {
     }
 
     /// A title and a few lines: what is missing, and how to give it.
-    pub fn words(&self) -> (&'static str, String) {
+    pub(super) fn words(&self) -> (&'static str, String) {
         match self {
             Self::Offline => (
                 "Offline",
@@ -80,7 +80,7 @@ impl Trouble {
     }
 
     /// One line for a list: why this row has nothing.
-    pub fn line(&self) -> String {
+    pub(super) fn line(&self) -> String {
         match self {
             Self::Offline => "offline".to_owned(),
             Self::NoToken => "no GitHub token".to_owned(),
@@ -92,7 +92,7 @@ impl Trouble {
     }
 
     /// Draws it in the middle of `area`.
-    pub fn draw(&self, f: &mut Frame<'_>, area: Rect) {
+    pub(super) fn draw(&self, f: &mut Frame<'_>, area: Rect) {
         let (title, why) = self.words();
         draw::empty(f, area, title, &why);
     }
@@ -101,23 +101,23 @@ impl Trouble {
 /// A session for one background read: the token from the environment or
 /// `gh`, the config from the config directory. Opening one can start `gh`,
 /// so it is only ever called on a thread of its own.
-pub fn open() -> Result<Session, Trouble> {
+pub(super) fn open() -> Result<Session, Trouble> {
     Session::open().map_err(|e| Trouble::of(&e))
 }
 
 /// Where the screen keeps what it read and what was written: the state
 /// directory. Tests have none, so that nothing they do reaches a real home.
-pub fn state_dir() -> Option<PathBuf> {
+pub(super) fn state_dir() -> Option<PathBuf> {
     if cfg!(test) { None } else { skim::keep::state_dir_env() }
 }
 
 /// The first seven characters of a commit id.
-pub fn short(sha: &str) -> String {
+pub(super) fn short(sha: &str) -> String {
     sha.chars().take(7).collect()
 }
 
 /// `stockpot <words>` as a run inside the screen.
-pub fn run(title: impl Into<String>, words: &[String], tag: &'static str) -> Act {
+pub(super) fn run(title: impl Into<String>, words: &[String], tag: &'static str) -> Act {
     Act::Run(Run { title: title.into(), args: words.to_vec(), tag, ..Run::default() })
 }
 
@@ -128,7 +128,7 @@ const ASK_WIDE: usize = 56;
 /// cuts a longer one at its edge, and a plan whose command is cut is no plan.
 /// A line starts at the edge and its further rows are set in, so the rows
 /// read back into the lines they were.
-pub fn asked(lines: &[String]) -> Vec<String> {
+pub(super) fn asked(lines: &[String]) -> Vec<String> {
     let mut rows = Vec::new();
     for line in lines {
         for (at, row) in fold(line.trim_start(), ASK_WIDE.saturating_sub(2)).into_iter().enumerate()
@@ -140,7 +140,7 @@ pub fn asked(lines: &[String]) -> Vec<String> {
 }
 
 /// The checks of the default branch, as a word and how to colour it.
-pub fn ci_cell(repo: &Repo) -> (String, Tone) {
+pub(super) fn ci_cell(repo: &Repo) -> (String, Tone) {
     match repo.ci.state {
         CiState::Passing => ("passing".to_owned(), Tone::Good),
         CiState::Failing => {
@@ -162,7 +162,7 @@ pub fn ci_cell(repo: &Repo) -> (String, Tone) {
 }
 
 /// `2 of 5 ready`, or nothing when no update is open.
-pub fn updates_cell(repo: &Repo) -> (String, Tone) {
+pub(super) fn updates_cell(repo: &Repo) -> (String, Tone) {
     let (ready, all) = (repo.ready_updates(), repo.updates.len());
     match (ready, all) {
         (_, 0) => (String::new(), Tone::Plain),
@@ -173,7 +173,7 @@ pub fn updates_cell(repo: &Repo) -> (String, Tone) {
 
 /// The open alerts in a few words. Sources that were not read are said so:
 /// alerts nobody could read are never "none".
-pub fn alerts_cell(repo: &Repo) -> (String, Tone) {
+pub(super) fn alerts_cell(repo: &Repo) -> (String, Tone) {
     let alerts = &repo.alerts;
     if !alerts.asked {
         return (String::new(), Tone::Plain);
@@ -202,7 +202,7 @@ pub fn alerts_cell(repo: &Repo) -> (String, Tone) {
 }
 
 /// The posture checks in a few words: how many fail and warn.
-pub fn posture_cell(repo: &Repo) -> (String, Tone) {
+pub(super) fn posture_cell(repo: &Repo) -> (String, Tone) {
     if repo.posture.is_empty() {
         return (String::new(), Tone::Plain);
     }
@@ -216,7 +216,7 @@ pub fn posture_cell(repo: &Repo) -> (String, Tone) {
 }
 
 /// How a pull request stands, as a word and how to colour it.
-pub fn ready_cell(pull: &PullSummary) -> (String, Tone) {
+pub(super) fn ready_cell(pull: &PullSummary) -> (String, Tone) {
     let tone = match pull.readiness.state {
         Readiness::Ready => Tone::Good,
         Readiness::ChecksFailed | Readiness::Conflict => Tone::Bad,
@@ -229,7 +229,7 @@ pub fn ready_cell(pull: &PullSummary) -> (String, Tone) {
 }
 
 /// What kind of update a pull request of Renovate's is, in a few words.
-pub fn update_cell(pull: &PullSummary) -> String {
+pub(super) fn update_cell(pull: &PullSummary) -> String {
     pull.update.as_ref().map_or_else(String::new, |update| {
         let kind = if update.major && update.kind.as_str() != "major" {
             format!("{}, major", update.kind.as_str())
@@ -242,7 +242,7 @@ pub fn update_cell(pull: &PullSummary) -> String {
 
 /// A pull request as one row of a list: its number and title, why it can
 /// or cannot merge, and the word for that at the right.
-pub fn pull_row(pull: &PullSummary, width: usize, picked: bool) -> Line<'static> {
+pub(super) fn pull_row(pull: &PullSummary, width: usize, picked: bool) -> Line<'static> {
     let (word, tone) = ready_cell(pull);
     let name = format!("#{} {}", pull.number, plain(&pull.title));
     let kind = update_cell(pull);
@@ -260,7 +260,7 @@ pub fn pull_row(pull: &PullSummary, width: usize, picked: bool) -> Line<'static>
 }
 
 /// The whole of what there is to say about a pull request, for under a list.
-pub fn pull_about(pull: &PullSummary) -> Vec<String> {
+pub(super) fn pull_about(pull: &PullSummary) -> Vec<String> {
     let mut first = vec![format!("#{} {}", pull.number, plain(&pull.title))];
     if !pull.author.is_empty() {
         first.push(format!("by {}", plain(&pull.author)));
@@ -319,7 +319,7 @@ mod tests {
         assert!(refused.contains("gh auth status") && refused.contains("GITHUB_TOKEN"));
         assert!(Trouble::Offline.words().1.contains("--offline"));
         for trouble in [Trouble::Offline, Trouble::NoToken, Trouble::NoRepo] {
-            assert!(!trouble.line().is_empty());
+            assert_ne!(trouble.line(), "");
         }
     }
 

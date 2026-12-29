@@ -15,11 +15,11 @@ use super::common::short;
 use crate::ui::kit::text::plain;
 
 /// A review, as the pages of one pull request hold it.
-pub type SharedReview = Rc<RefCell<Review>>;
+pub(super) type SharedReview = Rc<RefCell<Review>>;
 
 /// The pull request and the review of it that is not sent yet.
 #[derive(Debug, Default)]
-pub struct Review {
+pub(super) struct Review {
     /// The repository's owner.
     pub owner: String,
     /// The repository's name.
@@ -46,7 +46,7 @@ pub struct Review {
 
 impl Review {
     /// The review of `owner/repo#number`, with what is kept of it under `dir`.
-    pub fn open(dir: Option<PathBuf>, owner: &str, repo: &str, number: u64) -> Self {
+    pub(super) fn open(dir: Option<PathBuf>, owner: &str, repo: &str, number: u64) -> Self {
         let mut review = Self {
             owner: owner.to_owned(),
             repo: repo.to_owned(),
@@ -60,23 +60,23 @@ impl Review {
     }
 
     /// The review behind a handle its pages can share.
-    pub fn shared(self) -> SharedReview {
+    pub(super) fn shared(self) -> SharedReview {
         Rc::new(RefCell::new(self))
     }
 
     /// `owner/repo#12`.
-    pub fn name(&self) -> String {
+    pub(super) fn name(&self) -> String {
         format!("{}/{}#{}", self.owner, self.repo, self.number)
     }
 
     /// Whether there is a place to keep the review, which sending it needs:
     /// the command that sends it reads the comments from there.
-    pub const fn kept(&self) -> bool {
+    pub(super) const fn kept(&self) -> bool {
         self.dir.is_some()
     }
 
     /// Reads the kept review again: after a command that may have sent it.
-    pub fn reload(&mut self) {
+    pub(super) fn reload(&mut self) {
         let fresh = || Pending::new(&self.owner, &self.repo, self.number, "");
         let kept = match &self.dir {
             Some(dir) => Pending::load(dir, &self.owner, &self.repo, self.number),
@@ -93,12 +93,12 @@ impl Review {
             }
         }
         self.settle();
-        self.version += 1;
+        self.version = self.version.saturating_add(1);
     }
 
     /// Writes the review down. The reason, when it could not be.
-    pub fn keep(&mut self) -> Result<(), String> {
-        self.version += 1;
+    pub(super) fn keep(&mut self) -> Result<(), String> {
+        self.version = self.version.saturating_add(1);
         if let Some(why) = &self.broken {
             return Err(why.clone());
         }
@@ -109,12 +109,12 @@ impl Review {
     }
 
     /// Takes in what was read of the pull request.
-    pub fn take(&mut self, detail: PullDetail, failures: Vec<Failure>, note: String) {
+    pub(super) fn take(&mut self, detail: PullDetail, failures: Vec<Failure>, note: String) {
         self.detail = Some(detail);
         self.failures = failures;
         self.failures_note = note;
         self.settle();
-        self.version += 1;
+        self.version = self.version.saturating_add(1);
     }
 
     /// Works out whether the comments were written at the head as it is
@@ -129,7 +129,7 @@ impl Review {
     }
 
     /// The question to ask when the pull request moved under the comments.
-    pub fn moved_question(&self) -> Option<(String, Vec<String>)> {
+    pub(super) fn moved_question(&self) -> Option<(String, Vec<String>)> {
         let (was, detail) = (self.moved.as_ref()?, self.detail.as_ref()?);
         let all = self.pending.notes.len();
         let lost = self.pending.lost(&detail.files).len();
@@ -152,7 +152,7 @@ impl Review {
     }
 
     /// Says the comments are about the head as it is now.
-    pub fn follow_head(&mut self) -> Result<(), String> {
+    pub(super) fn follow_head(&mut self) -> Result<(), String> {
         if let Some(detail) = &self.detail {
             self.pending.head_sha.clone_from(&detail.summary.head_sha);
         }
@@ -161,13 +161,13 @@ impl Review {
     }
 
     /// Drops every comment on a line.
-    pub fn drop_notes(&mut self) -> Result<(), String> {
+    pub(super) fn drop_notes(&mut self) -> Result<(), String> {
         self.pending.notes.clear();
         self.follow_head()
     }
 
     /// The review threads on `path` that others wrote, with their lines.
-    pub fn threads(&self, path: &str) -> Vec<&ReviewThread> {
+    pub(super) fn threads(&self, path: &str) -> Vec<&ReviewThread> {
         self.detail
             .iter()
             .flat_map(|detail| &detail.reviews)
@@ -233,7 +233,7 @@ mod tests {
         assert!(!review.kept());
         review.take(detail(), Vec::new(), String::new());
         assert_eq!(review.threads("src/main.rs").len(), 1);
-        assert!(review.threads("README.md").is_empty());
+        assert_eq!(review.threads("README.md"), Vec::<&ReviewThread>::new());
         assert_eq!(review.name(), "o/r#12");
     }
 }

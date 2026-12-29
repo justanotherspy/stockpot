@@ -7,9 +7,11 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
+use crate::num;
+
 /// One line of output with its colours. Every other control sequence is left
 /// out, and of a line drawn over itself only the last version stays.
-pub fn styled(text: &str) -> Line<'static> {
+pub(crate) fn styled(text: &str) -> Line<'static> {
     let text = text.trim_end_matches(['\n', '\r']);
     let text = text.rsplit('\r').next().unwrap_or_default();
     let mut spans = Vec::new();
@@ -79,7 +81,7 @@ pub fn styled(text: &str) -> Line<'static> {
 }
 
 /// Text that came with colours, a line each.
-pub fn styled_lines(text: &str) -> Vec<Line<'static>> {
+pub(crate) fn styled_lines(text: &str) -> Vec<Line<'static>> {
     text.lines().map(styled).collect()
 }
 
@@ -98,10 +100,10 @@ fn colour(mut style: Style, codes: &str) -> Style {
             23 => style.remove_modifier(Modifier::ITALIC),
             24 => style.remove_modifier(Modifier::UNDERLINED),
             27 => style.remove_modifier(Modifier::REVERSED),
-            30..=37 => style.fg(Color::Indexed(code - 30)),
-            40..=47 => style.bg(Color::Indexed(code - 40)),
-            90..=97 => style.fg(Color::Indexed(code - 82)),
-            100..=107 => style.bg(Color::Indexed(code - 92)),
+            30..=37 => style.fg(Color::Indexed(code.saturating_sub(30))),
+            40..=47 => style.bg(Color::Indexed(code.saturating_sub(40))),
+            90..=97 => style.fg(Color::Indexed(code.saturating_sub(82))),
+            100..=107 => style.bg(Color::Indexed(code.saturating_sub(92))),
             39 => style.fg(Color::Reset),
             49 => style.bg(Color::Reset),
             38 | 48 => {
@@ -120,22 +122,22 @@ fn colour(mut style: Style, codes: &str) -> Style {
 }
 
 /// `line` cut into rows of at most `width` cells; an empty one is one row.
-pub fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let mut row: Vec<Span<'static>> = Vec::new();
-    let mut used = 0;
+    let mut used: usize = 0;
     for span in &line.spans {
         let mut run = String::new();
         for c in span.content.chars() {
             let cells = c.width().unwrap_or(0);
-            if used + cells > width && used > 0 {
+            if used.saturating_add(cells) > width && used > 0 {
                 row.push(Span::styled(std::mem::take(&mut run), span.style));
                 rows.push(Line::from(std::mem::take(&mut row)).style(line.style));
                 used = 0;
             }
             run.push(c);
-            used += cells;
+            used = used.saturating_add(cells);
         }
         row.push(Span::styled(run, span.style));
     }
@@ -144,14 +146,14 @@ pub fn wrap(line: &Line<'static>, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Plain prose broken at spaces into rows of at most `width` cells.
-pub fn fold(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn fold(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     for paragraph in text.lines() {
         let mut row = String::new();
         for word in paragraph.split_whitespace() {
             let room = width.saturating_sub(row.width());
-            if !row.is_empty() && word.width() + 1 > room {
+            if !row.is_empty() && word.width().saturating_add(1) > room {
                 rows.push(std::mem::take(&mut row));
             }
             if !row.is_empty() {
@@ -165,24 +167,24 @@ pub fn fold(text: &str, width: usize) -> Vec<String> {
 }
 
 /// How many cells `text` takes.
-pub fn cells(text: &str) -> usize {
+pub(crate) fn cells(text: &str) -> usize {
     text.width()
 }
 
 /// `text` in at most `width` cells, the cut marked with an ellipsis.
-pub fn clip(text: &str, width: usize) -> String {
+pub(crate) fn clip(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
     let mut kept = String::new();
-    let mut used = 0;
+    let mut used: usize = 0;
     for c in text.chars() {
         let cells = c.width().unwrap_or(0);
-        if used + cells + 1 > width {
+        if used.saturating_add(cells).saturating_add(1) > width {
             break;
         }
         kept.push(c);
-        used += cells;
+        used = used.saturating_add(cells);
     }
     if width > 0 {
         kept.push('…');
@@ -191,7 +193,7 @@ pub fn clip(text: &str, width: usize) -> String {
 }
 
 /// `text` padded with spaces to `width` cells, or cut to it.
-pub fn pad(text: &str, width: usize) -> String {
+pub(crate) fn pad(text: &str, width: usize) -> String {
     let mut text = clip(text, width);
     let short = width.saturating_sub(text.width());
     text.extend(std::iter::repeat_n(' ', short));
@@ -201,7 +203,7 @@ pub fn pad(text: &str, width: usize) -> String {
 /// Text from outside with nothing in it that moves the cursor, changes
 /// colour or turns the reading direction round: one line, control
 /// characters and direction marks gone.
-pub fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars()
         .map(|c| if c == '\n' || c == '\t' { ' ' } else { c })
         .filter(|c| !steers(*c))
@@ -211,13 +213,13 @@ pub fn plain(text: &str) -> String {
 /// Whether a character acts on the terminal or on the text around it
 /// instead of being drawn: a control character, or one of the marks that
 /// reorder a line (a file named `gpj.exe` can be made to read `exe.jpg`).
-pub fn steers(c: char) -> bool {
+pub(crate) const fn steers(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// How long ago, in the largest unit that fits: `40 s`, `3 min`, `2 h`, `5 days`.
-pub fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds} s"),
         60..3600 => format!("{} min", seconds / 60),
@@ -227,10 +229,9 @@ pub fn ago(seconds: u64) -> String {
 }
 
 /// A size in bytes, in the largest unit that fits.
-#[allow(clippy::cast_precision_loss, reason = "a size for a person, not an account")]
-pub fn size(bytes: u64) -> String {
+pub(crate) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut amount = bytes as f64;
+    let mut amount = num::u64_to_f64(bytes);
     let mut unit = "B";
     for next in UNITS {
         unit = next;
@@ -245,13 +246,13 @@ pub fn size(bytes: u64) -> String {
 }
 
 /// Minutes as `2h 05m`, or `45m` under an hour.
-pub fn minutes(m: i64) -> String {
+pub(crate) fn minutes(m: i64) -> String {
     let m = m.max(0);
     if m >= 60 { format!("{}h {:02}m", m / 60, m % 60) } else { format!("{m}m") }
 }
 
 /// A command line as one would type it.
-pub fn quoted(args: &[String]) -> String {
+pub(crate) fn quoted(args: &[String]) -> String {
     let plain = |arg: &str| {
         !arg.is_empty() && arg.chars().all(|c| c.is_alphanumeric() || "-_=./:,@+%~".contains(c))
     };
@@ -267,7 +268,7 @@ pub fn quoted(args: &[String]) -> String {
 
 /// A typed command line cut into its words: spaces part them, quotes keep
 /// them together, a backslash takes the next character as it is.
-pub fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut open = false;
@@ -389,6 +390,6 @@ mod tests {
         assert_eq!(line, "drop 'it'\\''s here' --alias=x ''");
         assert_eq!(words(&line), args);
         assert_eq!(words("  a  \"b c\" d\\ e "), ["a", "b c", "d e"]);
-        assert!(words("   ").is_empty());
+        assert_eq!(words("   "), Vec::<String>::new());
     }
 }

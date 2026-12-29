@@ -7,7 +7,7 @@
 
 mod backup;
 mod inside;
-pub mod lines;
+pub(crate) mod lines;
 mod restore;
 mod source;
 
@@ -17,13 +17,13 @@ use super::menu::Menu;
 use crate::ui::{kit::sections::Sections, view::View};
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "Encrypted backups of what cannot be downloaded again, checked after they are written, and the way back from one.";
+pub(crate) const ABOUT: &str = "Encrypted backups of what cannot be downloaded again, checked after they are written, and the way back from one.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 1;
+pub(crate) const SCENE: usize = 1;
 
 /// The tab's first page.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     let source: Arc<dyn source::Freezer> = Arc::new(source::Real);
     Box::new(Sections::new(
         "Backups",

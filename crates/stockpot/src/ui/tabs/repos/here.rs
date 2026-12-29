@@ -115,9 +115,11 @@ enum Item<'a> {
 }
 
 /// The repository of the directory the screen was started in.
-pub struct Here {
+pub(super) struct Here {
     store: Shared,
     /// What the directory says. `None` until it was asked.
+    // Not asked, asked and no checkout, and a checkout are three answers.
+    #[allow(clippy::option_option)]
     local: Option<Option<Local>>,
     task: Task<Result<Read, Trouble>>,
     /// The audit, and whether it looked releases up.
@@ -127,7 +129,7 @@ pub struct Here {
 
 impl Here {
     /// The section, over what `store` already knows of the repository.
-    pub fn new(store: Shared) -> Self {
+    pub(super) fn new(store: Shared) -> Self {
         Self {
             store,
             local: None,
@@ -281,11 +283,11 @@ fn shuck_lines(cx: &Cx<'_>, width: usize) -> Vec<Line<'static>> {
         first.push(muted(format!(" · {} running", ci.running)));
     }
     // A note that does not fit beside the verdict goes under it, folded.
-    let note = ci.note.as_deref().map(plain).unwrap_or_default();
+    let note = ci.note.as_deref().map_or_default(plain);
     let used: usize = first.iter().map(|span| cells(&span.content)).sum();
     let mut under = Vec::new();
     if note.is_empty() {
-    } else if used + 3 + cells(&note) <= width {
+    } else if used.saturating_add(3).saturating_add(cells(&note)) <= width {
         first.push(muted(format!(" · {note}")));
     } else {
         under = fold(&note, width.saturating_sub(9));
@@ -347,6 +349,8 @@ impl View for Here {
         }
     }
 
+    // One page drawn top to bottom: its parts share what is read at the top.
+    #[allow(clippy::too_many_lines)]
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) {
         self.find(cx);
         let Some(Some(local)) = &self.local else {
@@ -398,8 +402,8 @@ impl View for Here {
         match (mine, repo, &trouble) {
             (Some(_), ..) => {}
             (None, Some(_), _) => {
-                let none = format!("No pull request is open for {}.", plain(&local.branch));
-                lines.extend(told(&none, width));
+                let nothing = format!("No pull request is open for {}.", plain(&local.branch));
+                lines.extend(told(&nothing, width));
             }
             (None, None, Some(trouble)) => {
                 let (title, why) = trouble.words();
@@ -592,9 +596,9 @@ mod tests {
 
     fn audited(page: &mut Here, cx: &Cx<'_>) {
         page.shown(cx);
-        let until = Instant::now() + Duration::from_secs(20);
+        let began = Instant::now();
         while page.pins.get().is_none() {
-            assert!(Instant::now() < until, "the audit never came");
+            assert!(began.elapsed() < Duration::from_secs(20), "the audit never came");
             std::thread::sleep(Duration::from_millis(2));
             page.tick(cx);
         }
@@ -713,7 +717,7 @@ mod tests {
         assert!(matches!(press(&mut page, &cx, KeyCode::Enter), Act::Pass));
         assert!(matches!(press(&mut page, &cx, KeyCode::Char('r')), Act::Pass));
         assert!(page.pins.idle() && page.task.idle());
-        assert!(page.hints(&cx).is_empty());
+        assert_eq!(page.hints(&cx), Vec::<Hint>::new());
     }
 
     #[test]

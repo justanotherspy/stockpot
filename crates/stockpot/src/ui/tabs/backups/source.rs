@@ -10,7 +10,7 @@ use freezer::{BackupPlan, Freeze, Inside, Kept, Last, Opened, RestorePlan};
 use crate::ui::kit::text::plain;
 
 /// What the pages ask about backups.
-pub trait Freezer: Send + Sync {
+pub(super) trait Freezer: Send + Sync {
     /// The last backup, from stockpot's own record.
     fn last(&self) -> Last;
 
@@ -23,7 +23,7 @@ pub trait Freezer: Send + Sync {
 }
 
 /// What came of trying to open a backup folder.
-pub enum Door {
+pub(super) enum Door {
     /// It is open.
     Open(Arc<dyn Shelf>),
     /// It needs a passphrase, or another one. The words say which.
@@ -33,7 +33,7 @@ pub enum Door {
 }
 
 /// A backup folder that is open.
-pub trait Shelf: Send + Sync {
+pub(super) trait Shelf: Send + Sync {
     /// The folder, the way a person writes it.
     fn folder(&self) -> String;
 
@@ -45,7 +45,7 @@ pub trait Shelf: Send + Sync {
 }
 
 /// One backup, with everything that is in it.
-pub trait Tub: Send + Sync {
+pub(super) trait Tub: Send + Sync {
     /// What is in it, group by group.
     fn groups(&self) -> Vec<Inside>;
 
@@ -65,7 +65,7 @@ fn words(error: impl std::fmt::Display) -> String {
 }
 
 /// The home directory and restic, through the freezer crate.
-pub struct Real;
+pub(super) struct Real;
 
 impl Freezer for Real {
     fn last(&self) -> Last {
@@ -117,7 +117,7 @@ impl Tub for freezer::Contents {
 
 /// A freezer that answers from what a test gave it.
 #[cfg(test)]
-pub mod fake {
+pub(super) mod fake {
     use std::sync::Mutex;
 
     use freezer::Place;
@@ -125,11 +125,11 @@ pub mod fake {
     use super::*;
 
     /// The passphrase that opens the fake backup folder.
-    pub const PASSPHRASE: &str = "correct horse battery";
+    pub(crate) const PASSPHRASE: &str = "correct horse battery";
 
     /// How the fake backup folder answers a knock.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub enum Lock {
+    pub(crate) enum Lock {
         /// There is no folder.
         #[default]
         Nothing,
@@ -141,7 +141,7 @@ pub mod fake {
 
     /// Answers from what it holds, and notes what it was asked.
     #[derive(Default)]
-    pub struct Fake {
+    pub(crate) struct Fake {
         /// The last backup.
         pub last: Last,
         /// The plan of the next one, or none to have planning fail.
@@ -154,8 +154,8 @@ pub mod fake {
 
     impl Fake {
         /// What was asked so far.
-        pub fn asked(&self) -> Vec<String> {
-            self.asked.lock().map(|asked| asked.clone()).unwrap_or_default()
+        pub(crate) fn asked(&self) -> Vec<String> {
+            self.asked.lock().map_or_default(|asked| asked.clone())
         }
 
         fn note(&self, what: String) {
@@ -166,7 +166,7 @@ pub mod fake {
     }
 
     /// A plan of three groups, two of them chosen, into a folder that is ready.
-    pub fn plan() -> BackupPlan {
+    pub(crate) fn plan() -> BackupPlan {
         let group = |name: &str, chosen, files, bytes: u64| freezer::GroupPlan {
             name: name.to_owned(),
             about: format!("the {name} of the house"),
@@ -204,7 +204,7 @@ pub mod fake {
     }
 
     /// The backups in the fake folder, the newest first.
-    pub fn backups() -> Vec<Kept> {
+    pub(crate) fn backups() -> Vec<Kept> {
         let kept = |short: &str, when: &str, groups: &[&str]| Kept {
             id: format!("{short}{short}"),
             short: short.to_owned(),
@@ -234,13 +234,13 @@ pub mod fake {
         }
 
         fn open(&self, from: Option<&Path>, passphrase: Option<&str>) -> Result<Door, String> {
-            let from = from.map(|from| from.display().to_string()).unwrap_or_default();
+            let from = from.map_or_default(|from| from.display().to_string());
             // Whether one was given is all a note may say about a passphrase.
             self.note(format!("open from={from} typed={}", passphrase.is_some()));
-            let shelf = || Door::Open(Arc::new(FakeShelf));
+            let opened = || Door::Open(Arc::new(FakeShelf));
             Ok(match (self.lock, passphrase) {
                 (Lock::Nothing, _) => Door::Nothing("No backup was made from here yet.".into()),
-                (Lock::Kept, None) | (_, Some(PASSPHRASE)) => shelf(),
+                (Lock::Kept, None) | (_, Some(PASSPHRASE)) => opened(),
                 (Lock::Locked, None) => Door::Locked("It needs its passphrase.".into()),
                 (_, Some(_)) => Door::Locked("That passphrase does not open it.".into()),
             })
@@ -248,7 +248,7 @@ pub mod fake {
     }
 
     /// The fake backup folder, open.
-    pub struct FakeShelf;
+    pub(crate) struct FakeShelf;
 
     impl Shelf for FakeShelf {
         fn folder(&self) -> String {
@@ -270,7 +270,7 @@ pub mod fake {
 
     /// One fake backup: documents and keys, two of whose files are in the
     /// way wherever it is restored.
-    pub struct FakeTub {
+    pub(crate) struct FakeTub {
         backup: Kept,
     }
 
@@ -296,10 +296,18 @@ pub mod fake {
             // A path that is no group is one small file.
             let paths = items.iter().filter(|item| groups.iter().all(|g| g.name != **item)).count();
             let paths = u64::try_from(paths).unwrap_or(0);
-            let files =
-                groups.iter().filter(wanted).map(|inside| inside.files).sum::<u64>() + paths;
-            let bytes =
-                groups.iter().filter(wanted).map(|inside| inside.bytes).sum::<u64>() + paths * 100;
+            let files = groups
+                .iter()
+                .filter(wanted)
+                .map(|inside| inside.files)
+                .sum::<u64>()
+                .saturating_add(paths);
+            let bytes = groups
+                .iter()
+                .filter(wanted)
+                .map(|inside| inside.bytes)
+                .sum::<u64>()
+                .saturating_add(paths.saturating_mul(100));
             let to =
                 to.map_or_else(|| "/home/cook/thawed".to_owned(), |to| to.display().to_string());
             let mut command = vec![

@@ -123,7 +123,7 @@ fn steps(store: &Store) -> (Vec<Step>, Vec<What>) {
 }
 
 /// The posture of every repository, with the fixes as one plan.
-pub struct Secure {
+pub(super) struct Secure {
     store: Shared,
     list: PlanList,
     what: Vec<What>,
@@ -139,7 +139,7 @@ pub struct Secure {
 
 impl Secure {
     /// The section over `store`.
-    pub fn new(store: Shared) -> Self {
+    pub(super) fn new(store: Shared) -> Self {
         Self {
             store,
             list: PlanList::default(),
@@ -331,7 +331,7 @@ impl View for Secure {
             Some(What::Check(slug, check)) => store
                 .repo(slug)
                 .and_then(|repo| repo.posture.iter().find(|c| &c.id == check))
-                .map(|check| {
+                .map_or_default(|check| {
                     let mut said = check_about(check);
                     if check.fix.is_some() {
                         said.push(
@@ -340,8 +340,7 @@ impl View for Secure {
                         );
                     }
                     said
-                })
-                .unwrap_or_default(),
+                }),
             None => Vec::new(),
         };
         drop(store);
@@ -456,7 +455,7 @@ mod tests {
         Store::with(vec![busy, calm, bare]).shared()
     }
 
-    fn online<'a>(snapshot: &'a Snapshot) -> Cx<'a> {
+    fn online(snapshot: &Snapshot) -> Cx<'_> {
         Cx { offline: false, ..tabs::test_cx(snapshot) }
     }
 
@@ -487,7 +486,7 @@ mod tests {
         }
         assert!(!text.contains("o/bare"), "a repository with no checks read has no row: {text}");
         assert!(!text.contains("Secret scanning"), "a check that passes is counted, not listed");
-        assert!(page.list.chosen_ids().is_empty());
+        assert_eq!(page.list.chosen_ids(), Vec::<String>::new());
         assert_eq!(page.badge(&cx), None);
         for (width, height) in [(34, 6), (70, 18), (100, 30), (220, 70)] {
             screen(&mut page, &cx, width, height);
@@ -498,7 +497,7 @@ mod tests {
         press(&mut page, &cx, KeyCode::Down);
         press(&mut page, &cx, KeyCode::Down);
         press(&mut page, &cx, KeyCode::Char(' '));
-        assert!(page.list.chosen_ids().is_empty());
+        assert_eq!(page.list.chosen_ids(), Vec::<String>::new());
     }
 
     #[test]
@@ -522,8 +521,8 @@ mod tests {
             (ask.tag, ask.risk, ask.word.as_deref(), ask.yes.as_str()),
             (FIX, Risk::Changes, None, "Apply")
         );
-        assert!(lines[0].ends_with(" on o/busy"), "{:?}", lines);
-        assert!(lines[1].contains("vulnerability_alerts (fail) now reads"), "{:?}", lines);
+        assert!(lines[0].ends_with(" on o/busy"), "{lines:?}");
+        assert!(lines[1].contains("vulnerability_alerts (fail) now reads"), "{lines:?}");
         let runs = lines.last().unwrap();
         assert!(
             runs.starts_with(
@@ -563,7 +562,7 @@ mod tests {
         assert!(ask.lines.iter().all(|row| cells(row) <= 56), "{:?}", ask.lines);
         assert_eq!(ask.title, "Apply 2 fixes on GitHub?");
         let runs: Vec<&String> = lines.iter().filter(|l| l.starts_with("Runs: ")).collect();
-        assert_eq!(runs.len(), 1, "{:?}", lines);
+        assert_eq!(runs.len(), 1, "{lines:?}");
         assert!(
             runs[0].starts_with(
                 "Runs: stockpot skim secure o/busy --fix vulnerability_alerts delete_branch_on_merge --apply --expect "

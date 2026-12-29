@@ -49,7 +49,7 @@ fn items(store: &Store) -> Vec<Item<'_>> {
 }
 
 /// How a repository reads at a glance.
-pub fn need_tone(repo: &Repo) -> Tone {
+pub(super) fn need_tone(repo: &Repo) -> Tone {
     let (failing, urgent, ready, to_fix) = repo.need();
     if failing || urgent > 0 {
         Tone::Bad
@@ -72,7 +72,7 @@ fn repo_line(
     let tone = need_tone(repo);
     let cellsof = [ci_cell(repo), updates_cell(repo), alerts_cell(repo), posture_cell(repo)];
     // Columns only when the last of them still has room to say something.
-    if width < 3 + name_width + 24 + 16 + 26 + 8 + 22 {
+    if width < name_width.saturating_add(3 + 24 + 16 + 26 + 8 + 22) {
         let said: Vec<&str> =
             cellsof.iter().map(|(text, _)| text.as_str()).filter(|text| !text.is_empty()).collect();
         return Row {
@@ -98,11 +98,11 @@ fn repo_line(
         Span::raw(" "),
         Span::styled(pad(name, name_width), name_style),
     ];
-    let mut room = width.saturating_sub(3 + name_width);
+    let mut room = width.saturating_sub(name_width.saturating_add(3));
     // On a wide screen the checks and the alerts, which say the most, get
     // more of the room that is left over.
     let spare = room.saturating_sub(24 + 16 + 26 + 26 + 8) / 2;
-    let (ci, alerts) = (24 + spare.min(20), 26 + spare.min(20));
+    let (ci, alerts) = (spare.min(20).saturating_add(24), spare.min(20).saturating_add(26));
     for ((text, tone), column) in cellsof.into_iter().zip([ci, 16, alerts, usize::MAX]) {
         let column = column.min(room.saturating_sub(2));
         spans.push(Span::raw("  "));
@@ -110,7 +110,7 @@ fn repo_line(
         let quiet = matches!(tone, Tone::Good | Tone::Plain);
         let padded = pad(&text, column);
         spans.push(if quiet { draw::muted(padded) } else { toned(padded, tone) });
-        room = room.saturating_sub(column + 2);
+        room = room.saturating_sub(column.saturating_add(2));
     }
     Line::from(spans).style(Style::new().bg(ground))
 }
@@ -146,7 +146,7 @@ fn about(repo: &Repo) -> Vec<String> {
 }
 
 /// The list of repositories.
-pub struct List {
+pub(super) struct List {
     store: Shared,
     listing: Listing,
     /// Whether the first reading was asked for.
@@ -155,7 +155,7 @@ pub struct List {
 
 impl List {
     /// The list over `store`.
-    pub fn new(store: Shared) -> Self {
+    pub(super) fn new(store: Shared) -> Self {
         Self { store, listing: Listing::default(), asked: false }
     }
 

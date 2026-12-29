@@ -72,7 +72,7 @@ fn find(
 }
 
 /// The page.
-pub struct Restore {
+pub(super) struct Restore {
     source: Arc<dyn Freezer>,
     found: Task<Result<Found, String>>,
     rows: Rows,
@@ -83,7 +83,7 @@ pub struct Restore {
 
 impl Restore {
     /// The page over `source`. Nothing is opened until it is shown.
-    pub fn new(source: Arc<dyn Freezer>) -> Self {
+    pub(super) fn new(source: Arc<dyn Freezer>) -> Self {
         Self { source, found: Task::default(), rows: Rows::default(), from: None, list: Rect::ZERO }
     }
 
@@ -99,10 +99,10 @@ impl Restore {
         let Some(Ok(Found::Open { shelf, typed, .. })) = self.found.get() else {
             return self.open(None);
         };
-        let (shelf, typed) = (Arc::clone(shelf), *typed);
+        let (opened, typed) = (Arc::clone(shelf), *typed);
         self.found.start(move || {
-            let backups = shelf.backups()?;
-            Ok(Found::Open { shelf, backups, typed })
+            let backups = opened.backups()?;
+            Ok(Found::Open { shelf: opened, backups, typed })
         });
     }
 
@@ -175,7 +175,7 @@ impl View for Restore {
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) {
         self.list = Rect::ZERO;
         let folder = "f names a backup folder to restore from.";
-        let (shelf, backups) = match self.found.get() {
+        let (opened, backups) = match self.found.get() {
             None => return waiting(f, area, "Opening the backup folder", cx.clock),
             Some(Err(why)) => {
                 let why = format!("{}. r tries again, {folder}", plain(why));
@@ -201,7 +201,7 @@ impl View for Restore {
         };
         if backups.is_empty() {
             let why =
-                format!("{} is a backup folder with no backup in it. {folder}", shelf.folder());
+                format!("{} is a backup folder with no backup in it. {folder}", opened.folder());
             return empty(f, area, "No backups yet", &plain(&why));
         }
 
@@ -210,7 +210,7 @@ impl View for Restore {
         let (name, rest) = top(area, 2.min(area.height.saturating_sub(1)));
         // A path keeps its letters as they are, so it is no part of the heading.
         let mut title = heading("  backups in ");
-        title.spans.push(muted(plain(&shelf.folder())));
+        title.spans.push(muted(plain(&opened.folder())));
         title.spans.push(faint(format!("   newest first   {}", self.rows.place())));
         if self.found.running() {
             title.spans.push(faint(format!("   {} looking again", spinner(cx.clock))));
@@ -345,7 +345,7 @@ mod tests {
 
     fn page(lock: Lock, cx: &Cx<'_>) -> (Restore, Arc<Fake>) {
         let fake = Arc::new(Fake { lock, ..Fake::default() });
-        let mut page = Restore::new(Arc::clone(&fake) as Arc<dyn Freezer>);
+        let mut page = Restore::new(Arc::<Fake>::clone(&fake));
         page.shown(cx);
         settle(&mut page, cx);
         (page, fake)

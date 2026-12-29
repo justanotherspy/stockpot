@@ -11,6 +11,7 @@ mod hook;
 mod line;
 mod link;
 mod mcp;
+mod num;
 mod setup;
 mod snapshot;
 mod summary;
@@ -74,6 +75,8 @@ enum Shared {
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
         /// Draw one frame of this size (COLUMNSxROWS) to stdout and exit
+        // clap prints this as the flag's help, and a backtick would show there.
+        #[allow(clippy::doc_markdown)]
         #[arg(long, value_name = "SIZE")]
         frame: Option<String>,
     },
@@ -243,10 +246,18 @@ fn run_tool(tool: &str, args: Vec<OsString>) -> ExitCode {
         "serve" => code(serve::run(args)),
         "drop" => code(serve::drop_cli(args)),
         _ => garnish::cli::run_from(args).unwrap_or_else(|e| {
-            eprintln!("{e:?}");
+            complain(&format!("{e:?}"));
             ExitCode::FAILURE
         }),
     }
+}
+
+/// Writes one line to stderr, where a command says what went wrong.
+///
+/// A stderr that cannot be written to costs the line and nothing else: there
+/// is nowhere left to say so, and the exit code is the same without it.
+pub(crate) fn complain(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 /// A run or a plan of everything says what restock leaves alone: firmware
@@ -285,8 +296,7 @@ fn shared(cli: Cli) -> ExitCode {
         Shared::Board { offline, dir, frame } => board::run(offline, dir, frame.as_deref()),
         Shared::Ui { tool, offline, dir, catalog } => {
             if catalog {
-                print!("{}", ui::listing());
-                Ok(())
+                write!(std::io::stdout().lock(), "{}", ui::listing()).map_err(Into::into)
             } else {
                 ui::run(tool.as_deref(), offline, dir)
             }
@@ -321,7 +331,7 @@ fn shared(cli: Cli) -> ExitCode {
         Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             // An error may quote a server or a file.
-            eprintln!("stockpot: {}", shuck_core::plain::plain(&format!("{e:#}")));
+            complain(&format!("stockpot: {}", shuck_core::plain::plain(&format!("{e:#}"))));
             ExitCode::from(2)
         }
     }

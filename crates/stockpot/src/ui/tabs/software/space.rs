@@ -21,11 +21,11 @@ use crate::ui::{
 const WORD: &str = "remove";
 
 /// What can be freed, as a kind of plan.
-pub struct DiskSpace;
+pub(super) struct DiskSpace;
 
 /// What takes room on this machine and could give it back. Reads only: it
 /// measures folders and asks each tool where its cache is.
-pub fn look() -> Look<Vec<Space>> {
+pub(super) fn look() -> Look<Vec<Space>> {
     if !devup::supported() {
         return Look::Elsewhere;
     }
@@ -186,7 +186,7 @@ fn notes(space: &Space, held: &str) -> String {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::{
@@ -216,7 +216,7 @@ pub mod tests {
 
     /// One of everything: a plain cache, one that asks for sudo, one that is
     /// in use, folders that are deleted, and logs that do not come back.
-    pub fn found() -> Vec<Space> {
+    pub(crate) fn found() -> Vec<Space> {
         vec![
             Space {
                 paths: vec!["/var/cache/apt/archives".to_owned()],
@@ -330,7 +330,7 @@ pub mod tests {
             ]
         );
         assert!(about("logs")[2].starts_with("Gone for good once removed"));
-        assert!(about("nope").is_empty());
+        assert_eq!(about("nope"), Vec::<String>::new());
     }
 
     #[test]

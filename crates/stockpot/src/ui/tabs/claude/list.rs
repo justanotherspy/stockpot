@@ -49,7 +49,7 @@ const SECRET_IN_ADDRESS: &str = "That address carries a password, a token or a q
 
 /// What a list is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(super) enum Kind {
     /// Plugins: installed, on or off.
     Plugins,
     /// Skills, slash commands and agents.
@@ -213,7 +213,7 @@ fn plugins(stock: &Stock, filter: Filter) -> Vec<Entry> {
                 Origin::Synced => "from claude.ai".to_owned(),
                 Origin::Marketplace | Origin::Other => scopes.join(", "),
             };
-            let version = plugin.version.as_deref().map(plain).unwrap_or_default();
+            let version = plugin.version.as_deref().map_or_default(plain);
             let what = brings(&plugin.brings);
 
             let mut more = Vec::new();
@@ -237,7 +237,7 @@ fn plugins(stock: &Stock, filter: Filter) -> Vec<Entry> {
                     let gone = if install.missing { "the files are missing" } else { "" };
                     dotted([
                         install.scope.word().to_owned(),
-                        install.version.as_deref().map(plain).unwrap_or_default(),
+                        install.version.as_deref().map_or_default(plain),
                         place.unwrap_or_default(),
                         gone.to_owned(),
                     ])
@@ -300,7 +300,7 @@ fn items(stock: &Stock, filter: Filter) -> Vec<Entry> {
                 ItemKind::Command => ("command", format!("/{}", plain(&item.name))),
                 ItemKind::Agent => ("agent", plain(&item.name)),
             };
-            let about = item.description.as_deref().map(plain).unwrap_or_default();
+            let about = item.description.as_deref().map_or_default(plain);
             let whence = stock.whence(&item.source);
             let mut more = Vec::new();
             if !about.is_empty() {
@@ -340,7 +340,7 @@ fn hooks(stock: &Stock, filter: Filter) -> Vec<Entry> {
         .iter()
         .filter(|hook| filter.takes(hook.source.scope))
         .map(|hook| {
-            let matcher = hook.matcher.as_deref().map(plain).unwrap_or_default();
+            let matcher = hook.matcher.as_deref().map_or_default(plain);
             let whence = stock.whence(&hook.source);
             let runs = plain(&hook.runs);
             let mut more = vec![
@@ -419,10 +419,10 @@ fn servers(stock: &Stock, filter: Filter) -> Vec<Entry> {
             more.push(format!("{whence}: {}", stock.tilde(&server.source.file)));
             more.push(String::new());
             more.push("How it stands:".to_owned());
-            more.push(match &server.why {
-                Some(why) => format!("{}: {}", server.state.word(), stock.tilded(why)),
-                None => server.state.word().to_owned(),
-            });
+            more.push(server.why.as_ref().map_or_else(
+                || server.state.word().to_owned(),
+                |why| format!("{}: {}", server.state.word(), stock.tilded(why)),
+            ));
             more.extend(server.off_in.iter().map(|repo| format!("Off in {}.", stock.tilde(repo))));
             if let Some(scope) = server.shadowed_by {
                 more.push(format!("A {scope} server of the same name is used instead of it."));
@@ -497,14 +497,15 @@ fn planned_step(step: &pantry::Step, stock: &Stock) -> Step {
 }
 
 /// One of the tab's lists.
-pub struct List {
+pub(super) struct List {
     kind: Kind,
     shared: Handle,
     entries: Vec<Entry>,
     /// The turn of the shared look the entries were made from.
     seen: Option<u64>,
     rows: Rows,
-    list: Rect,
+    /// Where the rows were drawn, for the mouse.
+    area: Rect,
     /// The changes that are planned, in the order they were asked for.
     planned: Vec<Change>,
     plan: PlanList,
@@ -521,14 +522,14 @@ pub struct List {
 
 impl List {
     /// A list of `kind`, on the tab's shared look.
-    pub fn new(kind: Kind, shared: Handle) -> Self {
+    pub(super) fn new(kind: Kind, shared: Handle) -> Self {
         Self {
             kind,
             shared,
             entries: Vec::new(),
             seen: None,
             rows: Rows::default(),
-            list: Rect::ZERO,
+            area: Rect::ZERO,
             planned: Vec::new(),
             plan: PlanList::default(),
             pending: Vec::new(),
@@ -711,7 +712,7 @@ impl List {
             .marketplaces
             .iter()
             .find(|known| plain(&known.name) == market)
-            .map(|known| {
+            .map_or_default(|known| {
                 known
                     .offers
                     .iter()
@@ -722,8 +723,7 @@ impl List {
                     })
                     .map(|name| plain(name))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         self.market = market;
         if self.offers.is_empty() {
             return Act::Prompt(Prompt {
@@ -873,7 +873,7 @@ impl View for List {
         if self.entries.is_empty() && self.planned.is_empty() {
             let (what, why) = self.kind.none();
             empty(f, rest, what, why);
-            self.list = Rect::ZERO;
+            self.area = Rect::ZERO;
             return;
         }
 
@@ -883,9 +883,9 @@ impl View for List {
         let (rest, foot) = bottom(rest, 3.min(rest.height.saturating_sub(least)));
         let steps = u16::try_from(self.plan.steps().len()).unwrap_or(u16::MAX);
         let wanted = if steps == 0 { 0 } else { steps.saturating_add(2) };
-        let (list, planned) =
-            bottom(rest, wanted.min(rest.height.saturating_sub(least)).min(rest.height / 2 + 1));
-        self.list = list;
+        let half = (rest.height / 2).saturating_add(1);
+        let (list, planned) = bottom(rest, wanted.min(rest.height.saturating_sub(least)).min(half));
+        self.area = list;
         let width = usize::from(list.width);
         let longest = self.entries.iter().map(|entry| entry.name.chars().count()).max();
         let name_width = longest.unwrap_or(0).min(width / 3).max(8);
@@ -1050,11 +1050,11 @@ impl View for List {
     }
 
     fn click(&mut self, x: u16, y: u16, _cx: &Cx<'_>) -> Act {
-        if !self.list.contains((x, y).into()) {
+        if !self.area.contains((x, y).into()) {
             return Act::None;
         }
         let before = self.rows.at;
-        if !self.rows.click(usize::from(y.saturating_sub(self.list.y))) {
+        if !self.rows.click(usize::from(y.saturating_sub(self.area.y))) {
             return Act::None;
         }
         if self.rows.at == before { self.open() } else { Act::Redraw }
@@ -1179,7 +1179,7 @@ mod tests {
         // says so and is not asked about.
         let Act::Ask(no) = press(&mut page, KeyCode::Char('a'), &cx) else { panic!() };
         assert_eq!(no.tag, stock::NOTHING);
-        assert!(page.pending.is_empty());
+        assert_eq!(page.pending, Vec::<Change>::new());
         press(&mut page, KeyCode::Char('x'), &cx);
         press(&mut page, KeyCode::Char(' '), &cx);
 
@@ -1233,7 +1233,7 @@ mod tests {
         // Another list's command is none of this one's business.
         assert!(matches!(page.reply(&Reply::Ran(Kind::Mcp.run(), Some(0)), &cx), Act::None));
         press(&mut page, KeyCode::Char('c'), &cx);
-        assert!(page.planned.is_empty());
+        assert_eq!(page.planned, Vec::<Change>::new());
     }
 
     #[test]

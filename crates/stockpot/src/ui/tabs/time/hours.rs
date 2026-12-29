@@ -24,7 +24,7 @@ const MOST_HOURS: i64 = 48;
 
 /// When there was work today: stretches from and to, in Unix seconds.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Hours {
+pub(super) struct Hours {
     /// When the person was reading, thinking or typing.
     pub you: Vec<(f64, f64)>,
     /// When an agent was generating.
@@ -34,7 +34,7 @@ pub struct Hours {
 impl Hours {
     /// The day's stretches as of `now`: the finished ones, and those in
     /// flight that garlic still counts, up to this moment.
-    pub fn of(state: &State, config: &Config, now: f64) -> Self {
+    pub(super) fn of(state: &State, config: &Config, now: f64) -> Self {
         let closed = state.intervals.iter().map(|span| (span.kind, span.start, span.end));
         let open = state
             .open
@@ -55,7 +55,7 @@ impl Hours {
     }
 
     /// When the first work of the day began.
-    pub fn first(&self) -> Option<f64> {
+    pub(super) fn first(&self) -> Option<f64> {
         self.you.iter().chain(&self.agents).map(|&(from, _)| from).reduce(f64::min)
     }
 }
@@ -72,14 +72,14 @@ fn cell(along: f64) -> usize {
 
 /// The start of the clock hour `at` lies in, in Unix seconds, on a clock
 /// `offset` seconds east of UTC.
-fn hour_of(at: f64, offset: i64) -> i64 {
+const fn hour_of(at: f64, offset: i64) -> i64 {
     whole(at).saturating_add(offset).div_euclid(HOUR).saturating_mul(HOUR).saturating_sub(offset)
 }
 
 /// Which of `width` cells between `from` and `to` any of `spans` reaches
 /// into. A stretch shorter than a cell still fills the one it is in: a short
 /// turn is not lost.
-pub fn row(spans: &[(f64, f64)], from: f64, to: f64, width: usize) -> Vec<bool> {
+pub(super) fn row(spans: &[(f64, f64)], from: f64, to: f64, width: usize) -> Vec<bool> {
     let mut cells = vec![false; width];
     let whole_row = to - from;
     if !(whole_row.is_finite() && whole_row > 0.0) {
@@ -139,7 +139,7 @@ fn clock(from: f64, to: f64, offset: i64, width: usize) -> String {
 /// a row for the agents, and the clock times under them. It runs from the
 /// hour the day's first work began in up to `now`. Nothing comes back when
 /// the day has no work in it yet, or the pane is too narrow to show it.
-pub fn lines(
+pub(super) fn lines(
     hours: &Hours,
     now: f64,
     offset: i64,
@@ -175,6 +175,8 @@ pub fn lines(
 }
 
 #[cfg(test)]
+// The sums stay as written: `mul_add` rounds once, and these floats are compared bit for bit.
+#[allow(clippy::suboptimal_flops)]
 mod tests {
     use garlic::intervals::{Interval, OpenCursor};
 
@@ -326,11 +328,12 @@ mod tests {
     fn a_day_without_work_or_a_pane_too_narrow_gets_no_strip() {
         let colours = [Color::Red, Color::Blue];
         let hours = Hours { you: vec![(NINE, NINE + 600.0)], agents: Vec::new() };
-        assert!(lines(&Hours::default(), NINE + 900.0, 0, 80, colours).is_empty());
-        assert!(lines(&hours, NINE + 900.0, 0, NAMES + NARROWEST - 1, colours).is_empty());
+        let nothing = Vec::<Line<'_>>::new();
+        assert_eq!(lines(&Hours::default(), NINE + 900.0, 0, 80, colours), nothing);
+        assert_eq!(lines(&hours, NINE + 900.0, 0, NAMES + NARROWEST - 1, colours), nothing);
         assert_eq!(lines(&hours, NINE + 900.0, 0, NAMES + NARROWEST, colours).len(), 4);
         // A clock that says the day's work has not begun yet draws nothing.
-        assert!(lines(&hours, NINE - 60.0, 0, 80, colours).is_empty());
-        assert!(lines(&hours, f64::NAN, 0, 80, colours).is_empty());
+        assert_eq!(lines(&hours, NINE - 60.0, 0, 80, colours), nothing);
+        assert_eq!(lines(&hours, f64::NAN, 0, 80, colours), nothing);
     }
 }

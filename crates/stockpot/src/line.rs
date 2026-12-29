@@ -30,11 +30,13 @@ use crate::{
 const GAP: &str = " · ";
 
 /// Render the payload on stdin to stdout.
-pub fn run(config: Option<&Path>) {
+pub(crate) fn run(config: Option<&Path>) {
     std::panic::set_hook(Box::new(|info| {
         let mut out = std::io::stdout();
         let _ = out.write_all("⚠ stockpot: internal error\n".as_bytes());
         let _ = writeln!(std::io::stderr(), "stockpot line: {info}");
+        // A status line that leaves with anything but 0 is cleared, so even a panic leaves with 0.
+        #[allow(clippy::exit)]
         std::process::exit(0);
     }));
     let mut bytes = Vec::new();
@@ -57,7 +59,7 @@ pub fn run(config: Option<&Path>) {
         workers: true,
     });
     let dir = directory(&payload);
-    let ci = dir.as_deref().map(snapshot::ci_last_known).unwrap_or_default();
+    let ci = dir.as_deref().map_or_default(snapshot::ci_last_known);
     let time = time();
     // The sous is read only when the config lets this row show one.
     let company = tick.sous.and_then(|aside| {
@@ -93,7 +95,7 @@ fn time() -> String {
 
 /// What the payload says about its session, for the sous to react to.
 fn session(tick: &Tick) -> Session {
-    tick.payload.as_ref().map(session_of).unwrap_or_default()
+    tick.payload.as_ref().map_or_default(session_of)
 }
 
 /// Minutes of a duration as garlic prints one (`45m`, `2h 15m`), whatever
@@ -241,7 +243,8 @@ fn row(time: &str, ci: &Ci, company: Option<&Company>, width: usize, paint: Pain
     };
     for (t, c) in [(time, &full), (time, &brief), (short_time, &full), (short_time, &brief)] {
         let gap = if c.is_empty() || t.is_empty() { "" } else { GAP };
-        let used = display_width(t) + display_width(gap) + display_width(c);
+        let used =
+            display_width(t).saturating_add(display_width(gap)).saturating_add(display_width(c));
         if used <= width {
             let c = if c.is_empty() { String::new() } else { colour(c) };
             let aside = company.map_or_else(String::new, |company| {
@@ -349,7 +352,7 @@ mod tests {
         let company = Company::of(&me, &aside, &failing(), TIME, &calm).unwrap();
         let alarmed = face(&me, Mood::Alarmed.frame());
         let said = me.line(Mood::Alarmed, &aside.today);
-        assert!(!said.is_empty());
+        assert_ne!(said, "");
         assert_eq!(
             row(TIME, &failing(), Some(&company), 160, Paint(false)),
             format!("{TIME} · ✗ 2 failing #42: lint, test (linux) · {alarmed} {said}")
