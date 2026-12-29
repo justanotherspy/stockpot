@@ -39,8 +39,9 @@ none. Leave both as they are.
 - Output goes through a writer handed down from the command, never
   `println!` or `eprintln!`, so a command can be run inside a test.
 - Nothing calls `std::process::exit` but the two guards that must leave
-  with 0 from inside a panic (`line.rs`, `hook.rs`): a command returns its
-  exit code.
+  with 0 from inside a panic (`line.rs`, `hook.rs`) and the thread that
+  ends the screen when its terminal is gone and the loop cannot return
+  (`see_out` in `ui/mod.rs`): a command returns its exit code.
 - What a crate keeps to itself is `pub(crate)`, not `pub`.
   `clippy::redundant_pub_crate` asks for the opposite and is the one lint
   the table allows.

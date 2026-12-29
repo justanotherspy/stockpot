@@ -154,10 +154,15 @@ with its id and a reason.
 
 ## Style
 
-- Outside tests, `unwrap`, `expect`, indexing, string slicing, `panic!`,
-  `unreachable!`, `todo!` and `dbg!` are denied and `unsafe` is forbidden
-  (`Cargo.toml`, `clippy.toml`). Use `?`, `.get(i)`, `let ... else`,
-  iterators.
+- The workspace lints are the Rust template's strict set (`Cargo.toml`,
+  `clippy.toml`): `clippy::pedantic` and `clippy::nursery`, and outside
+  tests every panic path (`unwrap`, `expect`, indexing, string slicing,
+  `panic!`, `unreachable!`, `todo!`), unchecked arithmetic, `as`, `dbg!`,
+  printing past the writer a command was handed, and
+  `std::process::exit`. `unsafe` is forbidden. Use `?`, `.get(i)`,
+  `let ... else`, iterators, `try_from` and `saturating_*` or `checked_*`:
+  `.claude/rules/rust.md` says how for each. garlic and garnish keep
+  their own lints.
 - Every module has a `//!` line saying what it owns and every `pub` item a
   `///` doc. Comments say what and why, briefly, and never narrate a change.
 - Small modules that own one thing. Logic in pure functions that take

@@ -79,10 +79,11 @@ about today.
   system keyring through a pipe, never as an argument.
 - `unsafe` code is forbidden by the workspace lints (`Cargo.toml`) and by
   garnish's own. The same lints name `unwrap`, `expect`, indexing, string
-  slicing and `panic!`, and `just clippy` fails on any of them outside
-  tests. garlic is outside these lints: it keeps the ones it came with, and
-  its one `unsafe` block is in a test.
-- A release build aborts on a panic (`panic = "abort"`).
+  slicing, `panic!` and unchecked arithmetic, and `just clippy` fails on
+  any of them outside tests. garlic is outside these lints: it keeps the
+  ones it came with, and its one `unsafe` block is in a test.
+- A release build aborts on a panic and on an integer overflow
+  (`panic = "abort"`, `overflow-checks = true`).
 
 **Releases**, as built. None has been made.
 
