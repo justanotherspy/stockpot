@@ -366,7 +366,7 @@ fn looked(how: &Look, roots: Finder<'_>) -> Result<Inventory> {
     }
     let named = how.repos.iter().map(|dir| repo_root(dir));
     let below = how.under.iter().flat_map(|dir| repos_under(dir, REPO_DEPTH));
-    let roots = roots(how.dir.as_deref())?.with_repos(named.chain(below).collect::<Vec<_>>());
+    let roots = roots(how.dir.as_deref())?.with_repos(named.chain(below));
     let found = inventory(&roots);
     Ok(match how.scope {
         Some(scope) => found.only(scope),
@@ -577,7 +577,7 @@ mod tests {
         let third = dir.path().join("many/third");
         put(&third.join(".git/HEAD"), "ref: refs/heads/main\n");
         put(&third.join(".mcp.json"), r#"{"mcpServers": {"third-only": {"command": "x"}}}"#);
-        let lone = Roots::at(roots.config.clone(), roots.project.clone());
+        let lone = Roots::at(roots.config.clone(), roots.project);
         assert!(!said(&lone, &["mcp"]).contains("third-only"));
         let named = said(&lone, &["mcp", "--repos", third.to_str().unwrap()]);
         assert!(named.contains("third-only") && named.contains("project@third"), "{named}");

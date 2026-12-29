@@ -2,10 +2,10 @@
 
 Owner: Dan. Builder: Claude. This is the target design of the
 whole system and the Claude Code contract it depends on; when the design
-changes, it changes here first, with the reason (`CLAUDE.md` § Phase
-protocol). Everything here is implemented or named as the open phase in
-`PLAN.md`. Progress lives in `PLAN.md`; dated decisions, reviews and
-history in `WORKLOG.md`.
+changes, it changes here first, with the reason (`CLAUDE.md`, its
+introduction). `PLAN.md` (progress and the open phase) and `WORKLOG.md`
+(dated decisions, reviews and history) did not come along: they are in the
+repository garnish came from.
 
 ## 1. Purpose
 
@@ -1525,7 +1525,7 @@ location (§ 4).
 | `garnish reserve [buddy\|pot\|both\|off\|N]` | cells kept free on the right of every row for what stands beside the prompt (§ 2.1): writes the top-level `reserve_right` of the config a writing command writes (§ 4's target), `buddy` 14, `pot` 12, `both` 26, `off` 0, or a number up to 1024; without an argument it prints the value in force and the `width` row of `doctor`. The one line is replaced where it stands (or added under the last top-level key, above the first table), every other byte of the file kept, with the § 5 backup. The edit is checked before anything is written: the new text must parse to the old table with that one key changed. A file that does not parse, or a `reserve_right` that is not one plain line (a quoted key, a value over several lines), is refused with the line to type by hand; with no config file the annotated default is written with the key set |
 | `garnish skills install [--dir D] \| list` | copy the skills (§ 13) into `~/.claude/skills/` (`$CLAUDE_CONFIG_DIR/skills/` when set; or `D`); `install` does this unless `--no-skills` |
 | `garnish preview <file\|dir> [--preset P] [--icons S] [--theme T] [--color M] [--width N]` | render a fixture or every `*.json` in a directory under dim `── <name>` headings, rows faint as on screen (§ 2.1; `--color never` plain); never reads the cache or spawns; `--preset` replaces the file's rows, so their problems and whether a `[box.<name>]` is joined go unreported |
-| `garnish docs --out DIR` | regenerate docs from schemas; a maintainer's tool, hidden from `--help`, no default directory (it replaces same-named files); `make docs` runs via the docs-sync test |
+| `garnish docs --out DIR` | regenerate docs from schemas; a maintainer's tool, hidden from `--help`, no default directory (it replaces same-named files); `just garnish-docs` runs via the docs-sync test |
 | `garnish modules` | list module ids + summaries |
 | `garnish presets` | list the gallery presets (§ 12): name, summary, declared width, requirement |
 | `garnish gc` | sweep stale cache dirs |
@@ -1533,7 +1533,9 @@ location (§ 4).
 ## 8. Performance budget
 
 hyperfine (`bench/run.sh`, release, `-N`, warmup 20, 300 runs), gated by
-`bench/check.sh` (jq over hyperfine's JSON):
+`bench/check.sh` (jq over hyperfine's JSON). Those two scripts did not come
+along: in this workspace `just bench` runs `benches/tick.rs` and nothing
+gates the budget.
 
 | scenario | mean | p99 |
 |---|---|---|
@@ -1662,8 +1664,8 @@ off.
   hook-up, first config, troubleshooting); `garnish docs` never writes it.
 - `examples/garnish.toml` is what `config init` writes, kept in sync by the
   same test.
-- `README.md` is for users and links to the guide and reference; `CLAUDE.md`,
-  `PLAN.md` and `SPRITE.md` are for building the project.
+- `README.md` is for users and links to the guide and reference; `CLAUDE.md`
+  is for building the project.
 - `presets/` (§ 12) holds named example configs; `docs/presets.md` is
   generated from them.
 
@@ -1966,8 +1968,7 @@ ordinary `garnish.toml` of § 4.
   60 × 12 it shows one line asking for room and takes no click and no key
   but `q`, `Esc`, `Ctrl+C`; a resize redraws everything at the new width.
 - **Cost and shape.** The TUI lives in `src/setup/`, never entered on the
-  render path, so the tick budget (§ 8) does not move (`bench/run.sh`
-  checks). Crates: `ratatui` with the `crossterm` backend, the one new
-  dependency pair. `setup` reads schemas, presets, bundled fixtures and the
+  render path, so the tick budget (§ 8) does not move. Crates: `ratatui`
+  with the `crossterm` backend, the one new dependency pair. `setup` reads schemas, presets, bundled fixtures and the
   config; it runs no command and makes no network call. Screens have
   snapshot tests (§ 9).

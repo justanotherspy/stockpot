@@ -15,7 +15,7 @@ use crate::ui::{
 
 /// What kind of line this is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(super) enum Kind {
     /// A heading of ours.
     Head,
     /// Text from outside.
@@ -26,14 +26,14 @@ pub enum Kind {
 
 /// Text from outside as lines for a reader: one for each line of it,
 /// control characters gone, tabs as spaces.
-pub fn text_lines(text: &str) -> Vec<(Kind, String)> {
+pub(super) fn text_lines(text: &str) -> Vec<(Kind, String)> {
     text.lines().map(|line| (Kind::Text, plain(&line.replace('\t', "    ")))).collect()
 }
 
 /// A log's text without the colour codes a runner wrote into it: `ESC [`,
 /// its parameters and its last byte go as one. Whatever is left is still
 /// text from outside, and goes through `plain` like any other.
-pub fn uncoloured(text: &str) -> String {
+pub(super) fn uncoloured(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -59,14 +59,14 @@ pub fn uncoloured(text: &str) -> String {
 }
 
 /// A page that shows `lines` and scrolls.
-pub struct Reader {
+pub(super) struct Reader {
     title: String,
     pager: Pager,
 }
 
 impl Reader {
     /// A reader called `title` over `lines`.
-    pub fn new(title: impl Into<String>, lines: Vec<(Kind, String)>) -> Self {
+    pub(super) fn new(title: impl Into<String>, lines: Vec<(Kind, String)>) -> Self {
         let lines = lines
             .into_iter()
             .map(|(kind, text)| match kind {
@@ -80,7 +80,7 @@ impl Reader {
 
     /// The text, for a test to read.
     #[cfg(test)]
-    pub fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         self.pager.text()
     }
 }

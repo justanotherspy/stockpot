@@ -20,7 +20,7 @@ const MAX_SECTION_CHARS: usize = 3000;
 const MAX_ANSWER_BYTES: u64 = 256 * 1024;
 
 /// A formatted message: the notification text and its blocks.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Formatted {
     /// Fallback text, header and body.
     pub text: String,
@@ -62,18 +62,18 @@ fn quoted(escaped: &str) -> Vec<String> {
         loop {
             let room = MAX_SECTION_CHARS - 2;
             let (head, tail) = if js_len(line) > room { cut(line, room) } else { (line, "") };
-            let size = js_len(head) + 2;
-            if length > 0 && length + 1 + size > MAX_SECTION_CHARS {
+            let size = js_len(head).saturating_add(2);
+            if length > 0 && length.saturating_add(1).saturating_add(size) > MAX_SECTION_CHARS {
                 pieces.push(std::mem::take(&mut piece));
                 length = 0;
             }
             if length > 0 {
                 piece.push('\n');
-                length += 1;
+                length = length.saturating_add(1);
             }
             piece.push_str("> ");
             piece.push_str(head);
-            length += size;
+            length = length.saturating_add(size);
             if tail.is_empty() {
                 break;
             }
@@ -90,14 +90,17 @@ fn cut(line: &str, room: usize) -> (&str, &str) {
     let (mut at, mut used) = (0_usize, 0_usize);
     let mut rest = line;
     while let Some(first) = rest.chars().next() {
-        let bytes =
-            if first == '&' { rest.find(';').map_or(1, |end| end + 1) } else { first.len_utf8() };
+        let bytes = if first == '&' {
+            rest.find(';').map_or(1, |end| end.saturating_add(1))
+        } else {
+            first.len_utf8()
+        };
         let Some((token, tail)) = rest.split_at_checked(bytes) else { break };
-        used += js_len(token);
+        used = used.saturating_add(js_len(token));
         if used > room {
             break;
         }
-        at += bytes;
+        at = at.saturating_add(bytes);
         rest = tail;
     }
     line.split_at_checked(at).unwrap_or((line, ""))
@@ -192,7 +195,7 @@ fn judge(status: u16, retry_after: Option<u64>, body: Option<&Value>) -> Result<
     let error = body
         .and_then(|b| b.get("error"))
         .and_then(Value::as_str)
-        .map(|e| e.chars().filter(|c| c.is_ascii_graphic()).take(80).collect::<String>())
+        .map(|e| e.chars().filter(char::is_ascii_graphic).take(80).collect::<String>())
         .filter(|e| !e.is_empty());
     let reason = error.map_or_else(
         || format!("slack answered {status}"),
@@ -261,8 +264,9 @@ mod tests {
             .map(|b| b["text"]["text"].as_str().unwrap())
             .collect();
         assert!(texts.iter().all(|t| js_len(t) <= MAX_SECTION_CHARS), "a section is too long");
-        let lines = texts[1..].iter().flat_map(|t| t.split('\n'));
-        (texts.len() - 1, lines.map(|l| l.strip_prefix("> ").expect("a quoted line")).collect())
+        let body = &texts[1..];
+        let lines = body.iter().flat_map(|t| t.split('\n'));
+        (body.len(), lines.map(|l| l.strip_prefix("> ").expect("a quoted line")).collect())
     }
 
     #[test]

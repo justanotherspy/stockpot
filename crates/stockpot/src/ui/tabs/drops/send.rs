@@ -58,7 +58,7 @@ fn tidy(typed: &str) -> String {
 /// right edge when there is room for one.
 fn row(
     name: &str,
-    value: Span<'static>,
+    value: &Span<'static>,
     right: Span<'static>,
     picked: bool,
     width: usize,
@@ -72,7 +72,7 @@ fn row(
     let room = width.saturating_sub(2 + NAMES + 2 + 1);
     let note = cells(right.content.as_ref());
     // The note goes before the value does.
-    let note = if note > 0 && note + 14 <= room { note + 2 } else { 0 };
+    let note = if note > 0 && note.saturating_add(14) <= room { note.saturating_add(2) } else { 0 };
     let value_room = room.saturating_sub(note);
     let value =
         Span::styled(pad(&clip(value.content.as_ref(), value_room), value_room), value.style);
@@ -92,7 +92,7 @@ fn row(
 }
 
 /// A drop to write and send.
-pub struct SendPage {
+pub(super) struct SendPage {
     source: Source,
     /// Where drops go when nothing is typed here.
     base: Endpoint,
@@ -114,7 +114,7 @@ pub struct SendPage {
 
 impl SendPage {
     /// The page over `source`.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         let from = source.clone();
         Self {
             base: source.endpoint.clone(),
@@ -202,12 +202,12 @@ impl SendPage {
         } else if length > MAX_MESSAGE_CHARS {
             Some(format!(
                 "The message is {} too long: a drop carries {MAX_MESSAGE_CHARS} at most",
-                count(length - MAX_MESSAGE_CHARS, "character")
+                count(length.saturating_sub(MAX_MESSAGE_CHARS), "character")
             ))
         } else if name > MAX_ALIAS_CHARS {
             Some(format!(
                 "The name is {} too long: {MAX_ALIAS_CHARS} at most",
-                count(name - MAX_ALIAS_CHARS, "character")
+                count(name.saturating_sub(MAX_ALIAS_CHARS), "character")
             ))
         } else {
             None
@@ -379,7 +379,7 @@ impl View for SendPage {
             vec![(None, spread(title, door, width)), (None, Line::default())];
         let at = self.rows.at;
         for (index, (name, (value, right))) in ROWS.iter().zip(self.fields()).enumerate() {
-            all.push((Some(index), row(name, value, right, index == at, width)));
+            all.push((Some(index), row(name, &value, right, index == at, width)));
         }
 
         // Under the rows: the last send, a word when nothing is set up, and
@@ -415,16 +415,16 @@ impl View for SendPage {
         }
 
         // A pane with room to spare starts one line down, as the Time pages do.
-        let roomy = all.len() + under.len() < usize::from(area.height);
+        let roomy = all.len().saturating_add(under.len()) < usize::from(area.height);
         let (_, area) = top(area, u16::from(roomy));
         let room = usize::from(area.height);
-        if all.len() + under.len() > room {
+        if all.len().saturating_add(under.len()) > room {
             // No room for air: the rows first, then what fits of the words.
             all.retain(|(row, line)| row.is_some() || line.width() > 0);
             under.retain(|line| line.width() > 0);
         }
         let picked = all.iter().position(|(row, _)| *row == Some(at)).unwrap_or(0);
-        let skip = (picked + 1).saturating_sub(room);
+        let skip = picked.saturating_add(1).saturating_sub(room);
         let mut lines = Vec::new();
         for (line_at, (row, line)) in all.into_iter().skip(skip).take(room).enumerate() {
             if let (Some(row), Ok(down)) = (row, u16::try_from(line_at)) {
@@ -461,7 +461,7 @@ impl View for SendPage {
                 self.last = None;
                 let length = self.length();
                 if length > MAX_MESSAGE_CHARS {
-                    let over = count(length - MAX_MESSAGE_CHARS, "character");
+                    let over = count(length.saturating_sub(MAX_MESSAGE_CHARS), "character");
                     return Act::Say(
                         format!("That is {over} more than a drop carries"),
                         Tone::Warn,
@@ -470,10 +470,10 @@ impl View for SendPage {
                 Act::Redraw
             }
             Reply::Text(ALIAS, typed) => {
-                self.alias = js_trim(&plain(typed)).to_owned();
+                js_trim(&plain(typed)).clone_into(&mut self.alias);
                 let name = js_len(&self.alias);
                 if name > MAX_ALIAS_CHARS {
-                    let over = count(name - MAX_ALIAS_CHARS, "character");
+                    let over = count(name.saturating_sub(MAX_ALIAS_CHARS), "character");
                     return Act::Say(format!("That name is {over} too long"), Tone::Warn);
                 }
                 Act::Redraw
@@ -564,7 +564,7 @@ impl View for SendPage {
         if self.message.is_empty() {
             self.rows.at = 0;
         } else {
-            self.rows.at = ROWS.len() - 1;
+            self.rows.at = ROWS.len().saturating_sub(1);
         }
         self.open()
     }

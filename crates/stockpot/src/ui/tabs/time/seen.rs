@@ -16,7 +16,10 @@ use super::{
     address::host,
     watch::{self, Pace},
 };
-use crate::ui::kit::{draw::empty, text::plain};
+use crate::{
+    num,
+    ui::kit::{draw::empty, text::plain},
+};
 
 /// How old a look at garlic may get: a turn in flight is counted from the
 /// clock, so a look only has to catch what a hook wrote.
@@ -24,7 +27,7 @@ const PACE: Pace = Pace { in_sight: Duration::from_secs(2), out_of_sight: Durati
 
 /// garlic's shared backend, as far as it may be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum Backend {
+pub(super) enum Backend {
     /// Not set: this machine keeps its own time.
     #[default]
     Unset,
@@ -42,7 +45,7 @@ pub enum Backend {
 impl Backend {
     /// The backend that `GARLIC_URL` and a token (present or not) add up to.
     /// The token itself never comes this far.
-    pub fn from(url: Option<&str>, token: bool) -> Self {
+    pub(super) fn from(url: Option<&str>, token: bool) -> Self {
         let url = url.map(str::trim).filter(|url| !url.is_empty());
         match (url, token) {
             (None, false) => Self::Unset,
@@ -59,20 +62,20 @@ impl Backend {
     }
 
     /// The backend this process's environment names.
-    pub fn from_env() -> Self {
+    pub(super) fn from_env() -> Self {
         let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
         Self::from(set("GARLIC_URL").as_deref(), set("GARLIC_TOKEN").is_some())
     }
 
     /// Whether `garlic sync` has somewhere to go.
-    pub const fn usable(&self) -> bool {
+    pub(super) const fn usable(&self) -> bool {
         matches!(self, Self::Set { refused: None, .. })
     }
 }
 
 /// Where the tab reads from: garlic's folder, a clock, the backend.
 #[derive(Debug, Clone)]
-pub struct Source {
+pub(super) struct Source {
     /// Where garlic keeps its files.
     pub paths: Paths,
     /// The time, in Unix seconds.
@@ -85,7 +88,7 @@ pub struct Source {
 
 impl Source {
     /// This machine's garlic, the wall clock and the environment's backend.
-    pub fn real() -> Self {
+    pub(super) fn real() -> Self {
         Self {
             paths: Paths::resolve(),
             now: garlic::cli::unix_now,
@@ -102,7 +105,7 @@ fn local_offset() -> i64 {
 
 /// One look at garlic.
 #[derive(Debug, Clone)]
-pub struct Seen {
+pub(super) struct Seen {
     /// Whether garlic has ever written its state here. Without it nothing
     /// was tracked on this machine yet.
     pub tracking: bool,
@@ -119,7 +122,7 @@ pub struct Seen {
 
 /// Reads garlic's settings and state, and asks `zone` where the clock
 /// stands. Nothing is created or changed.
-pub fn look(paths: &Paths, zone: fn() -> i64) -> Seen {
+pub(super) fn look(paths: &Paths, zone: fn() -> i64) -> Seen {
     let config = read_config(paths);
     let tracking = paths.state().is_file();
     let state = load_state(paths, config.reset_hour);
@@ -128,7 +131,7 @@ pub fn look(paths: &Paths, zone: fn() -> i64) -> Seen {
 
 /// Today as of one moment.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Day {
+pub(super) struct Day {
     /// Minutes with anyone at work, counted once.
     pub total: f64,
     /// The day's target in minutes: the last nudge.
@@ -153,12 +156,12 @@ pub struct Day {
 
 impl Day {
     /// Whether the day is past its last nudge.
-    pub fn over(&self) -> bool {
+    pub(super) fn over(&self) -> bool {
         self.target > 0 && self.total >= float(self.target)
     }
 
     /// The minutes until the next nudge is due; zero when it already is.
-    pub fn until_next(&self) -> Option<f64> {
+    pub(super) fn until_next(&self) -> Option<f64> {
         self.next.map(|next| (float(next) - self.total).max(0.0))
     }
 }
@@ -167,7 +170,7 @@ impl Seen {
     /// Today's figures as of `now` (Unix seconds), a turn in flight counted
     /// up to that moment. They are garlic's own: what `garlic status --json`
     /// would print.
-    pub fn day(&self, now: f64) -> Day {
+    pub(super) fn day(&self, now: f64) -> Day {
         let status = status_json(&self.state, &self.config, now);
         let number =
             |key: &str| status.get(key).and_then(serde_json::Value::as_f64).unwrap_or_default();
@@ -193,93 +196,91 @@ impl Seen {
 }
 
 /// Whole minutes as a number to do sums with.
-#[allow(clippy::cast_precision_loss, reason = "minutes in a day")]
-pub const fn float(minutes: i64) -> f64 {
-    minutes as f64
+pub(super) const fn float(minutes: i64) -> f64 {
+    num::i64_to_f64(minutes)
 }
 
 /// A figure in minutes as whole minutes, rounded down as garlic prints it.
-#[allow(clippy::cast_possible_truncation, reason = "minutes in a day")]
-pub fn whole(minutes: f64) -> i64 {
-    if minutes.is_finite() { minutes.max(0.0).floor() as i64 } else { 0 }
+pub(super) const fn whole(minutes: f64) -> i64 {
+    if minutes.is_finite() { num::f64_to_i64(minutes.max(0.0).floor()) } else { 0 }
 }
 
 /// The tab's look at garlic, kept fresh, with where it reads from.
-pub struct Watch {
+pub(super) struct Watch {
     source: Source,
     inner: watch::Watch<Seen>,
 }
 
 impl Watch {
     /// A watch over `source` that has not looked yet.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         let (paths, zone) = (source.paths.clone(), source.zone);
         Self { source, inner: watch::Watch::new(PACE, move || look(&paths, zone)) }
     }
 
     /// What the last look found.
-    pub const fn seen(&self) -> Option<&Seen> {
+    pub(super) const fn seen(&self) -> Option<&Seen> {
         self.inner.get()
     }
 
     /// The time, in Unix seconds.
-    pub fn now(&self) -> f64 {
+    pub(super) fn now(&self) -> f64 {
         (self.source.now)()
     }
 
     /// The shared backend.
-    pub const fn backend(&self) -> &Backend {
+    pub(super) const fn backend(&self) -> &Backend {
         &self.source.backend
     }
 
     /// Where garlic keeps its files.
-    pub const fn paths(&self) -> &Paths {
+    pub(super) const fn paths(&self) -> &Paths {
         &self.source.paths
     }
 
     /// The page was drawn: it is in sight.
-    pub fn drawn(&mut self) {
+    pub(super) fn drawn(&mut self) {
         self.inner.drawn();
     }
 
     /// Whether the page was drawn a moment ago.
-    pub fn in_sight(&self) -> bool {
+    pub(super) fn in_sight(&self) -> bool {
         self.inner.in_sight()
     }
 
     /// The page came into sight: look, unless a look is fresh.
-    pub fn shown(&mut self) {
+    pub(super) fn shown(&mut self) {
         self.inner.shown();
     }
 
     /// Looks now, whatever is known: something was just changed.
-    pub fn again(&mut self) {
+    pub(super) fn again(&mut self) {
         self.inner.again();
     }
 
     /// Takes in a look that came back and starts the next one when it is
     /// due. Whether there is news to draw.
-    pub fn tick(&mut self) -> bool {
+    pub(super) fn tick(&mut self) -> bool {
         self.inner.tick()
     }
 
     /// A watch that has already looked, for tests.
     #[cfg(test)]
-    pub fn looked(source: Source) -> Self {
+    pub(super) fn looked(source: Source) -> Self {
         let seen = look(&source.paths, source.zone);
         Self::holding(source, seen)
     }
 
     /// A watch that holds `seen` as if it had just read it, for tests.
     #[cfg(test)]
-    pub fn holding(source: Source, seen: Seen) -> Self {
+    pub(super) fn holding(source: Source, seen: Seen) -> Self {
         let (paths, zone) = (source.paths.clone(), source.zone);
         Self { source, inner: watch::Watch::holding(PACE, move || look(&paths, zone), seen) }
     }
 }
 
 /// The page for a machine garlic has never counted on: how tracking starts.
-pub fn fresh(f: &mut Frame<'_>, area: Rect) {
+pub(super) fn fresh(f: &mut Frame<'_>, area: Rect) {
     empty(
         f,
         area,
@@ -291,7 +292,7 @@ pub fn fresh(f: &mut Frame<'_>, area: Rect) {
 }
 
 #[cfg(test)]
-pub mod testing {
+pub(super) mod testing {
     //! A garlic folder in a temporary directory, for the tab's tests.
 
     use garlic::{
@@ -303,20 +304,20 @@ pub mod testing {
     use super::*;
 
     /// The moment the tests happen at: a fixed clock.
-    pub const NOW: f64 = 1_776_168_000.0;
+    pub(crate) const NOW: f64 = 1_776_168_000.0;
 
     /// The fixed clock.
-    pub fn now() -> f64 {
+    pub(crate) fn now() -> f64 {
         NOW
     }
 
     /// A clock that stands on UTC.
-    pub fn zone() -> i64 {
+    pub(crate) fn zone() -> i64 {
         0
     }
 
     /// A source over an empty temporary folder: a fresh machine.
-    pub fn source() -> (TempDir, Source) {
+    pub(crate) fn source() -> (TempDir, Source) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::with_dir(dir.path().join(".garlic"));
         (dir, Source { paths, now, zone, backend: Backend::Unset })
@@ -324,7 +325,9 @@ pub mod testing {
 
     /// A day with `you` minutes of the person alone, then `agents` minutes of
     /// one agent alone, both closed, plus a history.
-    pub fn state(you: f64, agents: f64, history: &[(&str, f64)]) -> State {
+    // The sums stay as written: `mul_add` rounds once, and the day's figures are compared exactly.
+    #[allow(clippy::suboptimal_flops)]
+    pub(crate) fn state(you: f64, agents: f64, history: &[(&str, f64)]) -> State {
         // The day garlic says it is, so that a look does not close it.
         let today = garlic::state::current_date(Config::default().reset_hour);
         let start = NOW - (you + agents) * 60.0 - 600.0;
@@ -358,12 +361,14 @@ pub mod testing {
     }
 
     /// An agent turn that began `minutes` ago and is still running.
-    pub fn running(minutes: f64) -> OpenCursor {
+    // The sum stays as written: `mul_add` rounds once, and the day's figures are compared exactly.
+    #[allow(clippy::suboptimal_flops)]
+    pub(crate) fn running(minutes: f64) -> OpenCursor {
         OpenCursor { session_id: "two".to_owned(), kind: Kind::Agent, start: NOW - minutes * 60.0 }
     }
 
     /// Writes `state` where `source` reads.
-    pub fn save(source: &Source, state: &State) {
+    pub(crate) fn save(source: &Source, state: &State) {
         save_state(&source.paths, state).unwrap();
     }
 }

@@ -1192,8 +1192,7 @@ impl Steps {
             notes.push(if self.command.contains("stockpot") {
                 "warning: `stockpot` is not on PATH; use --absolute to write where it is".to_owned()
             } else {
-                "warning: `garnish` is not on PATH; run `make install` first or use --absolute"
-                    .to_owned()
+                "warning: `garnish` is not on PATH; put it there first or use --absolute".to_owned()
             });
         }
         match &self.config {

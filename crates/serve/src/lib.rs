@@ -15,6 +15,7 @@ pub mod cli;
 pub mod dropbox;
 pub mod http;
 pub mod listener;
+mod num;
 pub mod paths;
 pub mod server;
 #[path = "garlic/mod.rs"]
@@ -22,17 +23,21 @@ pub mod state;
 
 use std::{ffi::OsString, path::Path};
 
-/// Run `stockpot serve` until SIGINT or SIGTERM. `args` starts with the
-/// program's own name (`serve`), like a process's arguments. Returns the exit code: 0 after a clean stop, 1 when the server
+/// Run `stockpot serve` until SIGINT or SIGTERM.
+///
+/// `args` starts with the program's own name (`serve`), like a process's
+/// arguments. Returns the exit code: 0 after a clean stop, 1 when the server
 /// could not run, 2 for a usage or configuration error.
 #[must_use]
 pub fn run(args: Vec<OsString>) -> i32 {
     cli::serve_main(args)
 }
 
-/// Run `stockpot drop`: send one drop, or `queue` / `retry`. `args` starts
-/// with the program's own name (`drop`), like a process's arguments. Returns the exit code: 0 done, 1 refused or failed,
-/// 2 for a usage error.
+/// Run `stockpot drop`: send one drop, or `queue` / `retry`.
+///
+/// `args` starts with the program's own name (`drop`), like a process's
+/// arguments. Returns the exit code: 0 done, 1 refused or failed, 2 for a
+/// usage error.
 #[must_use]
 pub fn drop_cli(args: Vec<OsString>) -> i32 {
     cli::drop_main(args)

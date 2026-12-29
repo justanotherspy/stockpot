@@ -3,7 +3,10 @@
 //! Every call blocks. `SHUCK_API_URL` replaces `https://api.github.com`, which
 //! the tests use to point the client at a local server.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt::{self, Write as _},
+    time::Duration,
+};
 
 use color_eyre::eyre::{Report as EyreReport, Result, WrapErr as _, bail, eyre};
 use jiff::Timestamp;
@@ -76,8 +79,9 @@ pub fn api_status(err: &EyreReport) -> Option<u16> {
     err.chain().find_map(|e| e.downcast_ref::<ApiError>()).map(|e| e.status)
 }
 
-/// GitHub's own words for a refusal, when it was GitHub that refused. The
-/// same status means different things on different paths, and only the
+/// GitHub's own words for a refusal, when it was GitHub that refused.
+///
+/// The same status means different things on different paths, and only the
 /// message tells them apart ("Branch not protected" is not "no access").
 #[must_use]
 pub fn api_message(err: &EyreReport) -> Option<&str> {
@@ -85,7 +89,7 @@ pub fn api_message(err: &EyreReport) -> Option<&str> {
 }
 
 /// What GitHub answered to one request, whatever the status.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answer {
     /// HTTP status.
     pub status: u16,
@@ -257,7 +261,7 @@ pub(crate) fn enc(s: &str, keep_slash: bool) -> String {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) || (keep_slash && b == b'/') {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out
@@ -296,9 +300,10 @@ fn api_error(method: &'static str, url: &str, resp: &mut Response<Body>) -> ApiE
     let errors = items(&v, "/errors")
         .iter()
         .map(|e| {
-            let (r, f, c) = (text(e, "/resource"), text(e, "/field"), text(e, "/code"));
-            let m = e.as_str().map_or_else(|| text(e, "/message"), str::to_owned);
-            format!("{{Resource:{r} Field:{f} Code:{c} Message:{m}}}")
+            let (resource, field, code) =
+                (text(e, "/resource"), text(e, "/field"), text(e, "/code"));
+            let message = e.as_str().map_or_else(|| text(e, "/message"), str::to_owned);
+            format!("{{Resource:{resource} Field:{field} Code:{code} Message:{message}}}")
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -559,7 +564,7 @@ impl Client {
         if let Some(first) = items(&v, "/errors").first() {
             bail!("graphql: {}", text(first, "/message"));
         }
-        Ok(v.pointer_mut("/data").map(Value::take).unwrap_or_default())
+        Ok(v.pointer_mut("/data").map_or_default(Value::take))
     }
 
     /// The core REST quota as (remaining, limit). Asking is free.
@@ -665,7 +670,7 @@ impl Client {
     ) -> Result<(RunInfo, Jobs)> {
         let mut path = format!("/repos/{owner}/{repo}/actions/runs/{run_id}");
         if attempt != 0 {
-            path.push_str(&format!("/attempts/{attempt}"));
+            let _ = write!(path, "/attempts/{attempt}");
         }
         let run =
             self.json(&path).wrap_err_with(|| format!("get run {run_id} for {owner}/{repo}"))?;
@@ -935,7 +940,7 @@ impl Client {
     ) -> Result<Vec<PrReviewComment>> {
         let mut query = "sort=created&direction=asc&".to_owned();
         if let Some(at) = since {
-            query.push_str(&format!("since={}&", enc(&at.to_string(), false)));
+            let _ = write!(query, "since={}&", enc(&at.to_string(), false));
         }
         self.review_comments(owner, repo, number, &query)
     }
@@ -990,7 +995,7 @@ impl Client {
     ) -> Result<Vec<u8>> {
         let mut url = format!("{}/repos/{owner}/{repo}/contents/{}", self.base, enc(path, true));
         if !git_ref.is_empty() {
-            url.push_str(&format!("?ref={}", enc(git_ref, false)));
+            let _ = write!(url, "?ref={}", enc(git_ref, false));
         }
         let what = || format!("get {path} from {owner}/{repo}");
         self.checked(&url)?;

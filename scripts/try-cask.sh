@@ -4,7 +4,7 @@
 #
 #   scripts/try-cask.sh dist
 #
-# `dist` holds the four archives and their .sha256 files. The cask goes into
+# `dist` holds the archives and their .sha256 files. The cask goes into
 # a throwaway local tap, and the script refuses to start where stockpot, or
 # one of the names it links, is already in Homebrew's bin.
 set -euo pipefail
@@ -37,6 +37,10 @@ tap="$(brew --repository)/Library/Taps/stockpot/homebrew-try"
 [ ! -e "$tap" ] || fail "$tap exists already"
 home="$(mktemp -d)"
 cleanup() {
+  # `stockpot link --apply` made these, and the cask does not know them.
+  for name in garlic garnish shuck restock devup; do
+    [ ! -L "$bin/$name" ] || rm -f "$bin/$name"
+  done
   brew uninstall --cask --force stockpot/try/stockpot >/dev/null 2>&1 || true
   brew untrust --cask stockpot/try/stockpot >/dev/null 2>&1 || true
   rm -rf "$tap" "$home"
@@ -44,9 +48,12 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$tap/Casks"
 
-# Its settings and state land in a home of their own.
+# Its settings land in a home of their own, whatever the calling shell points
+# Claude Code, garlic or the config folder at. It runs from that home too:
+# `setup` takes the repository around the working directory as its project,
+# and this checkout's `.claude/` is not the trial's to rewrite.
 pot() {
-  HOME="$home" "$bin/stockpot" "$@"
+  (cd "$home" && env -u CLAUDE_CONFIG_DIR -u GARLIC_DIR -u XDG_CONFIG_HOME HOME="$home" "$bin/stockpot" "$@")
 }
 
 version="$(scripts/version.sh)"
@@ -59,9 +66,12 @@ if command -v xattr >/dev/null && xattr -p com.apple.quarantine "$bin/stockpot" 
 fi
 
 step "link and set up"
-pot link
-pot setup
+# Both only print a plan without --apply. --hooks takes the settings file
+# also where Claude Code is installed, since that file is what is read below.
+pot link --apply
+pot setup --hooks --apply
 [ "$("$bin/garlic" --version | cut -d' ' -f1)" = garlic ] || fail "garlic is not garlic"
+[ -f "$home/.claude/settings.json" ] || fail "setup wrote no settings file"
 grep -q Caskroom "$home/.claude/settings.json" && fail "the settings name a versioned directory"
 
 # The same archives as the next version: what a user's upgrade does.
@@ -79,8 +89,8 @@ for ask in "garlic --version" "garnish --version" "shuck --version" "restock --h
 done
 
 step "take it out"
-pot setup --remove
-pot link --remove
+pot setup --remove --apply
+pot link --remove --apply
 brew uninstall --cask stockpot/try/stockpot
 for name in stockpot garlic garnish shuck restock devup; do
   [ ! -L "$bin/$name" ] || fail "$bin/$name was left behind"

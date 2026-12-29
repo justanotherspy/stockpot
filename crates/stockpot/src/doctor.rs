@@ -14,7 +14,7 @@ use crate::{
 
 /// How a check went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
+pub(crate) enum Mark {
     /// As it should be.
     Good,
     /// Works, but something is left out.
@@ -24,10 +24,10 @@ pub enum Mark {
 }
 
 /// One check: how it went, what of, and the details.
-pub type Check = (Mark, &'static str, String);
+pub(crate) type Check = (Mark, &'static str, String);
 
 /// Print every check. The exit code is 1 when something is broken.
-pub fn run() -> ExitCode {
+pub(crate) fn run() -> ExitCode {
     use std::io::{IsTerminal as _, Write as _};
     let paint = Paint(std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none());
     let mut broken = false;
@@ -47,7 +47,7 @@ pub fn run() -> ExitCode {
 }
 
 /// Every check: how it went, what of, and the details.
-pub fn checks() -> Vec<Check> {
+pub(crate) fn checks() -> Vec<Check> {
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).unwrap_or_default();
     let mut all = vec![(
         Mark::Good,
@@ -107,21 +107,21 @@ pub fn checks() -> Vec<Check> {
 
 /// How Homebrew stands on a Mac, where `restock` leans on it.
 fn homebrew(brew: Option<PathBuf>) -> Check {
-    match brew {
-        Some(at) => (Mark::Good, "homebrew", format!("{}", at.display())),
-        None => {
-            (Mark::Note, "homebrew", "not installed, so restock skips it (https://brew.sh)".into())
-        }
-    }
+    brew.map_or_else(
+        || (Mark::Note, "homebrew", "not installed, so restock skips it (https://brew.sh)".into()),
+        |at| (Mark::Good, "homebrew", format!("{}", at.display())),
+    )
 }
 
 /// The checks of Claude Code's side: what `stockpot setup` would find, and
 /// the things that keep a wiring that is in place from working.
-pub fn claude_code(scene: &Scene, inventory: &Inventory) -> Vec<Check> {
+// One check after another, each with its own sentences: a list, not a knot.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn claude_code(scene: &Scene, inventory: &Inventory) -> Vec<Check> {
     let found = setup::survey(scene, inventory, &Options::default());
     let item = |key: &str| found.items.iter().find(|item| item.key == key);
     let state = |key: &str| item(key).map_or(State::Done, |item| item.state);
-    let detail = |key: &str| item(key).map(|item| item.detail.clone()).unwrap_or_default();
+    let detail = |key: &str| item(key).map_or_default(|item| item.detail.clone());
     let mut all = Vec::new();
 
     all.push(match state("claude") {

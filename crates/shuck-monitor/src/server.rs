@@ -41,11 +41,16 @@ impl fmt::Display for AlreadyRunning {
 
 impl std::error::Error for AlreadyRunning {}
 
-/// Binds the socket, clearing a file left behind by a daemon that died. The
-/// listener doubles as the lock, so "left behind" is established by dialing: a
-/// socket that answers belongs to a live daemon and is not touched. Every
-/// failure dials again first, because another daemon can win the race at either
-/// step.
+/// Binds the socket, clearing a file left behind by a daemon that died.
+///
+/// The listener doubles as the lock, so "left behind" is established by
+/// dialing: a socket that answers belongs to a live daemon and is not touched.
+/// Every failure dials again first, because another daemon can win the race at
+/// either step.
+///
+/// # Errors
+/// [`AlreadyRunning`] when a live daemon answers on the socket, and otherwise
+/// when the socket cannot be bound.
 pub fn listen(path: &Path) -> Result<Listener> {
     // Held while a stale socket is replaced, so two daemons starting together
     // cannot each delete the other's.
@@ -125,6 +130,8 @@ impl Daemon {
 
     /// Puts events back that were handed to a reader who had gone, unless the
     /// consumer has read on since.
+    // The cursor moves and the readers are woken under one lock.
+    #[allow(clippy::significant_drop_tightening)]
     fn take_back(&self, consumer: &str, response: &Response) {
         let Some(first) = response.events.first() else { return };
         let mut state = self.lock();
@@ -210,11 +217,14 @@ impl Daemon {
             return Response::failed(format!("no watch \"{}\"", req.id));
         }
         self.forget_unwatched(&mut state, Timestamp::now());
+        drop(state);
         Response { message: format!("stopped watching {}", req.id), ..Response::done() }
     }
 
     fn handle_events(&self, req: &Request) -> Response {
-        let deadline = Instant::now() + Duration::from_millis(req.wait_ms).min(MAX_WAIT);
+        // What is left of the wait is counted from its start.
+        let began = Instant::now();
+        let wait = Duration::from_millis(req.wait_ms).min(MAX_WAIT);
         let mut state = self.lock();
         state.watches.touch_all();
         loop {
@@ -222,7 +232,7 @@ impl Daemon {
             if !req.peek {
                 self.mark_read(&mut state, &events);
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = wait.saturating_sub(began.elapsed());
             if !events.is_empty() || req.all || left.is_zero() || state.stopping {
                 return Response { events, cursor: state.journal.latest(), ..Response::done() };
             }
@@ -242,6 +252,7 @@ impl Daemon {
             state.journal.seek(&req.consumer, to);
             to
         };
+        drop(state);
         Response { cursor, ..Response::done() }
     }
 
@@ -276,6 +287,7 @@ impl Daemon {
             }
         }
         watches.touch_all();
+        drop(state);
         let message = format!("{} queued for an immediate check", count(poked, "target"));
         Response { message, ..Response::done() }
     }

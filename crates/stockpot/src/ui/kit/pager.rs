@@ -18,7 +18,7 @@ use crate::{theme, ui::view::Hint};
 
 /// Lines of text with a place in them.
 #[derive(Debug, Default)]
-pub struct Pager {
+pub(crate) struct Pager {
     lines: Vec<Line<'static>>,
     /// The lines cut to the width they were last drawn at, and which line each row is of.
     rows: Vec<(usize, Line<'static>)>,
@@ -33,29 +33,29 @@ pub struct Pager {
 
 impl Pager {
     /// A pager over `lines`, at the top.
-    pub fn new(lines: Vec<Line<'static>>) -> Self {
+    pub(crate) fn new(lines: Vec<Line<'static>>) -> Self {
         Self { lines, ..Self::default() }
     }
 
     /// Replaces the text. The place is kept when it still exists.
-    pub fn set(&mut self, lines: Vec<Line<'static>>) {
+    pub(crate) fn set(&mut self, lines: Vec<Line<'static>>) {
         self.lines = lines;
         self.width = 0;
     }
 
     /// Adds a line at the end.
-    pub fn push(&mut self, line: Line<'static>) {
+    pub(crate) fn push(&mut self, line: Line<'static>) {
         self.lines.push(line);
         self.width = 0;
     }
 
     /// How many lines there are, before wrapping.
-    pub fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.lines.len()
     }
 
     /// The text without its colours.
-    pub fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let mut text = String::new();
         for line in &self.lines {
             text.extend(line.spans.iter().map(|span| span.content.as_ref()));
@@ -65,19 +65,19 @@ impl Pager {
     }
 
     /// Whether the search field is open, so that letters are text.
-    pub const fn typing(&self) -> bool {
+    pub(crate) const fn typing(&self) -> bool {
         self.find.is_some()
     }
 
     /// Text pasted into the search field.
-    pub fn paste(&mut self, text: &str) {
+    pub(crate) fn paste(&mut self, text: &str) {
         if let Some(find) = &mut self.find {
             find.paste(text);
         }
     }
 
     /// The keys it takes, for the bottom row.
-    pub fn hints(&self) -> Vec<Hint> {
+    pub(crate) fn hints(&self) -> Vec<Hint> {
         use crate::ui::view::hint;
         if self.typing() {
             return vec![hint("enter", "find"), hint("esc", "cancel")];
@@ -133,7 +133,7 @@ impl Pager {
     }
 
     /// A key. Whether it was used.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub(crate) fn key(&mut self, key: KeyEvent) -> bool {
         if let Some(find) = &mut self.find {
             match key.code {
                 KeyCode::Esc => self.find = None,
@@ -180,7 +180,7 @@ impl Pager {
     }
 
     /// The wheel scrolls three rows.
-    pub fn wheel(&mut self, down: bool) {
+    pub(crate) fn wheel(&mut self, down: bool) {
         self.top = if down {
             self.top.saturating_add(3).min(self.last_top())
         } else {
@@ -190,7 +190,7 @@ impl Pager {
     }
 
     /// Draws the part in sight, a mark where there is more, and the search field.
-    pub fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
+    pub(crate) fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
         let (area, field) = if self.find.is_some() { bottom(area, 1) } else { (area, Rect::ZERO) };
         self.height = usize::from(area.height);
         self.lay_out(usize::from(area.width).max(1));
@@ -207,13 +207,13 @@ impl Pager {
             .map(|(_, row)| if needle.is_empty() { row.clone() } else { lit(row, &needle) })
             .collect();
         f.render_widget(Paragraph::new(shown), area);
-        let more = self.rows.len().saturating_sub(self.top + self.height);
+        let more = self.rows.len().saturating_sub(self.top.saturating_add(self.height));
         if more > 0 && area.width > 12 && area.height > 0 {
             let note = format!(" ↓ {more} more ");
             let width = u16::try_from(note.chars().count()).unwrap_or(0).min(area.width);
             let place = Rect {
-                x: area.x + area.width - width,
-                y: area.y + area.height - 1,
+                x: area.x.saturating_add(area.width).saturating_sub(width),
+                y: area.y.saturating_add(area.height).saturating_sub(1),
                 width,
                 height: 1,
             };

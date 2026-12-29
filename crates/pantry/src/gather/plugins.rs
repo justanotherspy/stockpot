@@ -141,8 +141,7 @@ fn synced(folder: &Path) -> Vec<(String, Synced)> {
             .as_ref()
             .and_then(|doc| doc.get("plugins"))
             .and_then(Value::as_array)
-            .map(|plugins| plugins.iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|plugins| plugins.iter().collect());
         for dir in read::folders(&sync) {
             let Some(manifest) = manifest(&dir) else { continue };
             let text = |doc: &Value, key: &str| doc.get(key).and_then(Value::as_str).map(one_line);
@@ -240,19 +239,15 @@ fn parts(id: &str, name: &str, dir: PathBuf, own: Option<&Value>) -> Parts {
             }
         }
     };
-    let hooks = named("hooks", "hooks/hooks.json")
-        .map(|(file, doc)| {
-            // The file wraps its events in `hooks`; a manifest's own object is the events.
-            let events = doc.get("hooks").filter(|inner| inner.is_object()).unwrap_or(&doc);
-            hooks::in_object(events, &Source::plugin(file, id), "/hooks")
-        })
-        .unwrap_or_default();
-    let mcp = named("mcpServers", ".mcp.json")
-        .map(|(file, doc)| {
-            let servers = doc.get("mcpServers").filter(|inner| inner.is_object()).unwrap_or(&doc);
-            mcp::in_map(Some(servers), &Source::plugin(file, id), &format!("plugin:{name}:"))
-        })
-        .unwrap_or_default();
+    let hooks = named("hooks", "hooks/hooks.json").map_or_default(|(file, doc)| {
+        // The file wraps its events in `hooks`; a manifest's own object is the events.
+        let events = doc.get("hooks").filter(|inner| inner.is_object()).unwrap_or(&doc);
+        hooks::in_object(events, &Source::plugin(file, id), "/hooks")
+    });
+    let mcp = named("mcpServers", ".mcp.json").map_or_default(|(file, doc)| {
+        let servers = doc.get("mcpServers").filter(|inner| inner.is_object()).unwrap_or(&doc);
+        mcp::in_map(Some(servers), &Source::plugin(file, id), &format!("plugin:{name}:"))
+    });
     Parts { id: id.to_owned(), name: name.to_owned(), dir, hooks, mcp }
 }
 
@@ -530,7 +525,7 @@ mod tests {
         assert_eq!(found.marketplaces[0].offers, ["bread[31m", "soup"], "plain, once each");
         // A list that does not parse offers nothing, and breaks nothing.
         std::fs::write(kept.join(".claude-plugin/marketplace.json"), "{ nope").unwrap();
-        assert!(find(&roots, &load(&roots)).marketplaces[0].offers.is_empty());
+        assert_eq!(find(&roots, &load(&roots)).marketplaces[0].offers, Vec::<String>::new());
     }
 
     #[test]

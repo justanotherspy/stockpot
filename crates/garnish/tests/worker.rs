@@ -23,7 +23,7 @@ const fn bin() -> &'static str {
 /// `git` in a temp repository, cut off from the developer's own git config.
 ///
 /// `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` point at `/dev/null` because this
-/// project mandates signed commits (CLAUDE.md § Session protocol), so the
+/// project mandates signed commits (the root `CLAUDE.md` § Working here), so the
 /// machines that run this suite are exactly the machines with
 /// `commit.gpgsign = true` — and a `git commit` here cannot reach a pinentry
 /// from a test process. `core.hooksPath` and `commit.template` would bite

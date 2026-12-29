@@ -26,13 +26,13 @@ use super::menu::Menu;
 use crate::ui::{kit::sections::Sections, view::View};
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "Your repositories: what CI made of each default branch, Renovate's updates ready to merge, the open alerts and the posture checks. And the repository you are in: its pull requests, a review with comments on the lines, the action pins.";
+pub(crate) const ABOUT: &str = "Your repositories: what CI made of each default branch, Renovate's updates ready to merge, the open alerts and the posture checks. And the repository you are in: its pull requests, a review with comments on the lines, the action pins.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 2;
+pub(crate) const SCENE: usize = 2;
 
 /// The tab's first page.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     let store = store::Store::new(common::state_dir()).shared();
     Box::new(Sections::new(
         "Repos",

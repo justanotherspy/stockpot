@@ -17,8 +17,9 @@ const PR_TTL: Duration = Duration::from_secs(3600);
 
 /// The flags of a report command.
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // one per command line switch
-pub struct Options {
+// One per command line switch.
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct Options {
     /// Lines of context around each error match.
     pub context: i64,
     /// Logs of at most this many lines are shown whole.
@@ -96,7 +97,7 @@ fn extract_options(o: &Options) -> Result<logs::Options> {
 /// read. Reviews, annotations and logs degrade instead: what went wrong is in
 /// the report's `warnings`, and nothing here writes to the terminal, because a
 /// dashboard may own it.
-pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
+pub(crate) fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
     let extract = extract_options(o)?;
     let max_command_lines = usize::try_from(o.max_command_lines).map_err(|_| {
         eyre!("--max-command-lines must be non-negative, got {}", o.max_command_lines)
@@ -125,7 +126,7 @@ pub fn inspect(tgt: &Target, o: &Options) -> Result<Report> {
             report.reviews.clear();
             report.reviews_fingerprint.clear();
         } else if !report.reviews_read {
-            report.reviews_error = "not cached; run online first".to_owned();
+            "not cached; run online first".clone_into(&mut report.reviews_error);
         }
         if o.reviews_only {
             report.reviews_only = true;

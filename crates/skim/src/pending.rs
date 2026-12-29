@@ -1,8 +1,10 @@
 //! A review that is being written and has not been sent: the comments on
-//! lines, the verdict and the summary. It is kept in a small file in the
-//! state directory, one for each pull request, with the head commit the
-//! comments were written against, so that it outlives the screen and a
-//! pull request that moved can be told from one that did not.
+//! lines, the verdict and the summary.
+//!
+//! It is kept in a small file in the state directory, one for each pull
+//! request, with the head commit the comments were written against, so
+//! that it outlives the screen and a pull request that moved can be told
+//! from one that did not.
 //!
 //! Nothing here talks to GitHub. `plan` turns a pending review into the
 //! one request that submits it, and `apply` sends it.
@@ -157,7 +159,7 @@ impl Pending {
         match self.notes.iter_mut().find(|note| note.is_at(path, line, side)) {
             Some(note) => note.body = body,
             None => {
-                self.notes.push(Note { path: path.to_owned(), line, side: side.to_owned(), body })
+                self.notes.push(Note { path: path.to_owned(), line, side: side.to_owned(), body });
             }
         }
     }
@@ -304,7 +306,7 @@ mod tests {
         p.put("src/a.rs", 3, "RIGHT", "added line");
         p.put("src/a.rs", 2, "LEFT", "removed line");
         p.put("src/a.rs", 1, "RIGHT", "context line");
-        assert!(p.lost(&files()).is_empty());
+        assert_eq!(p.lost(&files()), Vec::<&Note>::new());
         p.put("src/a.rs", 40, "RIGHT", "not in any hunk");
         p.put("src/b.rs", 1, "RIGHT", "not a file of the diff");
         // The old file's line 3 is unchanged, and an unchanged line is

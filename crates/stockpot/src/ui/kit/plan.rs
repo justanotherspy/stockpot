@@ -22,7 +22,7 @@ use crate::{
 
 /// One thing a plan would do.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Step {
+pub(crate) struct Step {
     /// What the command calls it: a module, a device, a path.
     pub id: String,
     /// What a person calls it.
@@ -46,7 +46,11 @@ pub struct Step {
 
 impl Step {
     /// A step that can be chosen, on to begin with.
-    pub fn open(id: impl Into<String>, name: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub(crate) fn open(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
@@ -59,38 +63,38 @@ impl Step {
     }
 
     /// A step that is only shown: nothing to do for it, or nothing that can be done.
-    pub fn shown(name: impl Into<String>, detail: impl Into<String>, tone: Tone) -> Self {
+    pub(crate) fn shown(name: impl Into<String>, detail: impl Into<String>, tone: Tone) -> Self {
         Self { name: name.into(), detail: detail.into(), tone, ..Self::default() }
     }
 
     /// The same step, off until someone turns it on.
     #[must_use]
-    pub fn off(self) -> Self {
+    pub(crate) fn off(self) -> Self {
         Self { on: false, ..self }
     }
 
     /// The same step with this at stake.
     #[must_use]
-    pub fn risking(self, risk: Risk) -> Self {
+    pub(crate) fn risking(self, risk: Risk) -> Self {
         Self { risk, ..self }
     }
 
     /// The same step with this at its right edge.
     #[must_use]
-    pub fn with_right(self, right: impl Into<String>) -> Self {
+    pub(crate) fn with_right(self, right: impl Into<String>) -> Self {
         Self { right: right.into(), ..self }
     }
 
     /// The same step under a heading.
     #[must_use]
-    pub fn under(self, group: impl Into<String>) -> Self {
+    pub(crate) fn under(self, group: impl Into<String>) -> Self {
         Self { group: Some(group.into()), ..self }
     }
 }
 
 /// The steps and the cursor over them.
 #[derive(Debug, Default)]
-pub struct PlanList {
+pub(crate) struct PlanList {
     steps: Vec<Step>,
     rows: Rows,
     /// Which line each step was last drawn on, for the mouse.
@@ -99,14 +103,14 @@ pub struct PlanList {
 
 impl PlanList {
     /// A plan of these steps.
-    pub fn new(steps: Vec<Step>) -> Self {
+    pub(crate) fn new(steps: Vec<Step>) -> Self {
         let mut list = Self::default();
         list.set(steps);
         list
     }
 
     /// New steps. What was turned off by hand stays off, by id.
-    pub fn set(&mut self, mut steps: Vec<Step>) {
+    pub(crate) fn set(&mut self, mut steps: Vec<Step>) {
         for step in &mut steps {
             if let Some(before) =
                 self.steps.iter().find(|s| s.open && s.id == step.id && !s.id.is_empty())
@@ -119,38 +123,38 @@ impl PlanList {
     }
 
     /// Every step.
-    pub fn steps(&self) -> &[Step] {
+    pub(crate) fn steps(&self) -> &[Step] {
         &self.steps
     }
 
     /// The steps that are on.
-    pub fn chosen(&self) -> Vec<&Step> {
+    pub(crate) fn chosen(&self) -> Vec<&Step> {
         self.steps.iter().filter(|step| step.open && step.on).collect()
     }
 
     /// The ids of the steps that are on.
-    pub fn chosen_ids(&self) -> Vec<String> {
+    pub(crate) fn chosen_ids(&self) -> Vec<String> {
         self.chosen().into_iter().map(|step| step.id.clone()).collect()
     }
 
     /// Whether every step that can be chosen is on.
-    pub fn all_on(&self) -> bool {
+    pub(crate) fn all_on(&self) -> bool {
         self.steps.iter().filter(|step| step.open).all(|step| step.on)
     }
 
     /// The step under the cursor.
-    pub fn current(&self) -> Option<&Step> {
+    pub(crate) fn current(&self) -> Option<&Step> {
         self.steps.get(self.rows.at)
     }
 
     /// The most that any chosen step puts at stake.
-    pub fn risk(&self) -> Risk {
+    pub(crate) fn risk(&self) -> Risk {
         self.chosen().into_iter().map(|step| step.risk).max().unwrap_or_default()
     }
 
     /// Moves the cursor, and turns steps on and off: space for the one under
     /// the cursor, `*` for all of them. Whether the key was used.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub(crate) fn key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.rows.key(key);
         }
@@ -178,13 +182,13 @@ impl PlanList {
     }
 
     /// The wheel moves the cursor.
-    pub fn wheel(&mut self, down: bool) {
+    pub(crate) fn wheel(&mut self, down: bool) {
         self.rows.wheel(down);
     }
 
     /// A click on a step puts the cursor there; a second one on the same step
     /// turns it. Whether a step was hit.
-    pub fn click(&mut self, y: u16) -> bool {
+    pub(crate) fn click(&mut self, y: u16) -> bool {
         let Some(&(_, at)) = self.drawn.iter().find(|(line, _)| *line == y) else { return false };
         if self.rows.at == at {
             if let Some(step) = self.steps.get_mut(at)
@@ -199,7 +203,7 @@ impl PlanList {
     }
 
     /// One line that says what is chosen: "4 of 6 chosen".
-    pub fn summary(&self) -> String {
+    pub(crate) fn summary(&self) -> String {
         let open = self.steps.iter().filter(|step| step.open).count();
         match (self.chosen().len(), open) {
             (_, 0) => "nothing to do".to_owned(),
@@ -210,7 +214,7 @@ impl PlanList {
 
     /// The question to ask before the chosen steps are run: every one of
     /// them, by name, with the most that is at stake.
-    pub fn ask(&self, title: &str, yes: &str, tag: &'static str) -> Ask {
+    pub(crate) fn ask(&self, title: &str, yes: &str, tag: &'static str) -> Ask {
         let lines = self
             .chosen()
             .into_iter()
@@ -233,7 +237,7 @@ impl PlanList {
     }
 
     /// Draws the steps, with their headings, the cursor's row lit when `focus`.
-    pub fn draw(&mut self, f: &mut Frame<'_>, area: Rect, focus: bool) {
+    pub(crate) fn draw(&mut self, f: &mut Frame<'_>, area: Rect, focus: bool) {
         self.drawn.clear();
         let width = usize::from(area.width);
         let name_width =
@@ -329,7 +333,7 @@ mod tests {
         assert_eq!(list.chosen_ids(), ["rust", "node", "cache"]);
         assert_eq!(list.summary(), "all 3 chosen");
         press(&mut list, KeyCode::Char('*'));
-        assert!(list.chosen().is_empty());
+        assert_eq!(list.chosen(), Vec::<&Step>::new());
         assert_eq!(PlanList::default().summary(), "nothing to do");
     }
 
@@ -343,7 +347,7 @@ mod tests {
         assert_eq!(list.ask("Update?", "Update", "go").risk, Risk::Destroys);
         press(&mut list, KeyCode::Char('*'));
         let nothing = list.ask("Update?", "Update", "go");
-        assert!(nothing.lines.is_empty());
+        assert_eq!(nothing.lines, Vec::<String>::new());
         assert_eq!(nothing.risk, Risk::Reads);
     }
 

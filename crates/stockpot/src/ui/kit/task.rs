@@ -7,7 +7,7 @@ use std::{
 
 /// A value that a thread is working out, or has.
 #[derive(Debug)]
-pub struct Task<T> {
+pub(crate) struct Task<T> {
     coming: Option<mpsc::Receiver<T>>,
     value: Option<T>,
     asked: Option<Instant>,
@@ -23,7 +23,7 @@ impl<T> Default for Task<T> {
 impl<T: Send + 'static> Task<T> {
     /// Starts working it out. What was known stays until the new value is in;
     /// a look still under way is dropped for this one.
-    pub fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) {
+    pub(crate) fn start(&mut self, work: impl FnOnce() -> T + Send + 'static) {
         let (tell, coming) = mpsc::channel();
         std::thread::spawn(move || {
             // Nobody waiting any more is no failure.
@@ -35,7 +35,11 @@ impl<T: Send + 'static> Task<T> {
 
     /// Starts unless it is under way or was done less than `fresh` ago.
     /// Whether it started.
-    pub fn refresh(&mut self, fresh: Duration, work: impl FnOnce() -> T + Send + 'static) -> bool {
+    pub(crate) fn refresh(
+        &mut self,
+        fresh: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> bool {
         let recent = self.got.is_some_and(|got| got.elapsed() < fresh);
         if self.running() || recent {
             return false;
@@ -45,7 +49,7 @@ impl<T: Send + 'static> Task<T> {
     }
 
     /// Takes the value in if it has arrived. Whether it just did.
-    pub fn poll(&mut self) -> bool {
+    pub(crate) fn poll(&mut self) -> bool {
         let Some(coming) = &self.coming else { return false };
         match coming.try_recv() {
             Ok(value) => {
@@ -64,32 +68,32 @@ impl<T: Send + 'static> Task<T> {
     }
 
     /// Whether a look is under way.
-    pub const fn running(&self) -> bool {
+    pub(crate) const fn running(&self) -> bool {
         self.coming.is_some()
     }
 
     /// Whether nothing was ever asked.
-    pub const fn idle(&self) -> bool {
+    pub(crate) const fn idle(&self) -> bool {
         self.asked.is_none()
     }
 
     /// What is known.
-    pub const fn get(&self) -> Option<&T> {
+    pub(crate) const fn get(&self) -> Option<&T> {
         self.value.as_ref()
     }
 
     /// What is known, to change it in place.
-    pub const fn get_mut(&mut self) -> Option<&mut T> {
+    pub(crate) const fn get_mut(&mut self) -> Option<&mut T> {
         self.value.as_mut()
     }
 
     /// How long ago the value arrived.
-    pub fn age(&self) -> Option<Duration> {
+    pub(crate) fn age(&self) -> Option<Duration> {
         self.got.map(|got| got.elapsed())
     }
 
     /// Forgets the value, so that the next look starts from nothing.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
 }
@@ -99,7 +103,7 @@ mod tests {
     use super::*;
 
     fn wait<T: Send + 'static>(task: &mut Task<T>) {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
         while !task.poll() {
             assert!(Instant::now() < until, "nothing came");
             std::thread::sleep(Duration::from_millis(1));

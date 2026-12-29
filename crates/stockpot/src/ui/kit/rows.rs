@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A cursor over `len` rows, with the window that keeps it in sight.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Rows {
+pub(crate) struct Rows {
     /// The row the cursor is on.
     pub at: usize,
     top: usize,
@@ -16,18 +16,18 @@ pub struct Rows {
 
 impl Rows {
     /// How many rows there are now. The cursor stays on its row when it can.
-    pub fn fit(&mut self, len: usize) {
+    pub(crate) fn fit(&mut self, len: usize) {
         self.len = len;
         self.at = self.at.min(len.saturating_sub(1));
     }
 
     /// How many rows there are.
-    pub const fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.len
     }
 
     /// Up, down, top, bottom, a page either way. Whether the key was one of those.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub(crate) fn key(&mut self, key: KeyEvent) -> bool {
         let page = self.page.max(2).saturating_sub(1);
         let last = self.len.saturating_sub(1);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -47,14 +47,14 @@ impl Rows {
     }
 
     /// The wheel moves the cursor three rows.
-    pub fn wheel(&mut self, down: bool) {
+    pub(crate) fn wheel(&mut self, down: bool) {
         let last = self.len.saturating_sub(1);
         self.at =
             if down { self.at.saturating_add(3).min(last) } else { self.at.saturating_sub(3) };
     }
 
     /// The rows to draw in `height` lines, moved so that the cursor is among them.
-    pub fn window(&mut self, height: usize) -> Range<usize> {
+    pub(crate) fn window(&mut self, height: usize) -> Range<usize> {
         self.page = height;
         if height == 0 {
             return 0..0;
@@ -71,7 +71,7 @@ impl Rows {
 
     /// Puts the cursor on the row drawn `line` lines below the first in sight.
     /// Whether there is such a row.
-    pub fn click(&mut self, line: usize) -> bool {
+    pub(crate) const fn click(&mut self, line: usize) -> bool {
         let row = self.top.saturating_add(line);
         if row < self.len {
             self.at = row;
@@ -80,8 +80,12 @@ impl Rows {
     }
 
     /// `3/12`, for a corner.
-    pub fn place(&self) -> String {
-        if self.len == 0 { String::new() } else { format!("{}/{}", self.at + 1, self.len) }
+    pub(crate) fn place(&self) -> String {
+        if self.len == 0 {
+            String::new()
+        } else {
+            format!("{}/{}", self.at.saturating_add(1), self.len)
+        }
     }
 }
 

@@ -5,7 +5,11 @@ This file is how to work on the code. `README.md` is what a user needs,
 `docs/ui.md` is how the screen is built and what a page must keep to,
 `docs/releasing.md` is the release runbook, and `CHANGELOG.md` is what
 changed for a user. Read `docs/ui.md` before touching anything under
-`crates/stockpot/src/ui/`.
+`crates/stockpot/src/ui/`. `CONTRIBUTING.md` is the short version of this
+file for a person, `SECURITY.md` is how a vulnerability is reported, and
+`docs/security.md` says what each control defends against. Rules for one
+kind of file live in `.claude/rules/` and load when Claude works on it,
+and `crates/garnish/CLAUDE.md` holds that crate's own.
 
 ## Three rules everything else follows from
 
@@ -61,6 +65,30 @@ rule is yours to keep. Words no shape gives away (a host name, a private
 project's name) go one a line in `.git/info/personal-words`, which git
 never tracks; the licence is not read for them.
 
+## Working here
+
+1. Work on a branch from the latest `main` and open a pull request:
+   nothing goes to `main` directly. Merge only when Dan asks.
+2. Small commits. `just check` before every commit, and never leave the
+   tree red. When a tool is missing, `just setup` (safe to run again),
+   then `just doctor`.
+3. Every commit is signed. When signing fails, stop and say so: never
+   `--no-gpg-sign`, and never `--no-verify` to get past a hook.
+4. What a user would notice gets a line under `## Unreleased` in
+   `CHANGELOG.md`, and `README.md` changes when a user needs to know.
+5. Stop and ask when the decision is Dan's: a new crate (the
+   `add-dependency` skill), a behaviour nothing specifies, a change of
+   scope, a workflow, or loosening a lint, a rule in `deny.toml`, a
+   ruleset or `.claude/settings.json` to make something pass.
+6. A tag is Dan's to make and to push. Never create or push a `v*` tag,
+   and never run `scripts/release-settings.sh` unasked. While a release
+   tag is made and not yet pushed, push a branch with `git push
+   --no-follow-tags`.
+7. Hand a diff that touches `.github/`, `scripts/`, the justfile,
+   `crates/devup/modules/`, `plugins/stockpot/`, `.claude/`, `deny.toml`
+   or the dependencies to the `security-reviewer` agent before it is
+   pushed. Its description says which code goes to it too.
+
 ## Layout
 
 One workspace, one binary. The first word picks the tool, and a link named
@@ -92,12 +120,19 @@ stable, and change the plugin in the same pull request when one must move:
 ## Commands
 
 ```
-just check          # nothing-personal, fmt --check, clippy -D warnings, nextest, doctests: before every commit
+just setup [--all]  # the toolchain (a rolling nightly, through rustup) and the tools; what the script fetches itself is pinned and checksummed (--all: the tools of `just ci` too)
+just doctor         # which tools are here and which are missing; changes nothing
+just check          # nothing-personal, fmt --check, clippy -D warnings, nextest, doctests, rustdoc -D warnings, shellcheck: before every commit
+just ci             # check, a build on stable Rust and audit: before a release, and before a push that touches the dependencies or .github/
+just audit          # cargo-deny, cargo-shear, actionlint, zizmor: after a change to Cargo.toml, Cargo.lock, deny.toml or .github/
 just nothing-personal   # the repository is public: no real address, home folder, link or unseen picture in a tracked file
-just hooks          # opt in to .githooks/: that check before each commit and over its message
-just fmt | clippy | test [filter] | doctest | build | install | run [args]
+just hooks          # opt in to .githooks/: that check and fmt --check before each commit, and the check over its message
+just fmt | clippy | test [filter] | doctest | docs | stable | build | install | run [args]
+just deny | shear | actionlint | zizmor | lint-shell | lint-release   # the parts of check and audit, one at a time
 just tools          # the pinned restic the backup tests run, into target/tools
-just plugin-check   # the plugin: claude plugin validate and test, shellcheck (needs claude and bun)
+just bench [args]   # garnish's tick benchmark
+just garnish-docs | garnish-golden   # write garnish's generated docs | its golden files again, when they are meant to change
+just plugin-check   # the plugin: claude plugin validate and test, shellcheck (needs claude, shellcheck and jq)
 cargo run -- ui --offline   # the screen, without the network
 ```
 
@@ -108,14 +143,26 @@ release, and a release is on hold until Dan brings it up.
 
 Rolling nightly (`rust-toolchain.toml`), edition 2024. A session's nightly
 can be days old: when a lint differs from another machine's, `rustup
-update nightly` first.
+update nightly` first. Nightly is for the tools, not the code: no
+`#![feature]`, because `cargo install --git` builds with whatever a user
+has. `just stable` checks that.
+
+`deny.toml` is the dependency policy `just deny` holds: RustSec
+advisories, an allow list of licences, crates.io as the only source. A
+new licence goes on the list on purpose, and an advisory is ignored only
+with its id and a reason.
 
 ## Style
 
-- Outside tests, `unwrap`, `expect`, indexing, string slicing, `panic!`,
-  `unreachable!`, `todo!` and `dbg!` are denied and `unsafe` is forbidden
-  (`Cargo.toml`, `clippy.toml`). Use `?`, `.get(i)`, `let ... else`,
-  iterators.
+- The workspace lints are the Rust template's strict set (`Cargo.toml`,
+  `clippy.toml`): `clippy::pedantic` and `clippy::nursery`, and outside
+  tests every panic path (`unwrap`, `expect`, indexing, string slicing,
+  `panic!`, `unreachable!`, `todo!`), unchecked arithmetic, `as`, `dbg!`,
+  printing past the writer a command was handed, and
+  `std::process::exit`. `unsafe` is forbidden. Use `?`, `.get(i)`,
+  `let ... else`, iterators, `try_from` and `saturating_*` or `checked_*`:
+  `.claude/rules/rust.md` says how for each. garlic and garnish keep
+  their own lints.
 - Every module has a `//!` line saying what it owns and every `pub` item a
   `///` doc. Comments say what and why, briefly, and never narrate a change.
 - Small modules that own one thing. Logic in pure functions that take
@@ -124,7 +171,8 @@ update nightly` first.
   rename, keeps its mode, and is refused when it does not parse.
 - Never run a program found by a relative path or named by a config value,
   unless that is the feature and the plan says so.
-- No new external crate without asking Dan.
+- No new external crate without asking Dan. `.claude/rules/rust.md` has
+  the crate chosen for each job: use it, and add no second one.
 - Words in the screen, the help and the docs: plain, short, full
   sentences. A little kitchen humour where it costs no clarity. No em
   dashes and no en dashes.
@@ -147,6 +195,9 @@ update nightly` first.
   command fails there.
 - Try an `--apply` only with a home of its own (`HOME`, `CLAUDE_CONFIG_DIR`,
   `GARLIC_DIR` and `XDG_CONFIG_HOME` pointing into a temporary directory).
+- A test that shares a cache directory or a private `PATH` with others is
+  named `cache_*`, `spawn_*`, `worker_*` or `gc_*`: `.config/nextest.toml`
+  runs those one at a time.
 - One test fails in a cloud session and is not yours: garnish
   `git::tests::the_dirty_check_never_runs_a_filter_driver` (it needs a git
   that runs filter programs).
@@ -164,3 +215,40 @@ update nightly` first.
   quotes anything a stranger could have written.
 - **A check for the plugin's contract**: when one of the four commands
   above gains a field, the plugin's types and tests gain it too.
+
+## Rules by area
+
+- `.claude/rules/rust.md` (`crates/`, `Cargo.toml`, `clippy.toml`,
+  `deny.toml`): the lints and how to satisfy them, and the crate table.
+- `.claude/rules/github-workflows.md` (`.github/`): pinning, token
+  permissions, injection, and that no workflow runs on pushes or pull
+  requests.
+- `.claude/rules/scripts.md` (`scripts/`, `.githooks/`, `.claude/hooks/`,
+  the justfile, devup's modules, the plugin's scripts): portable bash,
+  pinned downloads, recipes and hooks.
+- `.claude/rules/release.md` (`CHANGELOG.md`, the release workflows and
+  scripts, the cask template): the changelog heading, the workflow's
+  contract, the cask.
+- `crates/garnish/CLAUDE.md`: garnish's conventions and invariants. Its
+  comments that cite "CLAUDE.md" mean that file.
+
+## Claude Code setup
+
+`.claude/settings.json` denies reading secrets, `cargo publish` and its
+siblings, and force pushes; asks before a tag, a tag push, a release and
+`scripts/release-settings.sh`; and allows by exact name the `just`
+recipes that only check or build. `just run`, `just setup`, `just
+install` and plain `cargo` are left out on purpose: `cargo run -- ...
+--apply` would change the machine. A new recipe gets an allow rule only
+when it writes nothing outside the tree but cargo's and rustup's own
+directories. Do not weaken these rules or work around them.
+
+`.claude/hooks/session-start.sh` does something only in Claude Code on
+the web: it runs `scripts/setup.sh` and turns the git hooks on, and it
+never fails the session. A cloud session that starts with this
+repository alone has no allow rules, so the deny and ask rules and the
+hook are what applies there. A session with several repositories, and a
+cloud thread in a Claude project, read none of the rules in
+`.claude/settings.json` and run no hook: there, run `bash
+scripts/setup.sh` and `git config core.hooksPath .githooks` by hand
+before the first commit, and keep to the deny and ask rules yourself.

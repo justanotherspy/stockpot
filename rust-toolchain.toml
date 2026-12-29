@@ -1,8 +1,10 @@
-# Rolling nightly: `just setup` (scripts/setup.sh, scripts/setup.ps1) installs
-# it with these components and updates it; CI installs a fresh one on every
-# run. When a new nightly breaks the build, pin
-# `channel = "nightly-YYYY-MM-DD"` to the last good date, note it in
-# CLAUDE.md, and unpin once upstream is fixed.
+# Rolling nightly: `just setup` (scripts/setup.sh) installs it with these
+# components and updates it. Nightly is for rustfmt's unstable options
+# (rustfmt.toml) and clippy's newest lints, not for the code: nothing here
+# uses `#![feature]`, and `just stable` checks that the workspace still builds
+# on stable. When a new nightly breaks the build, pin
+# `channel = "nightly-YYYY-MM-DD"` to the last good date, note it in CLAUDE.md,
+# and unpin once upstream is fixed.
 [toolchain]
 channel = "nightly"
 components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]

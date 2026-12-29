@@ -190,9 +190,11 @@ fn approved_headline(title: &str) -> bool {
 }
 
 /// Renders a batch as the block of context a Claude Code session is handed
-/// mid-conversation. It says where it came from, what changed, and what to do
-/// about it; without that framing an agent reads a wall of CI output as part of
-/// the user's request. An empty batch renders as "".
+/// mid-conversation.
+///
+/// It says where it came from, what changed, and what to do about it; without
+/// that framing an agent reads a wall of CI output as part of the user's
+/// request. An empty batch renders as "".
 #[must_use]
 pub fn format_feed(events: &[Event]) -> String {
     if events.is_empty() {

@@ -59,7 +59,8 @@ pub fn count(r: &SecurityReport) -> Counts {
         .chain(r.dependabot_alerts.iter().map(|a| a.severity))
         .chain(r.secret_scanning_alerts.iter().map(|_| SecuritySeverity::Unknown));
     for severity in severities {
-        *by_severity.entry(severity).or_default() += 1;
+        let seen = by_severity.entry(severity).or_default();
+        *seen = seen.saturating_add(1);
     }
     Counts {
         total: r.total_alerts(),

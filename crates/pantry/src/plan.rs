@@ -105,7 +105,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn new(title: String, how: How) -> Self {
+    const fn new(title: String, how: How) -> Self {
         let risk = match how {
             How::Command { .. } | How::Edit { .. } => Risk::Changes,
             How::Nothing { .. } | How::Refused { .. } => Risk::Reads,
@@ -146,7 +146,7 @@ impl Step {
         self
     }
 
-    fn risk(mut self, risk: Risk) -> Self {
+    const fn risk(mut self, risk: Risk) -> Self {
         if matches!(self.how, How::Command { .. } | How::Edit { .. }) {
             self.risk = risk;
         }
@@ -242,7 +242,9 @@ pub fn plan(changes: &[Change], inventory: &Inventory) -> Plan {
         .enumerate()
         .flat_map(|(at, change)| {
             let mut steps = steps(change, inventory, &mut sim);
-            steps.iter_mut().for_each(|step| step.change = at);
+            for step in &mut steps {
+                step.change = at;
+            }
             steps
         })
         .collect();
@@ -323,11 +325,12 @@ impl Sim<'_> {
 }
 
 /// Steps a caller plans for itself, for a change the pantry has no
-/// [`Change`] for (stockpot's own wiring is one). They are planned the way
-/// the pantry's own are: against the file as it is on disk, one after the
-/// other on a copy in memory, refused when the file does not parse or is
-/// not the pantry's to write. Put them in a [`Plan`] and [`crate::apply`]
-/// carries them out with the same care.
+/// [`Change`] for (stockpot's own wiring is one).
+///
+/// They are planned the way the pantry's own are: against the file as it is
+/// on disk, one after the other on a copy in memory, refused when the file
+/// does not parse or is not the pantry's to write. Put them in a [`Plan`] and
+/// [`crate::apply`] carries them out with the same care.
 pub struct Drafts<'a> {
     sim: Sim<'a>,
 }
@@ -393,7 +396,7 @@ fn broken(file: &Path, why: &str) -> String {
 /// Claude Code's own records and caches, its credentials, and whatever an
 /// administrator manages are off limits whatever the plan says.
 pub(crate) fn off_limits(file: &Path, roots: &Roots) -> Option<String> {
-    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file.file_name().map_or_default(|name| name.to_string_lossy().into_owned());
     let records = ["installed_plugins.json", "known_marketplaces.json", ".credentials.json"];
     let plugins = roots.config.join("plugins");
     let kept = ["cache", "marketplaces", "synced"]
@@ -501,8 +504,7 @@ fn plugin_switch(
         Err(why) => return Step::refused(title, why),
     };
     // What the other files say, with this one's new word among them.
-    let mut switches: Vec<Switch> =
-        plugin.map(|plugin| plugin.switches.clone()).unwrap_or_default();
+    let mut switches: Vec<Switch> = plugin.map_or_default(|plugin| plugin.switches.clone());
     switches.retain(|switch| switch.source.file != file);
     let origin = plugin.map_or(Origin::Builtin, |plugin| plugin.origin);
     let outweighed = decide(&switches, &roots.project, origin);
@@ -631,7 +633,7 @@ fn update(id: &str, scope: Option<Scope>, inventory: &Inventory) -> Vec<Step> {
     if let Some(why) = unusable("plugin's name", id) {
         return Step::refused(title, why);
     }
-    if !inventory.plugin(id).is_some_and(|plugin| !plugin.installs.is_empty()) {
+    if inventory.plugin(id).is_none_or(|plugin| plugin.installs.is_empty()) {
         return Step::refused(
             title,
             format!("{id} is not installed from a marketplace, so there is nothing to update."),
@@ -655,7 +657,7 @@ fn uninstall(id: &str, scope: Option<Scope>, keep_data: bool, inventory: &Invent
         return Step::refused(title, why);
     }
     let plugin = inventory.plugin(id);
-    let installs = plugin.map(|plugin| plugin.installs.as_slice()).unwrap_or_default();
+    let installs = plugin.map_or_default(|plugin| plugin.installs.as_slice());
     // The installs `claude` would find from this repository.
     let here: Vec<&Install> = installs
         .iter()
@@ -704,7 +706,7 @@ fn uninstall(id: &str, scope: Option<Scope>, keep_data: bool, inventory: &Invent
 
 /// Why there is nothing of a plugin to uninstall from this repository.
 fn absent(id: &str, scope: Option<Scope>, plugin: Option<&Plugin>, roots: &Roots) -> String {
-    let installs = plugin.map(|plugin| plugin.installs.as_slice()).unwrap_or_default();
+    let installs = plugin.map_or_default(|plugin| plugin.installs.as_slice());
     let elsewhere = installs
         .iter()
         .filter(|install| scope.is_none_or(|scope| scope == install.scope))
@@ -830,6 +832,8 @@ fn starts(server: &McpServer) -> String {
 
 const STATE_NOTE: &str = "This is Claude Code's own state file, and a session that is running writes it too. Close Claude Code in this project first, or the change may be written over.";
 
+// The refusals in order, then one block for each file that can switch a server, on shared locals.
+#[allow(clippy::too_many_lines)]
 fn mcp_switch(name: &str, on: bool, inventory: &Inventory, sim: &mut Sim<'_>) -> Vec<Step> {
     let roots = &inventory.roots;
     let word = if on { "on" } else { "off" };
@@ -967,24 +971,21 @@ fn mcp_switch(name: &str, on: bool, inventory: &Inventory, sim: &mut Sim<'_>) ->
         let title = format!("{title}: {}", shown(&roots.state));
         steps.push(Step::new(title, sim.edit(&roots.state, state_ops)).note(STATE_NOTE).undo(undo));
     }
-    match steps.first_mut() {
-        Some(first) => {
-            first.runs_code = first.acts().then(|| starts(server));
-            first.notes.push(
-                "Claude Code may still ask once before it uses a server from a shared .mcp.json."
-                    .to_owned(),
-            );
-        }
-        None => {
-            let why = server.why.clone().unwrap_or_default();
-            return Step::refused(
-                title,
-                format!(
-                    "{name} is {} ({why}), and no file the pantry may change says so.",
-                    server.state.word()
-                ),
-            );
-        }
+    if let Some(first) = steps.first_mut() {
+        first.runs_code = first.acts().then(|| starts(server));
+        first.notes.push(
+            "Claude Code may still ask once before it uses a server from a shared .mcp.json."
+                .to_owned(),
+        );
+    } else {
+        let why = server.why.clone().unwrap_or_default();
+        return Step::refused(
+            title,
+            format!(
+                "{name} is {} ({why}), and no file the pantry may change says so.",
+                server.state.word()
+            ),
+        );
     }
     steps
 }
@@ -1201,8 +1202,7 @@ fn remove_hook(id: &str, inventory: &Inventory, sim: &mut Sim<'_>) -> Vec<Step> 
     let now = doc
         .as_ref()
         .and_then(|doc| doc.get("hooks"))
-        .map(|hooks| hooks_in(hooks, &hook.source, "/hooks"))
-        .unwrap_or_default();
+        .map_or_default(|hooks| hooks_in(hooks, &hook.source, "/hooks"));
     let Some(pointer) = now.iter().find(|found| found.id == id).map(|found| found.pointer.clone())
     else {
         return Step::refused(

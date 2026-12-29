@@ -32,21 +32,21 @@ use crate::{
 };
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "Whether this machine is set up to work on: stockpot's short names, \
+pub(crate) const ABOUT: &str = "Whether this machine is set up to work on: stockpot's short names, \
                          Claude Code, a GitHub token, the mail count, a backup and the toolchain.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 6;
+pub(crate) const SCENE: usize = 6;
 
 /// The step that wires the hooks and the status line.
-pub const CLAUDE_CODE: &str = "Claude Code";
+pub(crate) const CLAUDE_CODE: &str = "Claude Code";
 
 /// How long a look at the machine stays good enough.
 const FRESH: Duration = Duration::from_secs(20);
 
 /// What puts a step right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fix {
+pub(crate) enum Fix {
     /// A tab that deals with it.
     Tab(&'static str),
     /// A command, by its words.
@@ -55,7 +55,7 @@ pub enum Fix {
 
 /// One thing that has to be in place.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Step {
+pub(crate) struct Step {
     /// Whether it is.
     pub ready: bool,
     /// Whether its absence breaks something, and is not just something left out.
@@ -70,7 +70,7 @@ pub struct Step {
 
 impl Step {
     /// How it reads at a glance.
-    pub const fn tone(&self) -> Tone {
+    pub(crate) const fn tone(&self) -> Tone {
         match (self.ready, self.broken) {
             (true, _) => Tone::Good,
             (false, true) => Tone::Bad,
@@ -80,7 +80,7 @@ impl Step {
 }
 
 /// `stockpot doctor`'s checks as steps to take.
-pub fn steps(checks: Vec<(Mark, &'static str, String)>) -> Vec<Step> {
+pub(crate) fn steps(checks: Vec<(Mark, &'static str, String)>) -> Vec<Step> {
     let mut steps = Vec::new();
     let mut apart = Vec::new();
     for (mark, what, detail) in checks {
@@ -123,12 +123,12 @@ pub fn steps(checks: Vec<(Mark, &'static str, String)>) -> Vec<Step> {
 }
 
 /// The steps as they stand now. Slow enough to keep off the screen's thread.
-pub fn look() -> Vec<Step> {
+pub(crate) fn look() -> Vec<Step> {
     steps(doctor::checks())
 }
 
 /// The tab's first page.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     let commands = Menu::new(super::STATION, ABOUT, SCENE);
     Box::new(Sections::new("Station", vec![Box::new(Checks::default()), Box::new(commands)]))
 }
@@ -360,7 +360,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
         terminal.draw(|f| checks.draw(f, f.area(), &cx)).unwrap();
         let text: String =
-            terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+            terminal.backend().buffer().content.iter().map(ratatui::buffer::Cell::symbol).collect();
         assert!(text.contains("1 of 4 in place"), "{text}");
         assert_eq!(checks.badge(&cx), Some(("1".to_owned(), Tone::Bad)));
 

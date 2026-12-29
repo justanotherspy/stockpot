@@ -41,7 +41,10 @@ fn repositories_come_from_the_search_when_the_listing_is_refused() {
     })
     .unwrap();
     let repos = Client::with_base("t", &stub.base).list_repos("o").unwrap();
-    assert_eq!(repos.iter().map(|r| r.slug()).collect::<Vec<_>>(), ["o/new", "o/old"]);
+    assert_eq!(
+        repos.iter().map(shuck_gh::repos::RepoInfo::slug).collect::<Vec<_>>(),
+        ["o/new", "o/old"]
+    );
     assert!(repos[0].private && !repos[0].admin && repos[1].admin);
     // A listing does not carry the settings, and null is not "all off".
     assert_eq!((repos[0].merge.clone(), repos[0].security), (None, None));
@@ -72,6 +75,7 @@ fn the_tokens_own_listing_is_used_when_it_knows_the_owner() {
 
 #[test]
 fn a_repository_says_how_it_merges_and_what_is_switched_on() {
+    use shuck_gh::repos::Switch::{Off, On, Unknown};
     let stub = serve(|_, _| {
         Reply::json(
             &json!({"name": "r", "owner": {"login": "o", "type": "Organization"},
@@ -90,7 +94,6 @@ fn a_repository_says_how_it_merges_and_what_is_switched_on() {
     let merge = repo.merge.unwrap();
     assert!(merge.squash && !merge.merge_commit && merge.auto_merge && !merge.update_branch);
     let s = repo.security.unwrap();
-    use shuck_gh::repos::Switch::{Off, On, Unknown};
     assert_eq!((s.secret_scanning, s.push_protection), (On, Off));
     // A word GitHub did not document, and a key that is missing, are unknown.
     assert_eq!((s.dependabot_security_updates, s.non_provider_patterns), (Unknown, Unknown));
@@ -162,7 +165,7 @@ fn a_commit_with_no_statuses_is_not_a_pending_one() {
         (checks.runs[1].status.as_str(), checks.runs[1].conclusion.as_str()),
         ("in_progress", "")
     );
-    assert!(checks.statuses.is_empty());
+    assert_eq!(checks.statuses, []);
     assert_eq!(checks.sha, "abc");
     assert!(stub.lines()[0].contains("/commits/feat/x%20y/check-runs"), "{:?}", stub.lines());
 }
@@ -216,12 +219,12 @@ fn a_refusal_keeps_its_status_and_githubs_words() {
         "/repos/o/off/vulnerability-alerts" => {
             Reply::status(404, r#"{"message":"Vulnerability alerts are disabled."}"#)
         }
-        "/repos/o/hidden/vulnerability-alerts" => Reply::not_found(),
         "/repos/o/r/contents/.github/workflows" => {
             Reply::json(r#"[{"name":"ci.yml","type":"file"},{"name":"codeql.yml","type":"file"}]"#)
         }
         "/repos/o/r/contents" => Reply::json(r#"[{"name":"renovate.json","type":"file"}]"#),
         "/repos/o/r/private-vulnerability-reporting" => Reply::json(r#"{"enabled":true}"#),
+        // Anything else is a plain 404, the hidden repository's alerts among it.
         _ => Reply::not_found(),
     })
     .unwrap();
@@ -239,7 +242,7 @@ fn a_refusal_keeps_its_status_and_githubs_words() {
     assert_eq!((api_status(&hidden), api_message(&hidden)), (Some(404), Some("Not Found")));
 
     assert_eq!(c.dir_names("o", "r", ".github/workflows").unwrap(), ["ci.yml", "codeql.yml"]);
-    assert!(c.dir_names("o", "r", "nowhere").unwrap().is_empty());
+    assert_eq!(c.dir_names("o", "r", "nowhere").unwrap(), Vec::<String>::new());
     // The root has no slash after `contents`.
     assert_eq!(c.dir_names("o", "r", "").unwrap(), ["renovate.json"]);
     assert!(c.private_vulnerability_reporting("o", "r").unwrap());
@@ -267,7 +270,7 @@ fn a_write_is_sent_once_with_its_body_and_only_with_leave() {
     let other = Only(Request::close("o", "r", 12).unwrap());
     let err = c.send(&other, &merge).unwrap_err();
     assert!(format!("{err:#}").contains("not in the plan"), "{err:#}");
-    assert!(stub.seen().is_empty());
+    assert_eq!(stub.seen(), []);
 
     let answer = c.send(&Only(merge.clone()), &merge).unwrap();
     assert!(answer.ok() && merge.refused(&answer).is_none());

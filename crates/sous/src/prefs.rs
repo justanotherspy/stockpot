@@ -58,6 +58,7 @@ pub enum Key {
 
 impl Key {
     /// The key as the file spells it.
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Name => "name",
@@ -91,13 +92,15 @@ pub struct Prefs {
 impl Prefs {
     /// What `file` says, or nothing chosen when it cannot be read. One small
     /// read, and never an error: this is what a status line calls.
+    #[must_use]
     pub fn read(file: &Path) -> Self {
-        text(file).map(|text| Self::parse(&text)).unwrap_or_default()
+        text(file).map_or_default(|text| Self::parse(&text))
     }
 
     /// What the file's `text` says, for a caller that reads the file its own
     /// way. As forgiving as [`Prefs::read`]: text that is not a JSON object
     /// chooses nothing.
+    #[must_use]
     pub fn parse(text: &str) -> Self {
         serde_json::from_str::<Value>(text)
             .ok()

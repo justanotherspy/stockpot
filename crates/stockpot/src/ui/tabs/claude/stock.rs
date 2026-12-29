@@ -33,13 +33,13 @@ const FRESH: Duration = Duration::from_secs(20);
 const ASK_WIDTH: usize = 54;
 
 /// The tag of the prompt for a folder of repositories.
-pub const UNDER: &str = "claude.under";
+pub(super) const UNDER: &str = "claude.under";
 
 /// The tag of a question that only says why something cannot be done.
-pub const NOTHING: &str = "claude.nothing";
+pub(super) const NOTHING: &str = "claude.nothing";
 
 /// One look at Claude Code's setup.
-pub struct Stock {
+pub(super) struct Stock {
     /// Where it was read from, with what `claude` and `gh` said.
     pub scene: Scene,
     /// Everything Claude Code is set up with.
@@ -52,7 +52,7 @@ pub struct Stock {
 
 impl Stock {
     /// What there is to know around `scene`. Only reads.
-    pub fn of(scene: Scene) -> Self {
+    pub(super) fn of(scene: Scene) -> Self {
         let inventory = pantry::inventory(&scene.roots);
         let survey = setup::survey(&scene, &inventory, &Options::default());
         let problems = pantry::doctor(&inventory);
@@ -60,23 +60,23 @@ impl Stock {
     }
 
     /// The roots it was read from.
-    pub const fn roots(&self) -> &Roots {
+    pub(super) const fn roots(&self) -> &Roots {
         &self.scene.roots
     }
 
     /// A path with home written as `~`, safe to draw.
-    pub fn tilde(&self, path: &Path) -> String {
+    pub(super) fn tilde(&self, path: &Path) -> String {
         pantry::tilde(path, self.roots())
     }
 
     /// A sentence with home written as `~` in its paths, safe to draw.
-    pub fn tilded(&self, text: &str) -> String {
+    pub(super) fn tilded(&self, text: &str) -> String {
         plain(&pantry::tilded(text, self.roots()))
     }
 
     /// Where something comes from, in a word or two: its scope or the plugin
     /// that brings it, and the repository when it is not the main one.
-    pub fn whence(&self, source: &Source) -> String {
+    pub(super) fn whence(&self, source: &Source) -> String {
         let mut words = source
             .plugin
             .as_deref()
@@ -93,7 +93,7 @@ impl Stock {
     }
 
     /// How many of the doctor's findings want attention, and how badly.
-    pub fn trouble(&self) -> Option<(usize, Tone)> {
+    pub(super) fn trouble(&self) -> Option<(usize, Tone)> {
         let count = self.problems.iter().filter(|problem| problem.level <= Level::Warning).count();
         let broken = self.problems.iter().any(|problem| problem.level == Level::Error);
         (count > 0).then_some((count, if broken { Tone::Bad } else { Tone::Warn }))
@@ -101,12 +101,12 @@ impl Stock {
 }
 
 /// The look itself: where from, and every repository under which folder.
-pub type Look = fn(&Path, Option<&Path>) -> Result<Stock, String>;
+pub(super) type Look = fn(&Path, Option<&Path>) -> Result<Stock, String>;
 
 /// Looks at this machine from `dir`. Asks `claude` for its version and `gh`
 /// whether it is signed in, and reads; slow enough to keep off the screen's
 /// thread.
-pub fn look(dir: &Path, under: Option<&Path>) -> Result<Stock, String> {
+pub(super) fn look(dir: &Path, under: Option<&Path>) -> Result<Stock, String> {
     let mut roots = Roots::from_env(Some(dir)).map_err(|e| format!("{e:#}"))?;
     if let Some(under) = under {
         roots = roots.with_repos(pantry::repos_under(under, pantry::REPO_DEPTH));
@@ -116,7 +116,7 @@ pub fn look(dir: &Path, under: Option<&Path>) -> Result<Stock, String> {
 
 /// Which scopes a part shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Filter {
+pub(super) enum Filter {
     /// Everything, wherever it is set.
     #[default]
     All,
@@ -128,7 +128,7 @@ pub enum Filter {
 
 impl Filter {
     /// The one after this.
-    pub const fn next(self) -> Self {
+    pub(super) const fn next(self) -> Self {
         match self {
             Self::All => Self::Project,
             Self::Project => Self::User,
@@ -137,7 +137,7 @@ impl Filter {
     }
 
     /// What it is called.
-    pub const fn word(self) -> &'static str {
+    pub(super) const fn word(self) -> &'static str {
         match self {
             Self::All => "all scopes",
             Self::Project => "this project",
@@ -146,7 +146,7 @@ impl Filter {
     }
 
     /// Whether it shows something that is set in `scope`.
-    pub const fn takes(self, scope: Scope) -> bool {
+    pub(super) const fn takes(self, scope: Scope) -> bool {
         match self {
             Self::All => true,
             Self::Project => matches!(scope, Scope::Project | Scope::Local),
@@ -155,7 +155,7 @@ impl Filter {
     }
 
     /// The scope a new thing goes to while this is the filter.
-    pub const fn scope(self) -> Scope {
+    pub(super) const fn scope(self) -> Scope {
         match self {
             Self::Project => Scope::Project,
             Self::All | Self::User => Scope::User,
@@ -164,7 +164,7 @@ impl Filter {
 }
 
 /// What every part of the tab shares.
-pub struct Shared {
+pub(super) struct Shared {
     task: Task<Result<Stock, String>>,
     look: Look,
     /// The scopes in sight.
@@ -176,11 +176,11 @@ pub struct Shared {
 }
 
 /// The shared state, one for the whole tab.
-pub type Handle = Rc<RefCell<Shared>>;
+pub(super) type Handle = Rc<RefCell<Shared>>;
 
 impl Shared {
     /// Nothing known yet; `look` is how to find out.
-    pub fn new(look: Look) -> Handle {
+    pub(super) fn new(look: Look) -> Handle {
         Rc::new(RefCell::new(Self {
             task: Task::default(),
             look,
@@ -191,54 +191,54 @@ impl Shared {
     }
 
     /// What is known.
-    pub fn stock(&self) -> Option<&Stock> {
+    pub(super) fn stock(&self) -> Option<&Stock> {
         self.task.get()?.as_ref().ok()
     }
 
     /// Why nothing is known, when the look failed.
-    pub fn error(&self) -> Option<&str> {
+    pub(super) fn error(&self) -> Option<&str> {
         self.task.get()?.as_ref().err().map(String::as_str)
     }
 
     /// Whether a look is under way.
-    pub const fn running(&self) -> bool {
+    pub(super) const fn running(&self) -> bool {
         self.task.running()
     }
 
     /// Whether anybody ever looked.
-    pub const fn started(&self) -> bool {
+    pub(super) const fn started(&self) -> bool {
         !self.task.idle()
     }
 
     /// Looks again, now.
-    pub fn start(&mut self, dir: &Path) {
+    pub(super) fn start(&mut self, dir: &Path) {
         let (look, dir, under) = (self.look, dir.to_path_buf(), self.under.clone());
         self.task.start(move || look(&dir, under.as_deref()));
     }
 
     /// Looks again unless the last look is fresh or one is under way.
-    pub fn refresh(&mut self, dir: &Path) {
+    pub(super) fn refresh(&mut self, dir: &Path) {
         let (look, dir, under) = (self.look, dir.to_path_buf(), self.under.clone());
         self.task.refresh(FRESH, move || look(&dir, under.as_deref()));
     }
 
     /// Takes a finished look in. Whether one just arrived.
-    pub fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self) -> bool {
         let arrived = self.task.poll();
         if arrived {
-            self.turn += 1;
+            self.turn = self.turn.saturating_add(1);
         }
         arrived
     }
 
     /// On to the next filter.
-    pub fn cycle(&mut self) {
+    pub(super) const fn cycle(&mut self) {
         self.filter = self.filter.next();
-        self.turn += 1;
+        self.turn = self.turn.saturating_add(1);
     }
 
     /// The filter in words, with the folder when one is looked under.
-    pub fn scope_words(&self) -> String {
+    pub(super) fn scope_words(&self) -> String {
         match (&self.under, self.stock()) {
             (Some(under), Some(stock)) => {
                 format!("{}, every repository under {}", self.filter.word(), stock.tilde(under))
@@ -256,7 +256,7 @@ impl Shared {
 
     /// A look that has arrived, for a test.
     #[cfg(test)]
-    pub fn holding(stock: Stock) -> Handle {
+    pub(super) fn holding(stock: Stock) -> Handle {
         let shared = Self::new(|_, _| Err("no look in a test".to_owned()));
         shared.borrow_mut().task.start(move || Ok(stock));
         while !shared.borrow_mut().poll() {
@@ -268,19 +268,15 @@ impl Shared {
 
 /// The keys every list of the tab takes for the scope: `f` for the next
 /// filter, `F` to name a folder of repositories. `None` for any other key.
-pub fn scope_key(shared: &Handle, code: char) -> Option<Act> {
+pub(super) fn scope_key(shared: &Handle, code: char) -> Option<Act> {
     match code {
         'f' => {
             shared.borrow_mut().cycle();
             Some(Act::Redraw)
         }
         'F' => {
-            let value = shared
-                .borrow()
-                .under
-                .as_ref()
-                .map(|under| under.display().to_string())
-                .unwrap_or_default();
+            let value =
+                shared.borrow().under.as_ref().map_or_default(|under| under.display().to_string());
             Some(Act::Prompt(Prompt {
                 title: "Look at every repository under which folder?".to_owned(),
                 help: "A folder, such as ~/repos. Leave it empty for this repository alone."
@@ -296,7 +292,7 @@ pub fn scope_key(shared: &Handle, code: char) -> Option<Act> {
 
 /// Takes the folder that was typed for [`UNDER`]. Every part is told of the
 /// answer, so the second to hear it finds nothing left to do.
-pub fn scope_reply(shared: &Handle, reply: &Reply, cx: &Cx<'_>) -> Option<Act> {
+pub(super) fn scope_reply(shared: &Handle, reply: &Reply, cx: &Cx<'_>) -> Option<Act> {
     let Reply::Text(UNDER, text) = reply else { return None };
     let typed = text.trim();
     let folder = if typed.is_empty() {
@@ -322,7 +318,7 @@ pub fn scope_reply(shared: &Handle, reply: &Reply, cx: &Cx<'_>) -> Option<Act> {
         return Some(Act::Say(said, Tone::Bad));
     }
     shared.under = folder;
-    shared.turn += 1;
+    shared.turn = shared.turn.saturating_add(1);
     shared.start(cx.dir);
     Some(Act::Redraw)
 }
@@ -330,7 +326,7 @@ pub fn scope_reply(shared: &Handle, reply: &Reply, cx: &Cx<'_>) -> Option<Act> {
 /// The question before `changes` are carried out: every step by name with
 /// exactly how, and what is at stake. A plan that cannot be carried out is
 /// not asked about: why not is said instead.
-pub fn question(
+pub(super) fn question(
     title: &str,
     yes: &str,
     changes: &[Change],
@@ -376,7 +372,7 @@ fn rows_of(text: &str, width: usize) -> Vec<String> {
     for row in fold(text, width) {
         let mut part = String::new();
         for c in row.chars() {
-            if cells(&part) + cells(c.encode_utf8(&mut [0; 4])) > width {
+            if cells(&part).saturating_add(cells(c.encode_utf8(&mut [0; 4]))) > width {
                 rows.push(std::mem::take(&mut part));
             }
             part.push(c);
@@ -388,14 +384,14 @@ fn rows_of(text: &str, width: usize) -> Vec<String> {
 
 /// Words for the right edge of a row, with the room in front of them that
 /// a row does not leave when what stands before them had to be cut.
-pub fn aside(text: &str, shown: bool) -> String {
+pub(super) fn aside(text: &str, shown: bool) -> String {
     if shown && !text.is_empty() { format!("  {text}") } else { String::new() }
 }
 
 /// The first line of a step: what does not fit in one row goes on set in
 /// by two, because the sheet starts every row with a mark of its own and a
 /// row that begins at the edge reads as the next step.
-pub fn head(text: &str) -> Vec<String> {
+pub(super) fn head(text: &str) -> Vec<String> {
     rows_of(text, ASK_WIDTH.saturating_sub(2))
         .into_iter()
         .enumerate()
@@ -404,13 +400,13 @@ pub fn head(text: &str) -> Vec<String> {
 }
 
 /// A line under the first of a step, set in by two.
-pub fn under(text: &str) -> impl Iterator<Item = String> {
+pub(super) fn under(text: &str) -> impl Iterator<Item = String> {
     rows_of(text, ASK_WIDTH.saturating_sub(2)).into_iter().map(|row| format!("  {row}"))
 }
 
 /// One step for a question: what it does, exactly how, what it starts, and
 /// what else there is to know about it.
-pub fn lines_of(step: &pantry::Step, stock: &Stock) -> Vec<String> {
+pub(super) fn lines_of(step: &pantry::Step, stock: &Stock) -> Vec<String> {
     let mut lines = head(&stock.tilded(&step.title));
     // How is exact, and a whole file's worth of JSON is too exact for a
     // question: three rows of it, and `stockpot ... --plan` prints the rest.
@@ -428,7 +424,7 @@ pub fn lines_of(step: &pantry::Step, stock: &Stock) -> Vec<String> {
 /// The command that carries one change out: `stockpot pantry ... --apply`.
 /// It asks nothing and takes a moment, so it runs out of sight: the screen
 /// says how it went, shows it when it fails, and ctrl-o shows it anyway.
-pub fn run_of(change: &Change, stock: &Stock, tag: &'static str) -> Run {
+pub(super) fn run_of(change: &Change, stock: &Stock, tag: &'static str) -> Run {
     let plan = pantry::plan(std::slice::from_ref(change), &stock.inventory);
     let title = plan
         .steps
@@ -443,23 +439,23 @@ pub fn run_of(change: &Change, stock: &Stock, tag: &'static str) -> Run {
         }
         _ => None,
     };
-    let mut args = match there {
-        Some(project) => change.words(&stock.roots().clone().with_project(project)),
-        None => change.words(stock.roots()),
-    };
+    let mut args = there.map_or_else(
+        || change.words(stock.roots()),
+        |project| change.words(&stock.roots().clone().with_project(project)),
+    );
     args.push("--apply".to_owned());
     Run { title, args, tag, quiet: true, ..Run::default() }
 }
 
 /// A stock on a temporary directory, for the tests of every part.
 #[cfg(test)]
-pub mod testing {
+pub(super) mod testing {
     use serde_json::{Value, json};
 
     use super::*;
 
     /// A config folder and a repository under one temporary directory.
-    pub struct Kitchen {
+    pub(crate) struct Kitchen {
         /// Keeps the directory for as long as the test runs.
         pub tmp: tempfile::TempDir,
         /// Claude Code's folder.
@@ -469,14 +465,14 @@ pub mod testing {
     }
 
     /// Writes `value` as JSON, with the folders it needs.
-    pub fn write(path: &Path, value: &Value) {
+    pub(crate) fn write(path: &Path, value: &Value) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
     }
 
     impl Kitchen {
         /// An empty one: no plugin, no hook, no server.
-        pub fn empty() -> Self {
+        pub(crate) fn empty() -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path().canonicalize().unwrap();
             let (config, repo) = (root.join("cfg"), root.join("repo"));
@@ -488,7 +484,7 @@ pub mod testing {
         /// One with a plugin that is on, one that is off, a marketplace
         /// that offers a third, a skill, a command, two hooks, two MCP
         /// servers (one with a secret) and a status line.
-        pub fn stocked() -> Self {
+        pub(crate) fn stocked() -> Self {
             let kitchen = Self::empty();
             let cfg = &kitchen.config;
             let soup = cfg.join("plugins/cache/mk/soup/1.2.0");
@@ -553,7 +549,7 @@ pub mod testing {
         }
 
         /// The scene: nothing on `PATH`, no `claude`, no token.
-        pub fn scene(&self) -> Scene {
+        pub(crate) fn scene(&self) -> Scene {
             let mut roots = Roots::at(&self.config, &self.repo);
             roots.home = Some(self.tmp.path().canonicalize().unwrap());
             Scene {
@@ -566,12 +562,12 @@ pub mod testing {
         }
 
         /// What a look at it finds.
-        pub fn stock(&self) -> Stock {
+        pub(crate) fn stock(&self) -> Stock {
             Stock::of(self.scene())
         }
 
         /// The same, already arrived in the tab's shared state.
-        pub fn shared(&self) -> Handle {
+        pub(crate) fn shared(&self) -> Handle {
             Shared::holding(self.stock())
         }
     }
@@ -692,7 +688,7 @@ mod tests {
         let install = Change::Install { id: "salt@mk".into(), scope: Scope::User };
         let Act::Ask(ask) = question("?", "Yes", &[install], &stock, "t") else { panic!() };
         assert_eq!((ask.tag, ask.risk), (NOTHING, Risk::Reads));
-        assert!(!ask.lines.is_empty());
+        assert_ne!(ask.lines, Vec::<String>::new());
     }
 
     #[test]

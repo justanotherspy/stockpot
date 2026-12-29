@@ -1,6 +1,8 @@
-//! Turns a raw Actions job log plus the job's step metadata into the failure
-//! detail shuck reports: which steps failed, what they ran, the error excerpt
-//! and a heuristic class. Also distils review comments for the monitor.
+//! Turns a raw Actions job log and its step metadata into failure detail.
+//!
+//! The detail is what shuck reports: which steps failed, what they ran, the
+//! error excerpt and a heuristic class. Also distils review comments for the
+//! monitor.
 //!
 //! Steps are paired with log sections by order: failed API steps with the
 //! sections that carry `##[error]`, or the whole log when none does.
@@ -180,7 +182,7 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
-fn or<'a>(s: &'a str, fallback: &'a str) -> &'a str {
+const fn or<'a>(s: &'a str, fallback: &'a str) -> &'a str {
     if s.is_empty() { fallback } else { s }
 }
 
@@ -376,7 +378,7 @@ fn context_window(input: &ReviewCommentInput) -> String {
     let window: Vec<String> = lines
         .iter()
         .enumerate()
-        .map(|(i, line)| (i + 1, line))
+        .map(|(i, line)| (i.saturating_add(1), line))
         .filter(|(i, _)| (lo..=hi).contains(i))
         .map(|(i, line)| format!("{i:>width$} | {line}"))
         .collect();

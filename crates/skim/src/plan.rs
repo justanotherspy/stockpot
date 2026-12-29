@@ -1,7 +1,11 @@
 //! A plan: the changes a command would make on GitHub, as a list of steps
 //! that each say the exact request, the risk, and whether it can be
-//! undone. Making a plan is pure: it is worked out from what `load` read
-//! and sends nothing. `apply` is what runs one.
+//! undone.
+//!
+//! Making a plan is pure: it is worked out from what `load` read and sends
+//! nothing. `apply` is what runs one.
+
+use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -151,7 +155,10 @@ fn digest(steps: &[Step]) -> String {
         hash.update(canonical(&serde_json::json!([step.request, step.ground])).as_bytes());
         hash.update(b"\n");
     }
-    hash.finalize().iter().take(6).map(|byte| format!("{byte:02x}")).collect()
+    hash.finalize().iter().take(6).fold(String::with_capacity(12), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
 }
 
 impl Plan {
@@ -335,6 +342,8 @@ impl Acts {
 /// Why a review cannot be planned as it stands, or the step that submits
 /// it. The comments go in the same request as the verdict, so one that
 /// GitHub would refuse costs the whole review: such a review is held here.
+// The refusals in order, then one `Step` literal: the halves would share every local.
+#[allow(clippy::too_many_lines)]
 fn review_step(detail: &PullDetail, asked: &Reviewing, alone: Vec<String>) -> Result<Step, String> {
     let pull = &detail.summary;
     let name = detail.name();
@@ -444,6 +453,8 @@ fn review_step(detail: &PullDetail, asked: &Reviewing, alone: Vec<String>) -> Re
 /// The plan for what was asked of one pull request: the comment first,
 /// then the review or the approval, then the merge. `command` is what the
 /// person typed.
+// One block for each thing asked (comment, review, approval, merge), in the order they run.
+#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn pull_actions(detail: &PullDetail, acts: &Acts, command: &[String]) -> Plan {
     let pull = &detail.summary;
@@ -974,7 +985,8 @@ mod tests {
         let acts = Acts { approve: true, head: Some("aaaaaaa".into()), ..Acts::default() };
         assert_eq!(pull_actions(&detail(Readiness::Ready), &acts, &pr_typed()).steps.len(), 1);
         let acts = Acts { approve: true, head: Some("aa".into()), ..Acts::default() };
-        assert!(pull_actions(&detail(Readiness::Ready), &acts, &pr_typed()).steps.is_empty());
+        let none = pull_actions(&detail(Readiness::Ready), &acts, &pr_typed());
+        assert_eq!(none.steps, Vec::<Step>::new());
         let closed = PullDetail { state: "closed".into(), ..detail(Readiness::Unknown) };
         let acts = Acts { approve: true, ..Acts::default() };
         assert_eq!(pull_actions(&closed, &acts, &pr_typed()).held[0].why, "It is closed.");

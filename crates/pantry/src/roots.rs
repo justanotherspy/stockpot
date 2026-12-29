@@ -114,13 +114,11 @@ impl Roots {
                 ));
             }
         };
-        let path: Vec<PathBuf> = env
-            .path
-            .as_ref()
-            .map(|path| std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect())
-            .unwrap_or_default();
+        let path: Vec<PathBuf> = env.path.as_ref().map_or_default(|path| {
+            std::env::split_paths(path).filter(|dir| dir.is_absolute()).collect()
+        });
         // In WSL a `claude` in a folder of Windows is the one of Windows.
-        let linux = env.path.as_ref().map(|path| devup::linux_path(path)).unwrap_or_default();
+        let linux = env.path.as_ref().map_or_default(|path| devup::linux_path(path));
         let linux: Vec<PathBuf> =
             std::env::split_paths(&linux).filter(|dir| dir.is_absolute()).collect();
         let dir = dir.map_or_else(|| env.cwd.clone(), |dir| env.cwd.join(dir));
@@ -242,7 +240,7 @@ pub fn repos_under(dir: &Path, depth: usize) -> Vec<PathBuf> {
             }
             continue;
         }
-        opened += 1;
+        opened = opened.saturating_add(1);
         if level >= depth || opened > MAX_FOLDERS {
             continue;
         }
@@ -258,7 +256,7 @@ pub fn repos_under(dir: &Path, depth: usize) -> Vec<PathBuf> {
             .map(|entry| entry.path())
             .collect();
         below.sort();
-        queue.extend(below.into_iter().map(|path| (path, level + 1)));
+        queue.extend(below.into_iter().map(|path| (path, level.saturating_add(1))));
     }
     found.sort();
     found

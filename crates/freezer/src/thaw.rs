@@ -92,7 +92,7 @@ pub(crate) fn run(args: &Thaw, home: &Home) -> Result<()> {
     let repo = repo_of(home, &from, args.from.is_none())?;
     let program = if args.apply { restic::find(home)? } else { located(home)? };
     let keyring = kept(&choices);
-    let (restic, _) = unlock(program, repo, &from, args.passphrase_stdin, keyring.as_deref())?;
+    let (restic, _) = unlock(&program, &repo, &from, args.passphrase_stdin, keyring.as_deref())?;
     let vault = Vault { restic, home: home.clone(), from };
 
     let snapshots = vault.snapshots()?;
@@ -387,8 +387,8 @@ impl Contents {
         let mut groups: BTreeMap<&str, Tally> = BTreeMap::new();
         for node in self.nodes.iter().filter(|node| !node.dir) {
             let sum = groups.entry(groups::owner(&node.rel)).or_default();
-            sum.files += 1;
-            sum.bytes += node.bytes;
+            sum.files = sum.files.saturating_add(1);
+            sum.bytes = sum.bytes.saturating_add(node.bytes);
         }
         // In the order a backup shows them, and anything else after.
         let place = |name: &str| groups::GROUPS.iter().position(|group| group.name == name);
@@ -490,7 +490,7 @@ fn tell(plan: &RestorePlan) {
         say(format_args!("  {path}"));
     }
     if plan.taken > plan.taken_some.len() {
-        say(format_args!("  and {} more", plan.taken - plan.taken_some.len()));
+        say(format_args!("  and {} more", plan.taken.saturating_sub(plan.taken_some.len())));
     }
     if plan.overwrite {
         say("--overwrite: they are REPLACED by the ones from the backup.");
@@ -581,14 +581,16 @@ fn select<'a>(nodes: &'a [Node], items: &[String], home: &Home) -> Result<Vec<&'
     for item in items {
         let group = groups::named(item)
             .map(|g| g.name)
-            .or((item == groups::EXTRA).then_some(groups::EXTRA));
+            .or_else(|| (item == groups::EXTRA).then_some(groups::EXTRA));
         let path = Path::new(item);
         let path = path.strip_prefix("~").or_else(|_| path.strip_prefix(&home.dir)).unwrap_or(path);
         let path: PathBuf = path.components().filter(|c| c.as_os_str() != ".").collect();
         let before = out.len();
-        let fits = |node: &&Node| match group {
-            Some(group) => !node.dir && groups::owner(&node.rel) == group,
-            None => node.rel.starts_with(&path),
+        let fits = |node: &&Node| {
+            group.map_or_else(
+                || node.rel.starts_with(&path),
+                |group| !node.dir && groups::owner(&node.rel) == group,
+            )
         };
         let found: Vec<&Node> = nodes.iter().filter(fits).collect();
         if found.is_empty() && out.len() == before {
@@ -626,8 +628,8 @@ fn whole(nodes: &[Node], wanted: &[&Node]) -> BTreeSet<PathBuf> {
 
 fn tally<'a>(nodes: impl Iterator<Item = &'a Node>) -> Tally {
     nodes.filter(|node| !node.dir).fold(Tally::default(), |sum, node| Tally {
-        files: sum.files + 1,
-        bytes: sum.bytes + node.bytes,
+        files: sum.files.saturating_add(1),
+        bytes: sum.bytes.saturating_add(node.bytes),
     })
 }
 
@@ -762,7 +764,7 @@ mod tests {
         let plan = inside.plan(&["keys".into()], Some(&to), false).unwrap();
         assert_eq!((plan.files, plan.bytes, plan.taken), (2, 2, 0));
         assert_eq!(plan.to, "~/back");
-        assert!(plan.blocked.is_empty());
+        assert_eq!(plan.blocked, Vec::<String>::new());
         assert_eq!(
             plan.command,
             format!(

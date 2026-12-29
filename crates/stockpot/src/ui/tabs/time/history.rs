@@ -37,13 +37,13 @@ const AROUND_BAR: usize = 9 + 2 + 7 + 2 + 8;
 const NAMES: usize = 13;
 
 /// The days behind today.
-pub struct History {
+pub(super) struct History {
     watch: Watch,
 }
 
 impl History {
     /// The page over `source`.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         Self { watch: Watch::new(source) }
     }
 
@@ -60,12 +60,12 @@ impl History {
 fn day_bar(width: usize, spent: f64, target: f64, scale: f64) -> Vec<Span<'static>> {
     let Some(room) = width.checked_sub(1) else { return Vec::new() };
     let under = edge(room, if scale > 0.0 { target / scale } else { 1.0 });
-    let beyond = room - under;
+    let beyond = room.saturating_sub(under);
     let over = edge(beyond, (spent - target) / (scale - target));
     let mut bar = parts_bar(under, &[(spent.min(target), theme::accent())], target);
     bar.push(Span::styled("│", Style::new().fg(theme::muted())));
     bar.push(Span::styled("█".repeat(over), Style::new().fg(draw::tone(Tone::Warn))));
-    bar.push(Span::raw(" ".repeat(beyond - over)));
+    bar.push(Span::raw(" ".repeat(beyond.saturating_sub(over))));
     bar
 }
 
@@ -109,7 +109,7 @@ fn week_lines(week: &Week, width: usize) -> Vec<Line<'static>> {
 }
 
 /// One figure of the month: its name, the figure, and a few words about it.
-fn figure(name: &str, value: String, about: String) -> Line<'static> {
+fn figure(name: &str, value: &str, about: &str) -> Line<'static> {
     Line::from(vec![
         muted(format!("{name:<NAMES$}  ")),
         plain(format!("{value:>8}")),
@@ -132,28 +132,28 @@ fn month_lines(month: &Month) -> Vec<Line<'static>> {
     let mut lines = vec![heading(&month.label), Line::default()];
     lines.push(figure(
         "This month",
-        minutes(whole(month.total)),
-        format!("over {}", count(month.active_days, "active day")),
+        &minutes(whole(month.total)),
+        &format!("over {}", count(month.active_days, "active day")),
     ));
     if month.active_days > 0 {
         lines.push(figure(
             "Daily average",
-            minutes(whole(month.daily_avg)),
-            "on the days with any time".to_owned(),
+            &minutes(whole(month.daily_avg)),
+            "on the days with any time",
         ));
     }
     if let Some(busiest) = &month.busiest {
         lines.push(figure(
             "Busiest day",
-            minutes(whole(busiest.minutes)),
-            format!("on {}", busiest.label),
+            &minutes(whole(busiest.minutes)),
+            &format!("on {}", busiest.label),
         ));
     }
-    lines.push(figure("Streak", count(month.current_streak, "day"), streak_words(month)));
+    lines.push(figure("Streak", &count(month.current_streak, "day"), &streak_words(month)));
     lines.push(figure(
         "Last 30 days",
-        minutes(whole(month.rolling_total)),
-        format!("over {}", count(month.rolling_active, "active day")),
+        &minutes(whole(month.rolling_total)),
+        &format!("over {}", count(month.rolling_active, "active day")),
     ));
     lines
 }
@@ -227,7 +227,7 @@ impl View for History {
         let month = garlic::history::month(&seen.state, today, so_far);
         let area = inset(area, 2);
         let room = usize::from(area.height);
-        let roomy = room > week.days.len() + 3;
+        let roomy = room > week.days.len().saturating_add(3);
         let (_, body) = top(area, u16::from(roomy));
         let shown = lines(&week, &month, usize::from(body.width), usize::from(body.height));
         f.render_widget(Paragraph::new(shown), body);

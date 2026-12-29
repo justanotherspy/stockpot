@@ -45,8 +45,10 @@ const SMALLEST: (u16, u16) = (34, 8);
 
 /// What every page is told, kept apart from the pages so that a page can be
 /// changed while it reads this.
+// Four facts that do not depend on one another, not the states of one thing.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
-pub struct World {
+pub(super) struct World {
     /// The last look at the machine.
     pub snapshot: Snapshot,
     /// Whether that look has happened yet.
@@ -69,7 +71,7 @@ pub struct World {
 
 impl World {
     /// A world for `dir`, before the first look.
-    pub fn new(dir: PathBuf, exe: PathBuf, offline: bool, motion: bool) -> Self {
+    pub(super) fn new(dir: PathBuf, exe: PathBuf, offline: bool, motion: bool) -> Self {
         Self {
             snapshot: Snapshot::default(),
             looked: false,
@@ -84,7 +86,7 @@ impl World {
     }
 
     /// What a page is handed.
-    pub fn cx(&self) -> Cx<'_> {
+    pub(super) fn cx(&self) -> Cx<'_> {
         Cx {
             snapshot: &self.snapshot,
             looked: self.looked,
@@ -100,8 +102,10 @@ impl World {
 
 /// What the screen wants done outside itself. The loop that owns the
 /// terminal takes these and does them.
+// Each is one request to the loop, and any of them may be made together.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
-pub struct Out {
+pub(super) struct Out {
     /// Leave.
     pub quit: bool,
     /// Text for the clipboard.
@@ -157,7 +161,7 @@ enum Command {
 }
 
 /// The screen.
-pub struct Shell {
+pub(super) struct Shell {
     /// What the pages are told.
     pub world: World,
     tabs: Vec<Tab>,
@@ -180,7 +184,7 @@ pub struct Shell {
     pub out: Out,
 }
 
-fn ctrl(key: KeyEvent) -> bool {
+const fn ctrl(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
@@ -192,7 +196,7 @@ fn elapsed(took: Duration) -> String {
 
 impl Shell {
     /// The screen over these tabs, the first one in sight.
-    pub fn new(world: World, tabs: Vec<Tab>) -> Self {
+    pub(super) fn new(world: World, tabs: Vec<Tab>) -> Self {
         let mut shell = Self {
             world,
             tabs,
@@ -215,7 +219,7 @@ impl Shell {
     }
 
     /// Takes in a new look at the machine.
-    pub fn saw(&mut self, snapshot: Snapshot) {
+    pub(super) fn saw(&mut self, snapshot: Snapshot) {
         self.world.snapshot = snapshot;
         self.world.looked = true;
         self.world.looking = false;
@@ -234,7 +238,7 @@ impl Shell {
         self.toast = Some((text.into(), tone, Instant::now()));
     }
 
-    fn refresh(&mut self) {
+    const fn refresh(&mut self) {
         self.out.refresh = true;
         self.world.looking = true;
     }
@@ -252,7 +256,7 @@ impl Shell {
     }
 
     /// Goes to a tab. Its own number again leads back to its first page.
-    pub fn go(&mut self, at: usize) {
+    pub(super) fn go(&mut self, at: usize) {
         if at >= self.tabs.len() {
             return;
         }
@@ -269,7 +273,8 @@ impl Shell {
 
     fn step(&mut self, forward: bool) {
         let count = self.tabs.len().max(1);
-        let at = if forward { self.at + 1 } else { self.at + count - 1 } % count;
+        let step = if forward { 1 } else { count.saturating_sub(1) };
+        let at = self.at.saturating_add(step).checked_rem(count).unwrap_or(0);
         if at != self.at {
             self.go(at);
         }
@@ -338,7 +343,7 @@ impl Shell {
         let Origin::View(tab, _) = origin else { return self.own(reply) };
         let mut depth = self.tabs.get(tab).map_or(0, |tab| tab.stack.len());
         while depth > 0 {
-            depth -= 1;
+            depth = depth.saturating_sub(1);
             let cx = self.world.cx();
             let Some(view) = self.tabs.get_mut(tab).and_then(|tab| tab.stack.get_mut(depth)) else {
                 continue;
@@ -385,7 +390,7 @@ impl Shell {
     }
 
     /// The size of the terminal a command gets: the pane, less its heading.
-    fn term_size(&self) -> (u16, u16) {
+    const fn term_size(&self) -> (u16, u16) {
         if self.pane.height < 4 || self.pane.width < 10 {
             return (24, 80);
         }
@@ -405,12 +410,14 @@ impl Shell {
         }
         let program = run.program.clone().unwrap_or_else(|| self.world.exe.clone());
         let dir = run.dir.clone().unwrap_or_else(|| self.world.dir.clone());
-        let name = match &run.program {
-            Some(program) => program
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
-            None => "stockpot".to_owned(),
-        };
+        let name = run.program.as_ref().map_or_else(
+            || "stockpot".to_owned(),
+            |program| {
+                program
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            },
+        );
         let line = format!("{name} {}", quoted(&run.args));
         match Term::start(&program, &run.args, &dir, &run.env, self.term_size()) {
             Ok(term) => {
@@ -470,7 +477,7 @@ impl Shell {
     }
 
     /// The first-visit sheet.
-    pub fn welcome(&mut self) {
+    pub(super) fn welcome(&mut self) {
         let width = 64;
         let mut lines = Vec::new();
         lines.extend(sheet::prose(
@@ -678,7 +685,7 @@ impl Shell {
     }
 
     /// Anything from the terminal. Whether to draw again.
-    pub fn event(&mut self, event: &Event) -> bool {
+    pub(super) fn event(&mut self, event: &Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(*key),
             Event::Paste(text) => self.paste(text),
@@ -702,7 +709,7 @@ impl Shell {
     }
 
     /// A key, to whatever is on top.
-    pub fn key(&mut self, key: KeyEvent) {
+    pub(super) fn key(&mut self, key: KeyEvent) {
         if let Some((sheet, origin)) = &mut self.sheet {
             let origin = *origin;
             match sheet.key(key) {
@@ -781,7 +788,7 @@ impl Shell {
                 KeyCode::Char('o') if ctrl(key) => self.job_shown = false,
                 KeyCode::Char('x') if ctrl(key) => self.ask_stop(),
                 KeyCode::PageUp if shift => job.term.scroll(page),
-                KeyCode::PageDown if shift => job.term.scroll(-page),
+                KeyCode::PageDown if shift => job.term.scroll(page.saturating_neg()),
                 _ => job.term.key(key),
             }
             return true;
@@ -798,7 +805,7 @@ impl Shell {
             KeyCode::Up | KeyCode::Char('k') => job.term.scroll(1),
             KeyCode::Down | KeyCode::Char('j') => job.term.scroll(-1),
             KeyCode::PageUp => job.term.scroll(page),
-            KeyCode::PageDown | KeyCode::Char(' ') => job.term.scroll(-page),
+            KeyCode::PageDown | KeyCode::Char(' ') => job.term.scroll(page.saturating_neg()),
             KeyCode::Home | KeyCode::Char('g') => job.term.scroll(isize::MAX / 2),
             KeyCode::End | KeyCode::Char('G') => job.term.scroll(isize::MIN / 2),
             _ => return false,
@@ -889,7 +896,7 @@ impl Shell {
 
     /// Takes in what happened off the screen: the command's output and end,
     /// and what the pages were waiting for. Whether there was any news.
-    pub fn tick(&mut self) -> bool {
+    pub(super) fn tick(&mut self) -> bool {
         let mut news = false;
         let mut ended = None;
         if let Some(job) = &mut self.job {
@@ -914,8 +921,7 @@ impl Shell {
                 _ if stopped => self.say(format!("{title}: stopped"), Tone::Warn),
                 Some(code) => {
                     // Its last words usually say why.
-                    let last =
-                        self.job.as_ref().map(|job| job.term.last_line()).unwrap_or_default();
+                    let last = self.job.as_ref().map_or_default(|job| job.term.last_line());
                     let why = if last.is_empty() {
                         String::new()
                     } else {
@@ -947,7 +953,7 @@ impl Shell {
                     news = true;
                     self.apply(act, Origin::View(tab, depth));
                 }
-                depth += 1;
+                depth = depth.saturating_add(1);
             }
         }
         let lasts = |tone| if tone == Tone::Bad { 9 } else { 4 };
@@ -967,7 +973,7 @@ impl Shell {
     }
 
     /// How long the loop may wait before it looks again.
-    pub fn pace(&self) -> Duration {
+    pub(super) fn pace(&self) -> Duration {
         let busy = self.tabs.iter().flat_map(|tab| &tab.stack).any(|view| view.busy());
         let millis = if self.party.is_some() || (self.running() && self.job_shown) {
             33
@@ -982,7 +988,7 @@ impl Shell {
     }
 
     /// Draws all of it.
-    pub fn draw(&mut self, f: &mut Frame<'_>) {
+    pub(super) fn draw(&mut self, f: &mut Frame<'_>) {
         let area = f.area();
         f.render_widget(Block::new().style(Style::new().bg(theme::back()).fg(theme::text())), area);
         if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
@@ -1039,17 +1045,20 @@ impl Shell {
         let chip = self.job_chip();
         let chip_width: usize = chip.iter().map(|span| cells(&span.content)).sum();
         // A command's chip keeps its room. The name alone gives way to the tabs.
-        let kept = if self.job.is_some() { chip_width + 1 } else { 0 };
+        let kept = if self.job.is_some() { chip_width.saturating_add(1) } else { 0 };
         let room = usize::from(area.width).saturating_sub(kept);
         let badges: Vec<Option<(String, Tone)>> =
             self.tabs.iter().map(|tab| tab.badge(&cx)).collect();
         // Numbers and names when they fit, else the names, else only the tab
         // in sight is spelled out, else numbers alone.
-        let label = |at: usize, tab: &Tab, wide: u8| match wide {
-            3 => format!(" {} {} ", at + 1, tab.name),
-            2 => format!(" {} ", tab.name),
-            1 if at == self.at => format!(" {} {} ", at + 1, tab.name),
-            _ => format!(" {} ", at + 1),
+        let label = |at: usize, tab: &Tab, wide: u8| {
+            let number = at.saturating_add(1);
+            match wide {
+                3 => format!(" {number} {} ", tab.name),
+                2 => format!(" {} ", tab.name),
+                1 if at == self.at => format!(" {number} {} ", tab.name),
+                _ => format!(" {number} "),
+            }
         };
         let needs = |wide: u8| -> usize {
             self.tabs
@@ -1057,7 +1066,8 @@ impl Shell {
                 .enumerate()
                 .map(|(at, tab)| {
                     let badge = badges.get(at).and_then(Option::as_ref);
-                    cells(&label(at, tab, wide)) + badge.map_or(0, |(text, _)| cells(text) + 1)
+                    let badge = badge.map_or(0, |(text, _)| cells(text).saturating_add(1));
+                    cells(&label(at, tab, wide)).saturating_add(badge)
                 })
                 .sum()
         };
@@ -1099,8 +1109,7 @@ impl Shell {
         } else {
             self.tabs
                 .get(self.at)
-                .map(|tab| tab.stack.iter().map(|view| view.title()).collect())
-                .unwrap_or_default()
+                .map_or_default(|tab| tab.stack.iter().map(|view| view.title()).collect())
         };
         let last = titles.len().saturating_sub(1);
         for (at, title) in titles.into_iter().enumerate() {
@@ -1126,7 +1135,7 @@ impl Shell {
         let right_width: usize = right.iter().map(|span| cells(&span.content)).sum();
         let left_width: usize = spans.iter().map(|span| cells(&span.content)).sum();
         f.render_widget(Paragraph::new(Line::from(spans)), area);
-        if left_width + right_width + 2 <= usize::from(area.width) {
+        if left_width.saturating_add(right_width).saturating_add(2) <= usize::from(area.width) {
             f.render_widget(Paragraph::new(Line::from(right)).alignment(Alignment::Right), area);
         }
     }
@@ -1152,7 +1161,7 @@ impl Shell {
             status.insert(0, muted("scrolled back · "));
         }
         let status_width: usize = status.iter().map(|span| cells(&span.content)).sum();
-        let room = usize::from(head.width).saturating_sub(status_width + 4);
+        let room = usize::from(head.width).saturating_sub(status_width.saturating_add(4));
         let line = Line::from(vec![draw::accent(" $ "), plain(clip(&job.line, room))]);
         let rule = Line::from(faint("─".repeat(usize::from(head.width))));
         f.render_widget(Paragraph::new(vec![line, rule]), head);
@@ -1183,8 +1192,7 @@ impl Shell {
             .tabs
             .get(self.at)
             .and_then(|tab| tab.stack.last())
-            .map(|view| view.hints(&cx))
-            .unwrap_or_default();
+            .map_or_default(|view| view.hints(&cx));
         if self.depth(self.at) > 0 && !hints.iter().any(|hint| hint.keys == "esc") {
             hints.push(hint("esc", "back"));
         }
@@ -1210,15 +1218,19 @@ impl Shell {
         }
         let right_width: usize = right.iter().map(|span| cells(&span.content)).sum();
         let wide = usize::from(area.width);
-        let room = if wide > right_width + 24 { wide - right_width - 2 } else { wide };
+        let room = if wide > right_width.saturating_add(24) {
+            wide.saturating_sub(right_width).saturating_sub(2)
+        } else {
+            wide
+        };
         let mut left = vec![Span::raw(" ")];
-        let mut used = 1;
+        let mut used = 1_usize;
         for hint in self.hints() {
-            let width = cells(hint.keys) + cells(&hint.does) + 3;
-            if used + width > room {
+            let width = cells(hint.keys).saturating_add(cells(&hint.does)).saturating_add(3);
+            if used.saturating_add(width) > room {
                 break;
             }
-            used += width;
+            used = used.saturating_add(width);
             left.push(key_span(hint.keys));
             left.push(muted(format!(" {}  ", hint.does)));
         }
@@ -1285,7 +1297,7 @@ mod tests {
                 return Act::Redraw;
             }
             match key.code {
-                KeyCode::Char('x') => Act::Push(Page::boxed("inner").0),
+                KeyCode::Char('x') => Act::Push(Self::boxed("inner").0),
                 KeyCode::Char('/') => {
                     self.typing = true;
                     Act::Redraw
@@ -1331,7 +1343,8 @@ mod tests {
         }
 
         fn shown(&mut self, _cx: &Cx<'_>) -> Act {
-            self.seen.borrow_mut().shown += 1;
+            let mut seen = self.seen.borrow_mut();
+            seen.shown = seen.shown.saturating_add(1);
             Act::None
         }
 
@@ -1344,7 +1357,7 @@ mod tests {
         }
 
         fn command(&mut self, _index: usize, _cx: &Cx<'_>) -> Act {
-            Act::Push(Page::boxed("from the palette").0)
+            Act::Push(Self::boxed("from the palette").0)
         }
     }
 
@@ -1484,7 +1497,7 @@ mod tests {
         assert_eq!(shell.at, 0, "a number is no way past a question");
         press(&mut shell, KeyCode::Char('y'));
         assert_eq!(first.borrow().replies, [Reply::Yes("page.go")]);
-        assert!(second.borrow().replies.is_empty());
+        assert_eq!(second.borrow().replies, []);
         press(&mut shell, KeyCode::Char('c'));
         press(&mut shell, KeyCode::Down);
         press(&mut shell, KeyCode::Enter);

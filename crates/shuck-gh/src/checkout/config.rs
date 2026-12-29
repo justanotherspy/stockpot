@@ -34,17 +34,13 @@ pub(super) fn lookup(text: &str, section: &str, sub: Option<&str>, key: &str) ->
             Some(_) => {
                 let name = word(&mut chars);
                 skip(&mut chars, |c| matches!(c, ' ' | '\t'));
-                let value = match chars.peek() {
-                    Some('=') => {
-                        chars.next();
-                        value(&mut chars)
-                    }
+                let value = if chars.next_if_eq(&'=').is_some() {
+                    value(&mut chars)
+                } else {
                     // A bare key, or something git would not read: the rest of
                     // the line says nothing more.
-                    _ => {
-                        skip(&mut chars, |c| c != '\n');
-                        String::new()
-                    }
+                    skip(&mut chars, |c| c != '\n');
+                    String::new()
                 };
                 if inside && !name.is_empty() && name.eq_ignore_ascii_case(key) {
                     found.values.push(value);

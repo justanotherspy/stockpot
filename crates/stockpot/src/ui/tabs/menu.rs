@@ -23,7 +23,7 @@ use crate::ui::{
 };
 
 /// The list of a tab's commands.
-pub struct Menu {
+pub(crate) struct Menu {
     title: &'static str,
     about: &'static str,
     scene: usize,
@@ -35,7 +35,7 @@ pub struct Menu {
 impl Menu {
     /// The commands the catalogue files under `tab`, under a few words
     /// `about` the tab and the picture numbered `scene`.
-    pub fn new(tab: &'static str, about: &'static str, scene: usize) -> Self {
+    pub(crate) fn new(tab: &'static str, about: &'static str, scene: usize) -> Self {
         let entries: Vec<_> = ENTRIES.iter().filter(|entry| entry.tab == tab).collect();
         let mut rows = Rows::default();
         rows.fit(entries.len());
@@ -189,8 +189,13 @@ mod tests {
             let mut menu = Menu::new("repos", "pull requests, CI, pins and alerts", 2);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|f| menu.draw(f, f.area(), &cx)).unwrap();
-            let text: String =
-                terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+            let text: String = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
             assert!(text.contains("COMMANDS"), "{width}x{height}");
             let row = menu.list.y + 1;
             if menu.list.height > 1 {

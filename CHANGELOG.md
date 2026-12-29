@@ -115,6 +115,16 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   minutes for a slow link. Half an emoji no longer blanks the status line.
 - `stockpot drop` only says "dropped" when the server took the message.
   `drop queue` and `drop retry` fail for a `--data-dir` that is not there.
+- The Homebrew cask's note after an install gives `stockpot link --apply` and
+  `stockpot setup --apply`. Without `--apply` each only printed its plan.
+- A released build stops with an error when a number overflows, where it used to
+  go on with a wrong one. `stockpot line` and `stockpot hook` still never fail a
+  Claude Code session.
+- When a line cannot be written (a closed pipe, a full disk), `shuck` says so and
+  ends and `restock` goes on. Both used to stop with a panic. A `shuck --watch`
+  ends too, once nobody can read its progress.
+- `stockpot garnish install` and `garnish doctor` no longer point at `make install`
+  when garnish is not on PATH.
 
 ## 0.1.0 (2026-12-25)
 

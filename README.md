@@ -236,12 +236,12 @@ backup itself. `stockpot status`, `board` and `doctor` show the same.
 ## Install
 
 ```sh
-brew install --cask justanotherspy/tap/stockpot
+cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot
 ```
 
-That is a prebuilt binary, for Linux on Intel and Arm. With a Rust
-nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot`
-builds the same thing. Then:
+That builds it from source, and stable Rust is enough. There is no release
+yet. The first one brings a prebuilt binary for Linux on Intel and Arm, as
+`brew install --cask justanotherspy/tap/stockpot`. Then:
 
 ```sh
 stockpot link --apply    # garlic, garnish, shuck, restock and devup become links to it
@@ -259,8 +259,8 @@ If garlic, garnish or shuck came from the same tap, uninstall those casks before
 `stockpot link` (without `--zap`, which deletes their state). Homebrew would
 otherwise trip over the replaced links at their next upgrade.
 
-`brew upgrade --cask stockpot` upgrades every tool at once, and the links and
-settings follow. Before `brew uninstall`, run `stockpot setup --remove --apply` and
+Once it comes from Homebrew, `brew upgrade --cask stockpot` upgrades every tool
+at once, and the links and settings follow. Before `brew uninstall`, run `stockpot setup --remove --apply` and
 `stockpot link --remove --apply`.
 
 garlic, garnish and restock keep their state where they keep it today, so nothing
@@ -313,18 +313,37 @@ Left out on purpose:
   installed `hey` for one number, the unseen count.
 - **garlic's and shuck's own plugins** stay in their repositories and keep working
   through the links. Switch them off when the stockpot plugin is on.
-- `shuck upgrade` and `shuck setup`: Homebrew does the first and `stockpot setup`
-  the second.
+- `shuck upgrade` and `shuck setup`: `stockpot restock` does the first for a stockpot
+  installed with `cargo install --git`, as Homebrew will once it comes from there, and
+  `stockpot setup` does the second.
 - `devup --doctor` checks the one laptop devup was written for, so it stays with
   the original.
 - The templates, the tap, the renovate preset and the site are not tools.
 
 ## Development
 
-There is no CI. `just check`, run locally before every push, is the gate: format, clippy (panic paths denied in every crate but
-garlic, which keeps its own lints), tests, doctests, and a check that no tracked file holds
-anything of a real person or machine (`scripts/nothing-personal.sh`; `just hooks` runs it before each commit too). The backup tests run a real
-restic, which `just tools` puts in `target/tools`. `just plugin-check` checks the plugin and
-needs Claude Code, shellcheck and jq. `cargo build --release` makes the one binary.
+`just setup` installs what the work needs on Linux or a Mac: the Rust toolchain
+through rustup, which is a rolling nightly, and `just`, cargo-nextest and shellcheck,
+each of those three pinned and checked against its checksum. `just doctor` says what
+is there and what is missing, and changes nothing.
 
-A release is a signed tag: [docs/releasing.md](docs/releasing.md).
+There is no CI. `just check`, run locally before every push, is the gate: a check
+that no tracked file holds anything of a real person or machine
+(`scripts/nothing-personal.sh`), format, clippy (panic paths denied in every crate
+but garlic, which keeps its own lints), tests, doctests, the docs built with
+warnings as errors, and shellcheck over `scripts/`, the hooks, restock's modules and
+the plugin's scripts. `just hooks` runs the first two before each commit too. The backup tests run a real restic, which `just tools`
+puts in `target/tools`.
+
+`just ci` is `just check` plus a build on stable Rust and `just audit`: cargo-deny
+against [deny.toml](deny.toml) (advisories, licences, sources), cargo-shear for
+dependencies nothing uses, and actionlint and zizmor over the release workflows.
+`just setup --all` installs those tools. Run `just ci` before a release, and before a
+push that touches `Cargo.toml`, `Cargo.lock`, `deny.toml` or `.github/`.
+
+`just plugin-check` checks the plugin and needs Claude Code, shellcheck and jq.
+`cargo build --release` makes the one binary.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rules for a change,
+[SECURITY.md](SECURITY.md) how to report a vulnerability, and
+[docs/releasing.md](docs/releasing.md) the release, which is a signed tag.

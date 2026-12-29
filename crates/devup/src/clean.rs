@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashSet,
+    fmt::Write as _,
     fs,
     io::{BufRead, IsTerminal as _},
     os::unix::fs::MetadataExt as _,
@@ -16,7 +17,7 @@ use color_eyre::eyre::{Result, WrapErr as _, bail};
 use serde::Serialize;
 
 use crate::{
-    engine::{self, print},
+    engine::{self, complain, print},
     env::Env,
     holders::{Holder, holders},
     me, plain, typed,
@@ -29,7 +30,7 @@ const WORTH_ASKING: u64 = 10_000_000;
 const KEEP_LOG: (&str, u64) = ("--vacuum-size=200M", 200 << 20);
 
 /// A build folder nobody built in for this long is left over.
-const STALE_BUILD: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const STALE_BUILD: Duration = Duration::from_hours(14 * 24);
 
 /// How many seconds uv may wait for its cache. Its own five minutes look like
 /// a hang.
@@ -97,7 +98,7 @@ impl Item {
     /// and an MCP server started with uvx runs for as long as its app does.
     fn users(&self) -> Vec<Holder> {
         let cache = self.paths.first().filter(|_| self.name == "uv");
-        cache.map(|cache| holders(&cache.join(".lock"), Path::new("/proc"))).unwrap_or_default()
+        cache.map_or_default(|cache| holders(&cache.join(".lock"), Path::new("/proc")))
     }
 
     /// The command that clears it, for the ones that have one.
@@ -175,20 +176,25 @@ fn look(names: &[String], env: &Env) -> Vec<(Item, u64)> {
 /// Runs `--clean` for `names`, or for everything. Without `apply` it shows the
 /// plan, as JSON when `json`. With it, named things go without a question, and
 /// without names each gets one.
-pub fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> {
+pub(crate) fn run(names: &[String], apply: bool, json: bool, env: &Env) -> Result<i32> {
     if let Some(name) = names.iter().find(|name| !NAMES.contains(&name.as_str())) {
-        eprintln!("{}: cannot clean '{}' (one of: {})", me(), plain(name), NAMES.join(", "));
+        complain(&format!(
+            "{}: cannot clean '{}' (one of: {})",
+            me(),
+            plain(name),
+            NAMES.join(", ")
+        ));
         return Ok(2);
     }
     let stdin = std::io::stdin();
     let someone = stdin.is_terminal();
     if apply && names.is_empty() && !someone {
-        eprintln!(
+        complain(&format!(
             "{}: --clean --apply asks about each thing, and nobody is at a terminal to answer: \
              name what to remove (see {} --clean)",
             me(),
             typed()
-        );
+        ));
         return Ok(2);
     }
     let found = look(names, env);
@@ -239,7 +245,7 @@ fn how_to_remove(names: &[String], typed: &str) -> String {
 
 /// Asks about each item and clears the ones answered with yes.
 fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i32> {
-    let (mut freed, mut failed) = (0, false);
+    let (mut freed, mut failed) = (0_u64, false);
     for (item, size) in found {
         print("\n");
         show_paths(item);
@@ -257,10 +263,10 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
             continue;
         }
         if let Err(error) = clear(item, env) {
-            eprintln!("{}: {}: {error:#}", me(), item.name);
+            complain(&format!("{}: {}: {error:#}", me(), item.name));
             failed = true;
         }
-        freed += size.saturating_sub(item.size());
+        freed = freed.saturating_add(size.saturating_sub(item.size()));
     }
     print(&format!("\nfreed {}\n", human(freed)));
     Ok(i32::from(failed))
@@ -270,18 +276,17 @@ fn ask(found: &[(Item, u64)], answers: &mut dyn BufRead, env: &Env) -> Result<i3
 /// `--apply` was the yes. One that is in use is waited for when somebody can
 /// answer, and left alone, as a failure, when nobody can.
 fn remove(found: &[(Item, u64)], mut answers: Option<&mut dyn BufRead>, env: &Env) -> Result<i32> {
-    let (mut freed, mut failed) = (0, false);
+    let (mut freed, mut failed) = (0_u64, false);
     for (item, size) in found {
         print("\n");
         show_paths(item);
         print(&format!("Removing {} ({})\n", plain(&item.what), human(*size)));
-        let free = match answers.as_mut() {
-            Some(answers) => wait_until_free(item, &mut **answers)?,
-            None => {
-                let users = item.users();
-                show_users(item, &users);
-                users.is_empty()
-            }
+        let free = if let Some(answers) = answers.as_mut() {
+            wait_until_free(item, &mut **answers)?
+        } else {
+            let users = item.users();
+            show_users(item, &users);
+            users.is_empty()
         };
         if !free {
             print("skipped\n");
@@ -289,10 +294,10 @@ fn remove(found: &[(Item, u64)], mut answers: Option<&mut dyn BufRead>, env: &En
             continue;
         }
         if let Err(error) = clear(item, env) {
-            eprintln!("{}: {}: {error:#}", me(), item.name);
+            complain(&format!("{}: {}: {error:#}", me(), item.name));
             failed = true;
         }
-        freed += size.saturating_sub(item.size());
+        freed = freed.saturating_add(size.saturating_sub(item.size()));
     }
     print(&format!("\nfreed {}\n", human(freed)));
     Ok(i32::from(failed))
@@ -493,8 +498,8 @@ fn old_nodes(home: &Path, env: &Env) -> Vec<PathBuf> {
         used.extend(running);
     }
     // Every version may be on PATH, but only the first one is ever run.
-    let on_path = env.path.iter().flat_map(std::env::split_paths).map(|dir| dir.join("node"));
-    let first = on_path.filter_map(|path| path.canonicalize().ok()).next();
+    let mut on_path = env.path.iter().flat_map(std::env::split_paths).map(|dir| dir.join("node"));
+    let first = on_path.find_map(|path| path.canonicalize().ok());
     used.extend(first);
     used.extend(home.join(".local/bin/node").canonicalize());
     let default = nvm_default(home);
@@ -509,7 +514,9 @@ fn old_nodes(home: &Path, env: &Env) -> Vec<PathBuf> {
     versions
         .iter()
         .enumerate()
-        .filter(|(at, (this, _))| versions.get(at + 1).is_some_and(|(next, _)| next[0] == this[0]))
+        .filter(|(at, (this, _))| {
+            versions.get(at.saturating_add(1)).is_some_and(|(next, _)| next[0] == this[0])
+        })
         .map(|(_, (_, path))| path)
         .filter(|path| Some(*path) != default)
         .filter(|path| {
@@ -575,7 +582,7 @@ fn stale_builds(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         let name = file_name(&path);
         let skip = name == "node_modules" || name == ".git" || (built && path == target);
         if !skip {
-            stale_builds(&path, depth - 1, found);
+            stale_builds(&path, depth.saturating_sub(1), found);
         }
     }
 }
@@ -596,12 +603,12 @@ fn last_built(target: &Path) -> Option<Duration> {
 /// What `paths` take up on disk. A file with several links counts once, and a
 /// symlink is never followed.
 fn size_of(paths: &[PathBuf]) -> u64 {
-    let (mut total, mut seen) = (0, HashSet::new());
+    let (mut total, mut seen) = (0_u64, HashSet::new());
     let mut pending = paths.to_vec();
     while let Some(path) = pending.pop() {
         let Ok(meta) = path.symlink_metadata() else { continue };
         if meta.nlink() < 2 || meta.is_dir() || seen.insert((meta.dev(), meta.ino())) {
-            total += meta.blocks() * 512;
+            total = total.saturating_add(meta.blocks().saturating_mul(512));
         }
         if meta.is_dir() {
             pending.extend(entries(&path));
@@ -630,7 +637,7 @@ fn table(found: &[Space]) -> String {
     let mut text = String::new();
     for item in found {
         let sudo = if item.sudo { " (sudo)" } else { "" };
-        text += &format!("  {:<12} {:>8}  {}{sudo}\n", item.name, human(item.bytes), item.what);
+        let _ = writeln!(text, "  {:<12} {:>8}  {}{sudo}", item.name, human(item.bytes), item.what);
         let under = |line: &str| format!("  {:<12} {:>8}  {line}\n", "", "");
         if !item.renewable {
             text += &under("gone for good once removed");
@@ -686,7 +693,8 @@ mod tests {
     }
 
     fn age(path: &Path, days: u64) {
-        let when = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        let ago = Duration::from_secs(days.saturating_mul(24 * 60 * 60));
+        let when = SystemTime::now().checked_sub(ago).unwrap();
         fs::File::open(path).unwrap().set_modified(when).unwrap();
     }
 
@@ -706,7 +714,7 @@ mod tests {
         }
         let found: Vec<_> = dirs.iter().map(|dir| item("apt", vec![dir.clone()])).collect();
         // Yes, no, just Enter, something else, then the input ends.
-        let code = ask(&found, &mut "y\nn\n\nyep\n".as_bytes(), &env).unwrap();
+        let code = ask(&found, &mut b"y\nn\n\nyep\n".as_slice(), &env).unwrap();
         assert_eq!(code, 0);
         let left: Vec<bool> = dirs.iter().map(|dir| dir.exists()).collect();
         assert_eq!(left, [false, true, true, true, true]);
@@ -725,7 +733,7 @@ mod tests {
             how: How::Run(vec!["missing-tool"]),
         };
         let found = [(broken, 0), item("uv", vec![dir.clone()])];
-        assert_eq!(ask(&found, &mut "y\ny\n".as_bytes(), &env).unwrap(), 1);
+        assert_eq!(ask(&found, &mut b"y\ny\n".as_slice(), &env).unwrap(), 1);
         assert!(!dir.exists());
     }
 
@@ -738,7 +746,7 @@ mod tests {
         let (gone, last) = (home.path().join("gone"), home.path().join("last"));
         file(&last.join("x"), 5000);
         let found = [item("node", vec![stuck.clone(), gone, last.clone()])];
-        assert_eq!(ask(&found, &mut "y\n".as_bytes(), &env).unwrap(), 1);
+        assert_eq!(ask(&found, &mut b"y\n".as_slice(), &env).unwrap(), 1);
         assert!(!last.exists() && stuck.exists());
     }
 
@@ -819,9 +827,9 @@ mod tests {
         file(&next.join("x"), 5000);
         let open = fs::File::open(cache.join(".lock")).unwrap();
         let found = [item("uv", vec![cache.clone()]), item("npm", vec![next.clone()])];
-        assert_eq!(ask(&found[..1], &mut "y\n".as_bytes(), &env).unwrap(), 0);
+        assert_eq!(ask(&found[..1], &mut b"y\n".as_slice(), &env).unwrap(), 0);
         // Still in use after Enter, then skipped. The next one has its turn.
-        assert_eq!(ask(&found, &mut "y\n\ns\ny\n".as_bytes(), &env).unwrap(), 0);
+        assert_eq!(ask(&found, &mut b"y\n\ns\ny\n".as_slice(), &env).unwrap(), 0);
         assert!(cache.exists() && !next.exists());
 
         let mut answers = std::io::BufReader::new(Quits(Some(open), false));
@@ -933,7 +941,7 @@ mod tests {
         assert_eq!(remove(&found, None, &env).unwrap(), 1);
         assert!(cache.exists() && !next.exists());
         // Somebody there who skips it: their choice, so no failure.
-        let mut skip = "s\n".as_bytes();
+        let mut skip = b"s\n".as_slice();
         assert_eq!(remove(&found[..1], Some(&mut skip), &env).unwrap(), 0);
         assert!(cache.exists());
         assert_eq!(plan(&found[..1])[0].held_by.len(), 1, "the plan names who holds it");

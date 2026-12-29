@@ -82,6 +82,10 @@ pub struct Stream {
 
 impl Stream {
     /// Claims the tree for this process, clearing the claims of dead ones.
+    ///
+    /// # Errors
+    /// When the markers' directory cannot be made or the marker cannot be
+    /// written.
     pub fn begin(state_dir: &Path, watch: &Watch, consumer: &str) -> Result<Self> {
         for (file, _) in markers(state_dir).into_iter().filter(|(_, m)| !m.live()) {
             let _ = fs::remove_file(file);

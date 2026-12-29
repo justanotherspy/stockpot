@@ -7,8 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ratatui::style::Color;
 
+use crate::num;
+
 #[derive(Debug)]
-pub struct Theme {
+pub(crate) struct Theme {
     pub name: &'static str,
     /// What is painted behind everything.
     pub back: Color,
@@ -29,12 +31,14 @@ const fn hex(rgb: u32) -> Color {
     Color::Rgb(r, g, b)
 }
 
+// Seven colours in the order given: a longer name each would say no more.
+#[allow(clippy::many_single_char_names)]
 const fn hues(rgb: [u32; 7]) -> [Color; 7] {
     let [a, b, c, d, e, f, g] = rgb;
     [hex(a), hex(b), hex(c), hex(d), hex(e), hex(f), hex(g)]
 }
 
-pub const THEMES: [Theme; 8] = [
+pub(crate) const THEMES: [Theme; 8] = [
     Theme {
         name: "stockpot",
         back: hex(0x14_1718),
@@ -137,81 +141,86 @@ pub const THEMES: [Theme; 8] = [
 static NOW: AtomicUsize = AtomicUsize::new(0);
 static TAB: AtomicUsize = AtomicUsize::new(0);
 
-pub fn now() -> &'static Theme {
+pub(crate) fn now() -> &'static Theme {
     let [first, ..] = &THEMES;
     THEMES.get(NOW.load(Ordering::Relaxed)).unwrap_or(first)
 }
 
 /// Uses the theme called `name`, if there is one.
-pub fn pick(name: &str) {
+pub(crate) fn pick(name: &str) {
     if let Some(at) = THEMES.iter().position(|theme| theme.name == name) {
         NOW.store(at, Ordering::Relaxed);
     }
 }
 
 /// On to the next theme.
-pub fn next() -> &'static Theme {
-    NOW.store((NOW.load(Ordering::Relaxed) + 1) % THEMES.len(), Ordering::Relaxed);
+pub(crate) fn next() -> &'static Theme {
+    let next = NOW.load(Ordering::Relaxed).saturating_add(1).checked_rem(THEMES.len()).unwrap_or(0);
+    NOW.store(next, Ordering::Relaxed);
     now()
 }
 
 /// From here on the accent is this tab's.
-pub fn enter(tab: usize) {
+pub(crate) fn enter(tab: usize) {
     TAB.store(tab, Ordering::Relaxed);
 }
 
 /// A tab's own colour, around the end.
-pub fn hue(tab: usize) -> Color {
+pub(crate) fn hue(tab: usize) -> Color {
     let hues = &now().hues;
-    hues.get(tab % hues.len()).copied().unwrap_or(now().text)
+    let at = tab.checked_rem(hues.len()).unwrap_or(0);
+    hues.get(at).copied().unwrap_or_else(|| now().text)
 }
 
-pub fn accent() -> Color {
+pub(crate) fn accent() -> Color {
     hue(TAB.load(Ordering::Relaxed))
 }
 
-pub fn text() -> Color {
+pub(crate) fn text() -> Color {
     now().text
 }
 
-pub fn muted() -> Color {
+pub(crate) fn muted() -> Color {
     now().muted
 }
 
-pub fn faint() -> Color {
+pub(crate) fn faint() -> Color {
     now().faint
 }
 
-pub fn good() -> Color {
+pub(crate) fn good() -> Color {
     now().good
 }
 
-pub fn wait() -> Color {
+pub(crate) fn wait() -> Color {
     now().wait
 }
 
-pub fn bad() -> Color {
+pub(crate) fn bad() -> Color {
     now().bad
 }
 
-pub fn picked() -> Color {
+pub(crate) fn picked() -> Color {
     now().picked
 }
 
-pub fn back() -> Color {
+pub(crate) fn back() -> Color {
     now().back
 }
 
 /// Whether the theme is dark on light.
-pub fn is_light() -> bool {
+pub(crate) fn is_light() -> bool {
     matches!(now().back, Color::Rgb(r, ..) if r > 0x80)
 }
 
 /// From `a` to `b`, `share` of the way. Only two true colours mix.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn mix(a: Color, b: Color, share: f32) -> Color {
+// The sum as written keeps every colour bit for bit; `r`, `g`, `b` name a colour's parts.
+#[allow(clippy::suboptimal_flops, clippy::many_single_char_names)]
+pub(crate) fn mix(a: Color, b: Color, share: f32) -> Color {
     let share = share.clamp(0.0, 1.0);
-    let one = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share).round() as u8;
+    let one = |a: u8, b: u8| {
+        num::f32_to_u8((f32::from(a) + (f32::from(b) - f32::from(a)) * share).round())
+    };
     match (a, b) {
         (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => Color::Rgb(one(r, x), one(g, y), one(b, z)),
         _ if share < 0.5 => a,
@@ -220,11 +229,11 @@ pub fn mix(a: Color, b: Color, share: f32) -> Color {
 }
 
 /// The hues as one band of colour: `at` counts tabs, and wraps.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn band(at: f32) -> Color {
-    let at = at.rem_euclid(now().hues.len() as f32);
+pub(crate) fn band(at: f32) -> Color {
+    let at = at.rem_euclid(num::usize_to_f32(now().hues.len()));
     let from = at.floor();
-    mix(hue(from as usize), hue(from as usize + 1), at - from)
+    let tab = num::f32_to_usize(from);
+    mix(hue(tab), hue(tab.saturating_add(1)), at - from)
 }
 
 #[cfg(test)]
@@ -232,14 +241,16 @@ mod tests {
     use super::*;
 
     /// WCAG's contrast between two colours.
+    // The sum as WCAG writes it: the thresholds below were set against it.
+    #[allow(clippy::suboptimal_flops)]
     fn contrast(a: Color, b: Color) -> f64 {
         let light = |colour| {
-            let Color::Rgb(r, g, b) = colour else { panic!("{colour:?}") };
-            let [r, g, b] = [r, g, b].map(|c| {
-                let c = f64::from(c) / 255.0;
-                if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            let Color::Rgb(red, green, blue) = colour else { panic!("{colour:?}") };
+            let [red, green, blue] = [red, green, blue].map(|part| {
+                let part = f64::from(part) / 255.0;
+                if part <= 0.03928 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
             });
-            0.2126 * r + 0.7152 * g + 0.0722 * b
+            0.2126 * red + 0.7152 * green + 0.0722 * blue
         };
         let (a, b) = (light(a), light(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)

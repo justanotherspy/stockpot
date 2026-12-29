@@ -24,6 +24,7 @@ use ratatui::{
 };
 
 use crate::{
+    num,
     snapshot::{self, Snapshot},
     summary::{directory, minutes},
     theme,
@@ -33,7 +34,7 @@ use crate::{
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Run the board until `q`, or print one frame.
-pub fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<()> {
+pub(crate) fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<()> {
     let dir = directory(dir)?;
     if let Some(size) = frame {
         let (w, h) = size
@@ -55,7 +56,7 @@ pub fn run(offline: bool, dir: Option<PathBuf>, frame: Option<&str>) -> Result<(
 }
 
 /// Looks at once, then every minute and whenever asked, on a thread of its own.
-pub fn look(dir: PathBuf, offline: bool) -> (mpsc::Sender<()>, mpsc::Receiver<Snapshot>) {
+pub(crate) fn look(dir: PathBuf, offline: bool) -> (mpsc::Sender<()>, mpsc::Receiver<Snapshot>) {
     let (ask, asked) = mpsc::channel::<()>();
     let (tell, told) = mpsc::channel::<Snapshot>();
     std::thread::spawn(move || {
@@ -110,7 +111,7 @@ fn still(snapshot: &Snapshot, width: u16, height: u16) -> Result<Buffer> {
     Ok(terminal.backend().buffer().clone())
 }
 
-pub fn panel(title: &str) -> Block<'_> {
+pub(crate) fn panel(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::faint()))
@@ -118,11 +119,11 @@ pub fn panel(title: &str) -> Block<'_> {
         .padding(Padding::horizontal(1))
 }
 
-pub fn muted(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn muted(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::muted()))
 }
 
-pub fn strong(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn strong(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().add_modifier(Modifier::BOLD))
 }
 
@@ -147,7 +148,7 @@ fn draw(f: &mut Frame<'_>, s: &Snapshot, age: Option<Duration>) {
 }
 
 /// The snapshot itself, in as many columns as fit.
-pub fn panels(f: &mut Frame<'_>, body: Rect, s: &Snapshot) {
+pub(crate) fn panels(f: &mut Frame<'_>, body: Rect, s: &Snapshot) {
     if body.width >= 90 {
         let [left, right] =
             Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)])
@@ -169,7 +170,7 @@ pub fn panels(f: &mut Frame<'_>, body: Rect, s: &Snapshot) {
     }
 }
 
-pub fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub(crate) fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let t = &s.time;
     let block = panel("time today");
     let inner = block.inner(area);
@@ -200,31 +201,30 @@ pub fn draw_time(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
 fn legend(mark: &'static str, colour: Color, what: &str, value: f64) -> Line<'static> {
     Line::from(vec![
         Span::styled(mark, Style::new().fg(colour)),
-        Span::raw(format!(" {:<16}", what)),
+        Span::raw(format!(" {what:<16}")),
         muted(format_duration(value)),
     ])
 }
 
 /// Today against the target as one bar, split three ways.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn bar(t: &snapshot::Time, width: u16) -> Line<'static> {
     let width = usize::from(width);
-    let whole = t.target_minutes.map_or(0.0, |m| m as f64).max(t.minutes).max(1.0);
-    let cells = |m: f64| ((m / whole) * width as f64).round().max(0.0) as usize;
+    let whole = t.target_minutes.map_or(0.0, num::i64_to_f64).max(t.minutes).max(1.0);
+    let cells =
+        |m: f64| num::f64_to_usize(((m / whole) * num::usize_to_f64(width)).round().max(0.0));
     // Rounded from running totals, so the three parts never overflow the bar.
     let you = cells(t.only_you).min(width);
     let both = cells(t.only_you + t.both).clamp(you, width);
     let all = cells(t.only_you + t.both + t.only_agents).clamp(both, width);
     Line::from(vec![
         Span::styled("█".repeat(you), Style::new().fg(theme::accent())),
-        Span::styled("█".repeat(both - you), Style::new().fg(theme::hue(5))),
-        Span::styled("█".repeat(all - both), Style::new().fg(theme::muted())),
-        Span::styled("░".repeat(width - all), Style::new().fg(theme::faint())),
+        Span::styled("█".repeat(both.saturating_sub(you)), Style::new().fg(theme::hue(5))),
+        Span::styled("█".repeat(all.saturating_sub(both)), Style::new().fg(theme::muted())),
+        Span::styled("░".repeat(width.saturating_sub(all)), Style::new().fg(theme::faint())),
     ])
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-pub fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub(crate) fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let block = panel("seven days");
     if s.time.week.iter().all(|day| day.minutes < 1.0) {
         let text = "Nothing yet. Time counts once Claude Code is connected: stockpot setup.";
@@ -234,7 +234,7 @@ pub fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     }
     let inner = block.inner(area);
     let days = u16::try_from(s.time.week.len().max(1)).unwrap_or(7);
-    let width = (inner.width / days).saturating_sub(1).clamp(1, 9);
+    let width = inner.width.checked_div(days).unwrap_or(0).saturating_sub(1).clamp(1, 9);
     let last = s.time.week.len().saturating_sub(1);
     let bars: Vec<Bar<'_>> = s
         .time
@@ -248,14 +248,15 @@ pub fn draw_week(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
                 .map_or_else(|_| day.date.clone(), |d| d.strftime("%a").to_string());
             let colour = if i == last { theme::accent() } else { theme::faint() };
             let text = if day.minutes < 1.0 { String::new() } else { short(day.minutes) };
-            Bar::with_label(muted(label), day.minutes.round() as u64)
+            Bar::with_label(muted(label), num::f64_to_u64(day.minutes.round()))
                 .text_value(text)
                 .style(Style::new().fg(colour))
                 .value_style(Style::new().fg(theme::text()).bg(colour))
         })
         .collect();
     // An hour at least, so a quiet week does not fill the chart.
-    let top = s.time.week.iter().map(|d| d.minutes.round() as u64).max().unwrap_or(0).max(60);
+    let top =
+        s.time.week.iter().map(|d| num::f64_to_u64(d.minutes.round())).max().unwrap_or(0).max(60);
     let chart = BarChart::vertical(bars).max(top).bar_width(width).bar_gap(1).block(block);
     f.render_widget(chart, area);
 }
@@ -265,7 +266,7 @@ fn short(m: f64) -> String {
     if m < 60.0 { format!("{m:.0}m") } else { format!("{:.1}h", m / 60.0) }
 }
 
-pub fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub(crate) fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let ci = &s.ci;
     let (mark, colour) = match ci.verdict.as_str() {
         "failing" => (format!("✗ {} failing", ci.failed.len()), theme::bad()),
@@ -298,7 +299,7 @@ pub fn draw_ci(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     );
 }
 
-pub fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
+pub(crate) fn draw_rest(f: &mut Frame<'_>, area: Rect, s: &Snapshot) {
     let row = |label: &str, value: Vec<Span<'static>>| {
         let mut spans = vec![muted(format!("{label:<11}"))];
         spans.extend(value);
@@ -359,7 +360,7 @@ fn listed(names: &[String], width: usize) -> String {
         .map(|n| {
             let shown = names.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
             let gap = if n == 0 { "" } else { " " };
-            format!("{shown}{gap}+{}", names.len() - n)
+            format!("{shown}{gap}+{}", names.len().saturating_sub(n))
         })
         .find(|text| text.chars().count() <= width)
         .unwrap_or_default()
@@ -367,6 +368,8 @@ fn listed(names: &[String], width: usize) -> String {
 
 /// A buffer as text with ANSI colours.
 fn ansi(buffer: &Buffer) -> String {
+    use std::fmt::Write as _;
+
     let mut out = String::new();
     let mut last = (Color::Reset, Color::Reset, false);
     for y in 0..buffer.area.height {
@@ -379,12 +382,14 @@ fn ansi(buffer: &Buffer) -> String {
                 if bold {
                     out.push_str(";1");
                 }
-                for (base, colour) in [(38, cell.fg), (48, cell.bg)] {
-                    match colour {
-                        Color::Rgb(r, g, b) => out.push_str(&format!(";{base};2;{r};{g};{b}")),
-                        Color::White => out.push_str(&format!(";{}", base - 1)),
-                        _ => {}
-                    }
+                // Each side's code for a colour of its own, and the one for white.
+                for (base, white, colour) in [(38, 37, cell.fg), (48, 47, cell.bg)] {
+                    // Writing to a `String` cannot fail.
+                    let _ = match colour {
+                        Color::Rgb(r, g, b) => write!(out, ";{base};2;{r};{g};{b}"),
+                        Color::White => write!(out, ";{white}"),
+                        _ => Ok(()),
+                    };
                 }
                 out.push('m');
             }

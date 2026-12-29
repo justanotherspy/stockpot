@@ -10,7 +10,7 @@ target/
 # cargo mutants
 **/mutants.out*/
 
-# Coverage and profiling output (just coverage --lcov, instrumented runs)
+# Coverage and profiling output (cargo llvm-cov, instrumented runs)
 lcov.info
 *.profraw
 *.profdata
@@ -21,9 +21,9 @@ lcov.info
 !.env.example
 
 # Claude Code: per-user settings and notes, and agent worktrees
-.claude/settings.local.json
+**/.claude/settings.local.json
 CLAUDE.local.md
-.claude/worktrees/
+**/.claude/worktrees/
 
 # The plugin (plugins/stockpot): Claude Code writes its types and a tsconfig
 # beside a mod it loads from this folder
@@ -38,19 +38,14 @@ Thumbs.db
 ehthumbs.db
 desktop.ini
 
-# Editors. Two VS Code files are shared (.vscode/extensions.json and
-# .vscode/settings.json); everything else there is personal.
+# Editors: their settings are personal here.
 .idea/
 *.iml
 *.swp
 *~
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 
-# devenv (devenv.nix): local state, generated hook config and per-user
-# overrides
-.devenv*
-devenv.local.nix
-.pre-commit-config.yaml
-.direnv
+# garnish's benchmark results, scratch docs and logs (crates/garnish)
+crates/garnish/bench/results/
+crates/garnish/docs/_tmp/
+crates/garnish/**/*.log

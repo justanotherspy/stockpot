@@ -2,11 +2,13 @@
 //!
 //! Without `--apply` every command only shows a plan.
 
+use std::fmt::Write as _;
+
 use color_eyre::eyre::Result;
 use serde::Serialize;
 
 use crate::{
-    engine::{self, Engine},
+    engine::{self, Engine, complain},
     env::Env,
     install::{self, InstallItem, Machine},
     interrupt::{self, Interrupt},
@@ -82,6 +84,8 @@ Exit codes: 0 all fine, 1 a module failed, 2 bad usage, 130 interrupted.
 ";
 
 /// The parsed command line of a run or a plan.
+// One field for each flag of the command line, and each is a switch.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
     no_self_update: bool,
@@ -104,13 +108,16 @@ struct Listed<'a> {
 
 /// Runs the command line `args`, without the program name. `also` adds lines
 /// under the table of a plan or a run, see [`crate::run_with`].
-pub fn run(args: &[String], env: &Env, also: Option<&dyn Fn() -> String>) -> i32 {
+pub(crate) fn run(args: &[String], env: &Env, also: Option<&dyn Fn() -> String>) -> i32 {
     let options = match scan(args, env) {
         Ok(options) => options,
         Err(code) => return code,
     };
     if !crate::supported() {
-        eprintln!("{}: only for macOS, Pop!_OS and Ubuntu, so there is nothing to do here", me());
+        complain(&format!(
+            "{}: only for macOS, Pop!_OS and Ubuntu, so there is nothing to do here",
+            me()
+        ));
         return FAILED;
     }
     #[cfg(unix)]
@@ -149,7 +156,12 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
                 return Err(0);
             }
             flag if flag.starts_with('-') => {
-                eprintln!("{}: unknown flag '{}' (see {} --help)", me(), plain(flag), typed());
+                complain(&format!(
+                    "{}: unknown flag '{}' (see {} --help)",
+                    me(),
+                    plain(flag),
+                    typed()
+                ));
                 return Err(USAGE);
             }
             name => options.names.push(name.to_owned()),
@@ -167,7 +179,7 @@ fn scan(args: &[String], env: &Env) -> Result<Options, i32> {
         None
     };
     if let Some(clash) = clash {
-        eprintln!("{}: {clash} (see {} --help)", me(), typed());
+        complain(&format!("{}: {clash} (see {} --help)", me(), typed()));
         return Err(USAGE);
     }
     Ok(options)
@@ -178,14 +190,14 @@ fn help(me: &str, typed: &str) -> String {
     let width = USAGE_LINES.iter().map(|(args, _)| args.len()).max().unwrap_or(0);
     let mut text = format!("{me}: keep this machine's dev toolchain up to date.\n\nUsage:\n");
     for (args, what) in USAGE_LINES {
-        text += &format!("  {typed} {args:<width$}   {what}\n");
+        let _ = writeln!(text, "  {typed} {args:<width$}   {what}");
     }
     text + "\n" + HELP
 }
 
 /// Says why nothing could be done.
 fn fail(error: &color_eyre::Report) -> i32 {
-    eprintln!("{}: {error:#}", me());
+    complain(&format!("{}: {error:#}", me()));
     FAILED
 }
 
@@ -205,7 +217,7 @@ fn list(json: bool, env: &Env) -> Result<()> {
             .collect();
         engine::print(&format!("{}\n", serde_json::to_string_pretty(&listed)?));
     } else {
-        let names: String = manifest.modules.iter().map(|m| format!("{}\n", m.name)).collect();
+        let names: String = manifest.modules.iter().flat_map(|m| [m.name.as_str(), "\n"]).collect();
         engine::print(&names);
     }
     Ok(())
@@ -214,7 +226,7 @@ fn list(json: bool, env: &Env) -> Result<()> {
 /// The first of `names` that `manifest` does not have, reported.
 fn unknown(names: &[String], manifest: &Manifest) -> Option<i32> {
     let name = names.iter().find(|name| manifest.get(name).is_none())?;
-    eprintln!("{}: unknown module '{}' (see {} --list)", me(), plain(name), typed());
+    complain(&format!("{}: unknown module '{}' (see {} --list)", me(), plain(name), typed()));
     Some(USAGE)
 }
 
@@ -232,9 +244,9 @@ fn show_plan(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) ->
         return Ok(0);
     }
     let mut text = engine::plan_text(&items);
-    text += &also.map(|also| plain(&also())).unwrap_or_default();
+    text += &also.map_or_default(|also| plain(&also()));
     if crate::mac() && !env.has_tool("brew") {
-        text += &format!("\n{NO_BREW}\n");
+        let _ = writeln!(text, "\n{NO_BREW}");
     }
     let bare = options.names.is_empty();
     let can = install::missing(&Manifest::whole(env)?, env)
@@ -243,12 +255,13 @@ fn show_plan(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) ->
         .count();
     if can > 0 {
         let tools = if can == 1 { "tool that is" } else { "tools that are" };
-        text += &format!(
-            "\n{can} {tools} not here can be installed. To see how: {} --install\n",
+        let _ = writeln!(
+            text,
+            "\n{can} {tools} not here can be installed. To see how: {} --install",
             typed()
         );
     }
-    text += &format!("\n{}\n", how_to_run(&items, &options.names, typed()));
+    let _ = writeln!(text, "\n{}", how_to_run(&items, &options.names, typed()));
     engine::print(&text);
     Ok(0)
 }
@@ -307,7 +320,7 @@ fn install(options: &Options, env: &Env) -> Result<i32> {
                     }
                 }
             };
-            said += &format!("{line}\n");
+            let _ = writeln!(said, "{line}");
         }
         items.retain(|item| options.names.contains(&item.name) && item.cannot.is_none());
     }
@@ -319,9 +332,9 @@ fn install(options: &Options, env: &Env) -> Result<i32> {
     if !options.apply || refused || items.is_empty() {
         let mut text = if items.is_empty() { String::new() } else { install::text(&items) };
         if !said.is_empty() {
-            text += &format!("\n{said}");
+            let _ = write!(text, "\n{said}");
         }
-        text += &format!("\n{}\n", how_to_install(&items, &options.names, typed()));
+        let _ = writeln!(text, "\n{}", how_to_install(&items, &options.names, typed()));
         engine::print(&text);
         return Ok(i32::from(refused));
     }
@@ -391,7 +404,7 @@ fn update(options: &Options, env: &Env, also: Option<&dyn Fn() -> String>) -> Re
 
 /// Says that Ctrl-C stopped the run.
 fn interrupted() -> i32 {
-    eprintln!("\n{}: interrupted", me());
+    complain(&format!("\n{}: interrupted", me()));
     interrupt::EXIT
 }
 

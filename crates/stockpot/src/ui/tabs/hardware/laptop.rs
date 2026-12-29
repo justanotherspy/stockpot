@@ -36,7 +36,7 @@ const BAR: usize = 16;
 const BAR_FROM: usize = 72;
 
 /// The page.
-pub struct Facts {
+pub(super) struct Facts {
     source: Arc<dyn Machine>,
     found: Task<Vec<Fact>>,
     /// The first line shown, when there are more than fit.
@@ -47,7 +47,7 @@ pub struct Facts {
 
 impl Facts {
     /// The page over `source`. Nothing is read until it is shown.
-    pub fn new(source: Arc<dyn Machine>) -> Self {
+    pub(super) fn new(source: Arc<dyn Machine>) -> Self {
         Self { source, found: Task::default(), scroll: Rows::default(), room: 0 }
     }
 
@@ -82,7 +82,7 @@ fn told(fact: &Fact, names: usize, width: usize) -> Line<'static> {
     let percent = fact.percent.filter(|_| width >= BAR_FROM);
     // The bar, a space, "100%" and a margin.
     let right = if percent.is_some() { BAR + 7 } else { 1 };
-    let room = width.saturating_sub(names + 6 + right);
+    let room = width.saturating_sub(names.saturating_add(6).saturating_add(right));
     let value = clip(&plain(&fact.value), room);
     let gap = room.saturating_sub(cells(&value));
     let value = if tone == Tone::Plain { draw::plain(value) } else { toned(value, tone) };
@@ -95,7 +95,7 @@ fn told(fact: &Fact, names: usize, width: usize) -> Line<'static> {
         value,
     ];
     if let Some(percent) = percent {
-        line.push(Span::raw(" ".repeat(gap + 1)));
+        line.push(Span::raw(" ".repeat(gap.saturating_add(1))));
         line.extend(bar(BAR, f64::from(percent) / 100.0, draw::tone(tone)));
         line.push(faint(format!(" {percent:>3}%")));
     }
@@ -260,7 +260,7 @@ mod tests {
         let snapshot = Snapshot::default();
         let cx = tabs::test_cx(&snapshot);
         let fake = Arc::new(Fake::default());
-        let mut page = Facts::new(Arc::clone(&fake) as Arc<dyn Machine>);
+        let mut page = Facts::new(Arc::<Fake>::clone(&fake));
         let text = drawn(&mut page, &cx, 80, 20);
         assert!(text.contains("Reading what this machine is"), "{text}");
         page.shown(&cx);

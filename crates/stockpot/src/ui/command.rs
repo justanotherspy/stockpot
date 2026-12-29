@@ -31,7 +31,7 @@ enum Value {
 }
 
 /// One command, being filled in.
-pub struct CommandPage {
+pub(super) struct CommandPage {
     entry: &'static Entry,
     values: Vec<Value>,
     rows: Rows,
@@ -41,7 +41,7 @@ pub struct CommandPage {
 
 impl CommandPage {
     /// The page for `entry`, every option as the command has it by default.
-    pub fn new(entry: &'static Entry) -> Self {
+    pub(super) fn new(entry: &'static Entry) -> Self {
         let value = |field: &Field| match field.kind {
             Kind::Switch(_) => Value::On(false),
             Kind::Choice(..) => Value::At(0),
@@ -54,7 +54,7 @@ impl CommandPage {
     }
 
     /// The command line these options make, without the program.
-    pub fn args(&self) -> Vec<String> {
+    pub(super) fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = self.entry.words.iter().map(ToString::to_string).collect();
         let mut last = Vec::new();
         for (field, value) in self.entry.fields.iter().zip(&self.values) {
@@ -228,14 +228,21 @@ impl View for CommandPage {
             return;
         }
         let about = fold(self.entry.about, width.min(90));
-        let (head, rest) = top(area, u16::try_from(about.len() + 1).unwrap_or(u16::MAX));
+        let rows = u16::try_from(about.len().saturating_add(1)).unwrap_or(u16::MAX);
+        let (head, rest) = top(area, rows);
         let about: Vec<Line<'static>> =
             about.into_iter().map(|row| Line::from(muted(row))).collect();
         f.render_widget(Paragraph::new(about), head);
         let (rest, foot) = bottom(rest, 3);
 
-        let name_width =
-            self.entry.fields.iter().map(|field| field.label.len()).max().unwrap_or(0) + 2;
+        let name_width = self
+            .entry
+            .fields
+            .iter()
+            .map(|field| field.label.len())
+            .max()
+            .unwrap_or(0)
+            .saturating_add(2);
         let window = self.rows.window(usize::from(rest.height));
         let mut lines = Vec::new();
         for at in window {
@@ -460,7 +467,7 @@ mod tests {
                 let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
                 with(|cx| terminal.draw(|f| page.draw(f, f.area(), cx)).unwrap());
             }
-            assert!(!page.title().is_empty());
+            assert_ne!(page.title(), "");
         }
     }
 }

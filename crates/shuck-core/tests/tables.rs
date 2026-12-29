@@ -1,5 +1,6 @@
 //! The Go table tests for logs, classify, semver, action, distil and render.
-#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)] // test helpers
+// A test panics to fail; the panic lints are for the shipped code.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::cmp::Ordering;
 
@@ -300,7 +301,7 @@ fn long(n: usize, marks: &[(usize, &str)]) -> Vec<String> {
     lines
 }
 
-fn knobs(short_threshold: usize, context: usize, tail: usize) -> logs::Options {
+const fn knobs(short_threshold: usize, context: usize, tail: usize) -> logs::Options {
     logs::Options { short_threshold, context, tail, pattern: None, noise: None }
 }
 

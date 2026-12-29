@@ -11,7 +11,7 @@ use crate::theme;
 
 /// A line of text with a cursor in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Input {
+pub(crate) struct Input {
     text: Vec<char>,
     at: usize,
     /// Whether dots are shown in place of the text.
@@ -20,40 +20,40 @@ pub struct Input {
 
 impl Input {
     /// A field that starts with `value`, the cursor at its end.
-    pub fn new(value: &str) -> Self {
+    pub(crate) fn new(value: &str) -> Self {
         let text: Vec<char> = value.chars().filter(|c| !c.is_control()).collect();
         Self { at: text.len(), text, secret: false }
     }
 
     /// What has been typed.
-    pub fn value(&self) -> String {
+    pub(crate) fn value(&self) -> String {
         self.text.iter().collect()
     }
 
     /// Whether nothing has been typed.
-    pub const fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
 
     /// Empties the field.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.at = 0;
     }
 
     /// Text pasted in at the cursor, as one line.
-    pub fn paste(&mut self, text: &str) {
+    pub(crate) fn paste(&mut self, text: &str) {
         for c in text.chars().map(|c| if c == '\n' || c == '\t' { ' ' } else { c }) {
             if !c.is_control() {
                 self.text.insert(self.at.min(self.text.len()), c);
-                self.at += 1;
+                self.at = self.at.saturating_add(1);
             }
         }
     }
 
     /// A key while typing. Whether it changed the text or moved the cursor;
     /// Enter, Esc and Tab are never taken.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub(crate) fn key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let len = self.text.len();
@@ -70,17 +70,17 @@ impl Input {
             KeyCode::Backspace if alt || ctrl => self.rub_word(),
             KeyCode::Char(c) if !ctrl && !alt && !c.is_control() => {
                 self.text.insert(self.at, c);
-                self.at += 1;
+                self.at = self.at.saturating_add(1);
             }
             KeyCode::Backspace if self.at > 0 => {
-                self.at -= 1;
+                self.at = self.at.saturating_sub(1);
                 self.text.remove(self.at);
             }
             KeyCode::Delete if self.at < len => {
                 self.text.remove(self.at);
             }
-            KeyCode::Left if self.at > 0 => self.at -= 1,
-            KeyCode::Right if self.at < len => self.at += 1,
+            KeyCode::Left if self.at > 0 => self.at = self.at.saturating_sub(1),
+            KeyCode::Right if self.at < len => self.at = self.at.saturating_add(1),
             KeyCode::Home => self.at = 0,
             KeyCode::End => self.at = len,
             _ => return false,
@@ -91,20 +91,21 @@ impl Input {
     /// Takes out the word before the cursor.
     fn rub_word(&mut self) {
         let before = self.text.get(..self.at).unwrap_or_default();
-        let word_end = before.iter().rposition(|c| !c.is_whitespace()).map_or(0, |at| at + 1);
+        let word_end =
+            before.iter().rposition(|c| !c.is_whitespace()).map_or(0, |at| at.saturating_add(1));
         let start = before
             .get(..word_end)
             .unwrap_or_default()
             .iter()
             .rposition(|c| c.is_whitespace())
-            .map_or(0, |at| at + 1);
+            .map_or(0, |at| at.saturating_add(1));
         self.text.drain(start..self.at);
         self.at = start;
     }
 
     /// The field as it is drawn in `width` cells: the part around the cursor,
     /// and the cursor itself when `focus`.
-    pub fn line(&self, width: usize, focus: bool) -> Line<'static> {
+    pub(crate) fn line(&self, width: usize, focus: bool) -> Line<'static> {
         let shown: Vec<char> =
             if self.secret { vec!['•'; self.text.len()] } else { self.text.clone() };
         let cells = |c: &char| c.width().unwrap_or(0);
@@ -114,14 +115,14 @@ impl Input {
         let mut used: usize = shown.get(..self.at).unwrap_or_default().iter().map(cells).sum();
         while used > room {
             used = used.saturating_sub(shown.get(start).map_or(0, cells));
-            start += 1;
+            start = start.saturating_add(1);
         }
         let mut before = String::new();
         let mut under = ' ';
         let mut after = String::new();
-        let mut used = 0;
+        let mut used: usize = 0;
         for (at, c) in shown.iter().enumerate().skip(start) {
-            used += cells(c);
+            used = used.saturating_add(cells(c));
             if used > width {
                 break;
             }

@@ -188,13 +188,10 @@ fn field(header: &[&str], key: &str) -> Option<String> {
 /// escapes inside them put right.
 fn unquoted(value: &str) -> String {
     let inside = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
-    if let Some(inner) = inside('\'') {
-        inner.replace("''", "'")
-    } else if let Some(inner) = inside('"') {
-        inner.replace("\\\"", "\"").replace("\\\\", "\\")
-    } else {
-        value.to_owned()
-    }
+    inside('\'')
+        .map(|inner| inner.replace("''", "'"))
+        .or_else(|| inside('"').map(|inner| inner.replace("\\\"", "\"").replace("\\\\", "\\")))
+        .unwrap_or_else(|| value.to_owned())
 }
 
 /// One safe line, not longer than a description needs to be.

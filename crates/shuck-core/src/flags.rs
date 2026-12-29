@@ -1,7 +1,8 @@
-//! Go's `flag` package, as far as shuck uses it: `-x` and `--x` are the same
-//! flag, a value follows after `=` or a space, and flags may come after the
-//! target. Every shuck command line reads its flags here, the monitor's
-//! included, so one spelling means one thing everywhere.
+//! Go's `flag` package, as far as shuck uses it.
+//!
+//! `-x` and `--x` are the same flag, a value follows after `=` or a space, and
+//! flags may come after the target. Every shuck command line reads its flags
+//! here, the monitor's included, so one spelling means one thing everywhere.
 
 use std::{
     collections::{HashMap, HashSet},

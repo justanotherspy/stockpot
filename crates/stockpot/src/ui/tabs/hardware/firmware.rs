@@ -40,7 +40,7 @@ const RAN: &str = "hardware.firmware.ran";
 const FRESH: Duration = Duration::from_secs(120);
 
 /// The page.
-pub struct Stove {
+pub(super) struct Stove {
     source: Arc<dyn Machine>,
     found: Task<freezer::Firmware>,
     updates: PlanList,
@@ -49,7 +49,7 @@ pub struct Stove {
 
 impl Stove {
     /// The page over `source`. fwupd is not asked until the page is shown.
-    pub fn new(source: Arc<dyn Machine>) -> Self {
+    pub(super) fn new(source: Arc<dyn Machine>) -> Self {
         Self { source, found: Task::default(), updates: PlanList::default(), list: Rect::ZERO }
     }
 
@@ -339,10 +339,8 @@ impl View for Stove {
 
     fn badge(&self, cx: &Cx<'_>) -> Option<(String, Tone)> {
         // The page's own answer is newer than the snapshot's once it has one.
-        let waiting = match self.found.get() {
-            Some(found) => found.updates.len(),
-            None => cx.snapshot.laptop.firmware.len(),
-        };
+        let waiting =
+            self.found.get().map_or(cx.snapshot.laptop.firmware.len(), |found| found.updates.len());
         (waiting > 0).then(|| (waiting.to_string(), Tone::Warn))
     }
 
@@ -377,7 +375,7 @@ mod tests {
 
     fn ready(firmware: freezer::Firmware, cx: &Cx<'_>) -> (Stove, Arc<Fake>) {
         let fake = Arc::new(Fake { firmware, ..Fake::default() });
-        let mut page = Stove::new(Arc::clone(&fake) as Arc<dyn Machine>);
+        let mut page = Stove::new(Arc::<Fake>::clone(&fake));
         page.shown(cx);
         settle(&mut page, cx);
         (page, fake)

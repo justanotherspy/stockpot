@@ -66,7 +66,7 @@ impl PlanItem {
 
 /// Why a run skips this module, when that can be told from what is installed.
 /// The plan and the summary of a run both say it with these words.
-pub fn why_skipped(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
+pub(crate) fn why_skipped(module: &Module, manifest: &Manifest, env: &Env) -> Option<String> {
     let needs = missing_tools(module, manifest, env);
     reason(&needs, nothing_to_update(module, manifest, env))
 }
@@ -77,7 +77,11 @@ fn reason(needs: &[String], skip: Option<String>) -> Option<String> {
 
 /// Plans a bare run, or with `names` a run of exactly those modules, which
 /// ignores cadence.
-pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<Vec<PlanItem>> {
+pub(crate) fn plan(
+    manifest: &Manifest,
+    env: &Env,
+    names: Option<&[String]>,
+) -> Result<Vec<PlanItem>> {
     let state_dir = env.state_dir()?;
     let modules: Vec<&Module> = names.map_or_else(
         || manifest.modules.iter().collect(),
@@ -127,7 +131,7 @@ pub fn plan(manifest: &Manifest, env: &Env, names: Option<&[String]>) -> Result<
 /// The age in seconds of a module's last success and its cadence, when a bare
 /// run would skip it for that. A stamp from the future does not count: the
 /// clock was wrong when it was written.
-pub fn fresh<'m>(module: &'m Module, state_dir: &Path) -> Option<(i64, &'m str)> {
+pub(crate) fn fresh<'m>(module: &'m Module, state_dir: &Path) -> Option<(i64, &'m str)> {
     let cadence = module.cadence.as_deref()?;
     let window = format::cadence_seconds(cadence)?;
     let age = age(module, state_dir)?;
@@ -165,14 +169,14 @@ fn tools(module: &Module, manifest: &Manifest) -> Vec<String> {
 }
 
 /// The commands a module's tool is run by, where that can be told.
-pub fn commands(module: &Module, manifest: &Manifest) -> Vec<String> {
+pub(crate) fn commands(module: &Module, manifest: &Manifest) -> Vec<String> {
     let needs = module.needs.iter().filter(|need| !need.contains('/')).cloned();
     tools(module, manifest).into_iter().chain(needs).collect()
 }
 
 /// Whether what a module updates is not on this machine in any form. One that
 /// came from somewhere else, such as Homebrew or mise, is here.
-pub fn absent(module: &Module, manifest: &Manifest, env: &Env) -> bool {
+pub(crate) fn absent(module: &Module, manifest: &Manifest, env: &Env) -> bool {
     let stands_in = module.install.as_ref().and_then(|install| install.unless.as_deref());
     !stands_in.is_some_and(|tool| env.has_tool(tool))
         && (!missing_tools(module, manifest, env).is_empty() || all_gone(module, env))
@@ -219,7 +223,7 @@ fn ours(line: &str) -> Option<(&str, Vec<&str>)> {
 }
 
 /// Whether a run of the module asks for the password.
-pub fn asks_for_password(module: &Module, manifest: &Manifest) -> bool {
+pub(crate) fn asks_for_password(module: &Module, manifest: &Manifest) -> bool {
     needs_sudo(module, manifest, &sudo_helpers(manifest))
 }
 
@@ -288,7 +292,7 @@ fn functions(script: &str) -> Vec<(&str, String)> {
 
 /// Whether a line of `script` that is not a comment has `word` as a word of
 /// its own, as a command has. Inside a message, `(sudo apt install x)` is not.
-pub fn calls(script: &str, word: &str) -> bool {
+pub(crate) fn calls(script: &str, word: &str) -> bool {
     script
         .lines()
         .map(str::trim_start)
@@ -323,6 +327,11 @@ mod tests {
 
     use super::*;
     use crate::manifest::{SCRIPTS, Source};
+
+    /// Whether an embedded file is a shell script, by its extension.
+    fn is_script(path: &str) -> bool {
+        Path::new(path).extension().is_some_and(|extension| extension == "sh")
+    }
 
     #[test]
     fn guards_are_read_only_when_plain() {
@@ -386,7 +395,7 @@ mod tests {
             let installs = text.contains("sudo install ")
                 || text.contains("swap_tree \"")
                 || text.contains("sudo \"$tmp");
-            if path.ends_with(".sh") && installs && *path != "modules/lib.sh" {
+            if is_script(path) && installs && *path != "modules/lib.sh" {
                 assert!(text.lines().any(|line| ours(line).is_some()), "{path}");
             }
         }
@@ -400,7 +409,7 @@ mod tests {
     fn the_embedded_guards() {
         let opaque: Vec<&str> = SCRIPTS
             .iter()
-            .filter(|(path, text)| path.ends_with(".sh") && guard(text).is_none())
+            .filter(|(path, text)| is_script(path) && guard(text).is_none())
             .map(|(path, _)| *path)
             .collect();
         assert_eq!(
@@ -512,7 +521,7 @@ mod tests {
         let sudo: Vec<&str> = items.iter().filter(|i| i.sudo).map(|i| i.name.as_str()).collect();
         assert_eq!(sudo, ["root", "said", "script", "built"]);
 
-        assert!(by("script").commands.is_empty());
+        assert_eq!(by("script").commands, Vec::<String>::new());
         assert_eq!(by("script").script, Some(root.join("modules/own.sh").display().to_string()));
         assert_eq!(by("built").script.as_deref(), Some("modules/helm.sh"));
     }

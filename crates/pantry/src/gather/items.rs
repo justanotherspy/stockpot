@@ -69,8 +69,7 @@ pub(crate) fn count(dir: &Path) -> (usize, usize, usize) {
 /// One item. `named` is what gives it a name when its front matter does
 /// not: the skill's folder, or the file.
 fn item(place: &Place<'_>, kind: ItemKind, front: read::Front, file: &Path, named: &Path) -> Item {
-    let stem =
-        named.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = named.file_stem().map_or_default(|stem| stem.to_string_lossy().into_owned());
     // A command is called by its file, whatever its front matter says.
     let name = match kind {
         ItemKind::Command => stem,

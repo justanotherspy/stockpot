@@ -45,18 +45,34 @@ vt100 = "0.18"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+unreachable_pub = "warn"
 
-# Every panic path is denied outside tests (clippy.toml relaxes tests).
+# The strict set of the Rust template: pedantic and nursery teach good Rust,
+# the rest deny every panic path. clippy.toml relaxes the panic lints inside
+# tests only. Relax a lint on the one item that needs it, with a one-line
+# reason above the `#[allow]`, never crate-wide and never here.
 [workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
 unwrap_used = "deny"
 expect_used = "deny"
 indexing_slicing = "deny"
-string_slice = "deny"
-panic = "deny"
+arithmetic_side_effects = "deny"
 unreachable = "deny"
 unimplemented = "deny"
+unchecked_time_subtraction = "deny"
 todo = "deny"
+string_slice = "deny"
+panic_in_result_fn = "deny"
+panic = "deny"
+exit = "deny"
+as_conversions = "deny"
 dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+# The one exception. `unreachable_pub` above asks for `pub(crate)` on what a
+# crate keeps to itself, and this lint asks for the opposite on the same item.
+redundant_pub_crate = "allow"
 
 [profile.release]
 opt-level = 3
@@ -64,6 +80,10 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+# Integer overflow aborts in a release build too, as it does in the tests:
+# the lints ban unchecked arithmetic, and this catches what they cannot see
+# (garlic, which keeps its own lints, and the dependencies).
+overflow-checks = true
 
 [profile.dev]
 debug = "line-tables-only"

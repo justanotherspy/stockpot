@@ -14,7 +14,7 @@ fn now() -> Timestamp {
 }
 
 fn at(secs: i64) -> Timestamp {
-    now() + SignedDuration::from_secs(secs)
+    now().checked_add(SignedDuration::from_secs(secs)).unwrap()
 }
 
 fn open_pr() -> Pr {
@@ -184,7 +184,7 @@ fn a_cancelled_run_is_never_called_passing() {
     let fake = fake();
     fake.set(|c| c.cancelled = vec![cancelled(2, 99, "build")]);
     let (st, events) = poll(&fake, going(), at(360));
-    assert!(of(&events, Kind::CiFailed).is_empty());
+    assert_eq!(of(&events, Kind::CiFailed), Vec::<&Event>::new());
     for event in &events {
         assert!(!event.title.contains("all checks passed"), "{}", event.title);
     }
@@ -454,7 +454,7 @@ fn green_after_running_is_said_once() {
     let (st, events) = poll(&fake, st, at(120));
     assert_eq!(of(&events, Kind::CiPassed).len(), 1, "{events:?}");
     assert_eq!(st.verdict, "passed");
-    assert!(poll(&fake, st, at(240)).1.is_empty());
+    assert_eq!(poll(&fake, st, at(240)).1, Vec::<Event>::new());
 }
 
 #[test]

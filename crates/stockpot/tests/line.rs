@@ -75,7 +75,7 @@ fn face(me: &Sous, frame: sous::Frame) -> String {
     me.face(frame).lines.remove(0)
 }
 
-fn today() -> Today {
+const fn today() -> Today {
     Today::at(jiff::civil::date(2025, 2, 1), 16)
 }
 
@@ -132,7 +132,7 @@ fn garnishs_table_decides_what_the_row_shows() {
 
     configure(home, "[modules.sous]\nshow_name = true\nsay = \"always\"\n");
     let mood = me.line(Mood::Steady, &today());
-    assert!(!mood.is_empty());
+    assert_ne!(mood, "");
     assert_eq!(last(&line(home, CALM, "120", &[])), format!("{time} · {steady} Roux {mood}"));
 
     configure(home, "[modules.sous]\nsay = \"never\"\n");

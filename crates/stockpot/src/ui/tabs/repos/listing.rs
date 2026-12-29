@@ -17,11 +17,11 @@ use crate::ui::kit::{
 };
 
 /// One line of a list: the row it belongs to, when the cursor can be on it.
-pub type Lined = (Option<usize>, Line<'static>);
+pub(super) type Lined = (Option<usize>, Line<'static>);
 
 /// A cursor over rows, and the window over the lines they are drawn as.
 #[derive(Debug, Default)]
-pub struct Listing {
+pub(super) struct Listing {
     rows: Rows,
     top: usize,
     /// Which row each line on screen belongs to, for the mouse.
@@ -31,30 +31,31 @@ pub struct Listing {
 
 impl Listing {
     /// The row the cursor is on.
-    pub const fn at(&self) -> usize {
+    pub(super) const fn at(&self) -> usize {
         self.rows.at
     }
 
     /// Puts the cursor on `row`.
     #[cfg(test)]
-    pub fn go(&mut self, row: usize) {
+    pub(super) const fn go(&mut self, row: usize) {
         self.rows.at = row;
     }
 
     /// Up, down, top, bottom, a page either way. Whether the key was one of those.
-    pub fn key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn key(&mut self, key: KeyEvent) -> bool {
         self.rows.key(key)
     }
 
     /// The wheel moves the cursor.
-    pub fn wheel(&mut self, down: bool) {
+    pub(super) fn wheel(&mut self, down: bool) {
         self.rows.wheel(down);
     }
 
     /// Draws the lines in sight, moved so that the cursor's row is among
     /// them, with what stands right above it when that fits.
-    pub fn draw(&mut self, f: &mut Frame<'_>, area: Rect, lines: Vec<Lined>) {
-        let rows = lines.iter().filter_map(|(row, _)| *row).max().map_or(0, |last| last + 1);
+    pub(super) fn draw(&mut self, f: &mut Frame<'_>, area: Rect, lines: Vec<Lined>) {
+        let rows =
+            lines.iter().filter_map(|(row, _)| *row).max().map_or(0, |last| last.saturating_add(1));
         self.rows.fit(rows);
         let height = usize::from(area.height);
         // Sets how far a page key goes.
@@ -73,7 +74,7 @@ impl Listing {
             .iter()
             .take(first)
             .rposition(|(row, _)| row.is_some())
-            .map_or(0, |before| before + 1);
+            .map_or(0, |before| before.saturating_add(1));
         let lead = (after_last_row..first)
             .find(|line| lines.get(*line).is_some_and(|(_, text)| text.width() > 0))
             .unwrap_or(first);
@@ -99,7 +100,7 @@ impl Listing {
 
     /// A click: puts the cursor on the row under it. `Some(true)` when the
     /// cursor was there already, `None` when no row was hit.
-    pub fn click(&mut self, x: u16, y: u16) -> Option<bool> {
+    pub(super) fn click(&mut self, x: u16, y: u16) -> Option<bool> {
         if !self.area.contains((x, y).into()) {
             return None;
         }
@@ -112,7 +113,7 @@ impl Listing {
 
 /// The page's own heading: two lines at the top of `area`, a title in
 /// capitals and a note after it. What is left of `area` comes back.
-pub fn head(f: &mut Frame<'_>, area: Rect, title: &str, note: &str) -> Rect {
+pub(super) fn head(f: &mut Frame<'_>, area: Rect, title: &str, note: &str) -> Rect {
     let (name, rest) = top(area, 2);
     let mut line = crate::ui::kit::draw::heading(&format!("  {title}"));
     if !note.is_empty() {
@@ -124,12 +125,12 @@ pub fn head(f: &mut Frame<'_>, area: Rect, title: &str, note: &str) -> Rect {
 
 /// Splits `area` into a list and a foot of at most `most` lines, leaving
 /// the list `least` lines when there is room for them.
-pub fn with_foot(area: Rect, most: u16, least: u16) -> (Rect, Rect) {
+pub(super) fn with_foot(area: Rect, most: u16, least: u16) -> (Rect, Rect) {
     bottom(area, most.min(area.height.saturating_sub(least)))
 }
 
 /// A foot: a blank line, then `text` folded into what is left of `area`.
-pub fn foot(f: &mut Frame<'_>, area: Rect, text: &[String]) {
+pub(super) fn foot(f: &mut Frame<'_>, area: Rect, text: &[String]) {
     let width = usize::from(area.width).saturating_sub(4);
     let mut lines = vec![Line::default()];
     lines.extend(
@@ -153,10 +154,11 @@ mod tests {
 
     fn lines() -> Vec<Lined> {
         let mut lines = Vec::new();
-        for group in 0..4 {
+        for group in 0..4_usize {
             lines.push((None, Line::from(format!("GROUP {group}"))));
-            for row in 0..3 {
-                lines.push((Some(group * 3 + row), Line::from(format!("row {}", group * 3 + row))));
+            for row in 0..3_usize {
+                let at = group.saturating_mul(3).saturating_add(row);
+                lines.push((Some(at), Line::from(format!("row {at}"))));
             }
             lines.push((None, Line::default()));
         }

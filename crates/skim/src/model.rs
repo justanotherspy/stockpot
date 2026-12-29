@@ -269,7 +269,7 @@ pub struct Renovate {
 impl Renovate {
     /// Whether a config file was found.
     #[must_use]
-    pub fn configured(&self) -> bool {
+    pub const fn configured(&self) -> bool {
         !self.config.is_empty()
     }
 }
@@ -305,13 +305,13 @@ impl Alerts {
     /// All open alerts.
     #[must_use]
     pub const fn total(&self) -> usize {
-        self.dependabot + self.code_scanning + self.secrets
+        self.dependabot.saturating_add(self.code_scanning).saturating_add(self.secrets)
     }
 
     /// The ones that should not wait: critical, high and leaked secrets.
     #[must_use]
     pub const fn urgent(&self) -> usize {
-        self.critical + self.high + self.secrets
+        self.critical.saturating_add(self.high).saturating_add(self.secrets)
     }
 }
 

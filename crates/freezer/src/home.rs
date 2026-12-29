@@ -15,6 +15,8 @@ use std::{
 
 use color_eyre::eyre::{Result, WrapErr as _, bail, eyre};
 
+use crate::num::u64_to_f64;
+
 /// The home directory and the places stockpot keeps its own files in it.
 #[derive(Debug, Clone)]
 pub(crate) struct Home {
@@ -26,7 +28,7 @@ pub(crate) struct Home {
 }
 
 impl Home {
-    pub fn from_process() -> Result<Self> {
+    pub(crate) fn from_process() -> Result<Self> {
         let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let dir = var("HOME").ok_or_else(|| eyre!("HOME is not set"))?;
         let dir = dir.canonicalize().wrap_err_with(|| format!("looking at {}", dir.display()))?;
@@ -41,7 +43,7 @@ impl Home {
 
     /// A home directory at `dir` with the usual places in it, for a test.
     #[cfg(test)]
-    pub fn at(dir: &Path) -> Self {
+    pub(crate) fn at(dir: &Path) -> Self {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         Self {
             config: dir.join(".config/stockpot"),
@@ -52,28 +54,28 @@ impl Home {
     }
 
     /// The choices remembered for next time.
-    pub fn choices(&self) -> PathBuf {
+    pub(crate) fn choices(&self) -> PathBuf {
         self.config.join("freeze.json")
     }
 
     /// The record of the last backup.
-    pub fn record(&self) -> PathBuf {
+    pub(crate) fn record(&self) -> PathBuf {
         self.state.join("freeze.json")
     }
 
     /// Why the last try at a backup failed, while it is newer than the record.
-    pub fn failed(&self) -> PathBuf {
+    pub(crate) fn failed(&self) -> PathBuf {
         self.state.join("freeze-failed.json")
     }
 
     /// The restic that stockpot fetched, where the restock module keeps it.
-    pub fn restic(&self) -> PathBuf {
+    pub(crate) fn restic(&self) -> PathBuf {
         self.data.join("bin/restic")
     }
 
     /// A path someone typed: `~` is the home directory, anything else is
     /// taken from the current one.
-    pub fn typed(&self, path: &Path) -> Result<PathBuf> {
+    pub(crate) fn typed(&self, path: &Path) -> Result<PathBuf> {
         let path = match path.strip_prefix("~") {
             Ok(rest) => self.dir.join(rest),
             Err(_) => std::path::absolute(path)?,
@@ -82,7 +84,7 @@ impl Home {
     }
 
     /// A path for people: `~` for the home directory.
-    pub fn show(&self, path: &Path) -> String {
+    pub(crate) fn show(&self, path: &Path) -> String {
         match path.strip_prefix(&self.dir) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
             Ok(rest) => format!("~/{}", rest.display()),
@@ -167,8 +169,8 @@ fn heard(mut child: Child, limit: Option<Duration>) -> Result<Option<Said>> {
             String::from_utf8_lossy(&text).into_owned()
         })
     };
-    let out = read(child.stdout.take().map(|pipe| Box::new(pipe) as _));
-    let err = read(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let out = read(child.stdout.take().map(|pipe| -> Box<dyn Read + Send> { Box::new(pipe) }));
+    let err = read(child.stderr.take().map(|pipe| -> Box<dyn Read + Send> { Box::new(pipe) }));
     let started = Instant::now();
     let status = loop {
         let Some(limit) = limit else { break child.wait()? };
@@ -248,8 +250,7 @@ pub(crate) fn size(bytes: u64) -> String {
     if bytes < 1000 {
         return format!("{bytes} B");
     }
-    #[expect(clippy::cast_precision_loss, reason = "one decimal is shown")]
-    let mut value = bytes as f64;
+    let mut value = u64_to_f64(bytes);
     let mut unit = "B";
     for next in UNITS {
         if value < 999.95 {

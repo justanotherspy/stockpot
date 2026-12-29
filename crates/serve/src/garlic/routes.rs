@@ -43,8 +43,8 @@ pub struct StateResponse {
 }
 
 impl StateResponse {
-    fn plain(state: GarlicState) -> Self {
-        StateResponse { state, crossed_threshold: None, bedtime: false }
+    const fn plain(state: GarlicState) -> Self {
+        Self { state, crossed_threshold: None, bedtime: false }
     }
 }
 
@@ -68,9 +68,11 @@ pub struct IgnoreRequest {
 }
 
 /// Body for `POST /v1/intervals`: the client's [`TimeConfig`] plus the closed
-/// intervals it has accounted locally. `check_nudges` asks the backend to
-/// evaluate nudge thresholds / bedtime against the merged total (set by
-/// garlic's prompt hook in synchronous mode); a plain sync leaves it `false`.
+/// intervals it has accounted locally.
+///
+/// `check_nudges` asks the backend to evaluate nudge thresholds / bedtime
+/// against the merged total (set by garlic's prompt hook in synchronous
+/// mode); a plain sync leaves it `false`.
 #[derive(Debug, Default, Deserialize)]
 pub struct IntervalsRequest {
     /// The client's time-accounting settings.
@@ -121,8 +123,10 @@ pub async fn version() -> Json<serde_json::Value> {
 }
 
 /// `GET /v1/state?reset_hour=N&utc_offset_seconds=S`: current state, applying
-/// any daily rollover. garlic itself reads the state from the answer to what
-/// it sends; this is the read for a script or a person with curl.
+/// any daily rollover.
+///
+/// garlic itself reads the state from the answer to what it sends; this is
+/// the read for a script or a person with curl.
 ///
 /// # Errors
 /// Without a valid token, for an offset no clock has, or when storage fails.
@@ -136,7 +140,7 @@ pub async fn get_state(
     let reset_hour = q.reset_hour.unwrap_or(defaults.reset_hour);
     let config = TimeConfig { reset_hour, utc_offset_seconds: q.utc_offset_seconds, ..defaults };
     let clock = app.clock_for(&config)?;
-    let (state, _) = app
+    let (state, ()) = app
         .store
         .mutate(&ns, move |s| {
             engine::apply_rollover(s, &config, clock.as_ref());
@@ -146,9 +150,11 @@ pub async fn get_state(
 }
 
 /// `POST /v1/intervals`: merge a client's locally-accounted intervals into the
-/// shared total. This is the local-first sync path: offline-tolerant clients
-/// push their day's closed intervals here and the backend unions them across
-/// machines. `check_nudges` (a prompt in synchronous mode) reports the crossed
+/// shared total.
+///
+/// This is the local-first sync path: offline-tolerant clients push their
+/// day's closed intervals here and the backend unions them across machines.
+/// `check_nudges` (a prompt in synchronous mode) reports the crossed
 /// threshold + bedtime against the merged total.
 ///
 /// # Errors
@@ -190,7 +196,7 @@ pub async fn post_ignore(
     let ns = authenticate(&headers, &app.tokens)?;
     let IgnoreRequest { config, set } = parse(&body)?;
     let clock = app.clock_for(&config)?;
-    let (state, _) = app
+    let (state, ()) = app
         .store
         .mutate(&ns, move |s| {
             engine::apply_rollover(s, &config, clock.as_ref());
@@ -212,7 +218,7 @@ pub async fn post_reset(
     let ns = authenticate(&headers, &app.tokens)?;
     let config: TimeConfig = parse(&body)?;
     let clock = app.clock_for(&config)?;
-    let (state, _) = app
+    let (state, ()) = app
         .store
         .mutate(&ns, move |s| {
             engine::apply_rollover(s, &config, clock.as_ref());

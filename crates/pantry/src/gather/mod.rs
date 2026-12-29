@@ -266,6 +266,8 @@ pub(crate) mod tests {
 
     /// A whole setup in a temporary folder: a config root with a plugin, a
     /// main repository and a second one. Every secret in it holds `s3cret`.
+    // One setup written out file by file, which every test reads whole.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn kitchen() -> (tempfile::TempDir, Roots) {
         let dir = tempfile::tempdir().unwrap();
         let (cfg, repo, other) =
@@ -504,8 +506,7 @@ pub(crate) mod tests {
         let (_dir, roots) = kitchen();
         // Seen from the second repository, where all hooks are switched off.
         let other = roots.repos[0].clone();
-        let found =
-            inventory(&roots.clone().with_project(&other).with_repos([roots.project.clone()]));
+        let found = inventory(&roots.clone().with_project(&other).with_repos([roots.project]));
         assert!(found.hooks_off);
         let user = found.hooks.iter().find(|h| h.source.scope == Scope::User).unwrap();
         assert!(!user.active);
@@ -560,7 +561,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let found = inventory(&Roots::at(dir.path().join("cfg"), dir.path().join("repo")));
         assert!(found.plugins.is_empty() && found.hooks.is_empty() && found.mcp.is_empty());
-        assert!(found.problems.is_empty());
+        assert_eq!(found.problems, Vec::<Problem>::new());
         // The three files a person edits are listed even when they are not there yet.
         let scopes: Vec<(Scope, bool)> =
             found.settings.iter().map(|s| (s.source.scope, s.exists)).collect();

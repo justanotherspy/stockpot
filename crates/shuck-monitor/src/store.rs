@@ -26,7 +26,7 @@ pub const LOW_RATE_THRESHOLD: u64 = 500;
 /// How often a tree watch that has not found a pull request asks again.
 pub const RESOLVE_INTERVAL: SignedDuration = SignedDuration::from_secs(60);
 /// Caps how long one blocking events read may hold a connection and a thread.
-pub const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+pub const MAX_WAIT: std::time::Duration = std::time::Duration::from_mins(10);
 /// How long a target's poll state survives after the last watch leaves it. It
 /// exists so one failed PR lookup does not forget what was already reported.
 pub const TARGET_GRACE: SignedDuration = SignedDuration::from_secs(5 * 60);
@@ -35,6 +35,10 @@ pub const DEFAULT_WATCH_TTL: SignedDuration = SignedDuration::from_secs(12 * 60 
 
 /// The monitor's state directory, created `0700` if needed. It sits under the
 /// same overridable base as the inspection cache.
+///
+/// # Errors
+/// When no cache directory can be named for this user, or the directory
+/// cannot be made.
 pub fn dir() -> Result<PathBuf> {
     let dir = shuck_gh::cache::base()?.join("monitor");
     ensure_dir(&dir).wrap_err("create monitor directory")?;
@@ -44,6 +48,9 @@ pub fn dir() -> Result<PathBuf> {
 /// Creates `dir` and its parents, readable only by its owner: the journal holds
 /// CI logs and review comments from private repositories, and the directory's
 /// mode is the only thing guarding the socket.
+///
+/// # Errors
+/// When the directory cannot be made, or its mode cannot be read or narrowed.
 pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -113,6 +120,9 @@ impl Paths {
 }
 
 /// Opens a file for appending or creating, owner-readable only.
+///
+/// # Errors
+/// When the file cannot be opened or made.
 pub fn open_append(path: &Path) -> std::io::Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
     opts.append(true).create(true);
@@ -126,6 +136,9 @@ pub fn open_append(path: &Path) -> std::io::Result<fs::File> {
 
 /// Writes `data` through a temporary file in the same directory and a rename,
 /// so a reader sees the previous contents or the new ones and never a half.
+///
+/// # Errors
+/// When the temporary file cannot be made or written, or the rename fails.
 pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {
     files::write_atomic(path, data).wrap_err_with(|| format!("write {}", path.display()))
 }
@@ -133,8 +146,11 @@ pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<()> {
 /// The most of one state file that is read: they are small JSON records.
 const MAX_STATE_FILE: u64 = 64 << 20;
 
-/// Decodes a JSON file. A missing file is an error like any other, and so is
-/// one that is not a regular file or is larger than a state file ever is.
+/// Decodes a JSON file.
+///
+/// # Errors
+/// When the file is missing, is not a regular file, is larger than a state
+/// file ever is, cannot be read, or does not hold the JSON asked for.
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let raw = files::read_regular(path, MAX_STATE_FILE)
         .wrap_err_with(|| format!("read {}", path.display()))?
@@ -143,6 +159,9 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 /// Writes a value as indented JSON, atomically.
+///
+/// # Errors
+/// When the value cannot be encoded or the file cannot be written.
 pub fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<()> {
     let mut raw =
         serde_json::to_vec_pretty(value).wrap_err_with(|| format!("encode {}", path.display()))?;

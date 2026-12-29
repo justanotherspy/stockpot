@@ -24,7 +24,7 @@ use crate::theme;
 
 /// What a key did to a sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Done {
+pub(super) enum Done {
     /// It is still open.
     Stay,
     /// It closed, with nothing to tell.
@@ -36,7 +36,7 @@ pub enum Done {
 }
 
 /// The sheet that is open.
-pub enum Sheet {
+pub(super) enum Sheet {
     /// A yes or no.
     Confirm(Confirm),
     /// One of a few.
@@ -51,7 +51,7 @@ pub enum Sheet {
 
 impl Sheet {
     /// A key, for whichever sheet it is.
-    pub fn key(&mut self, key: KeyEvent) -> Done {
+    pub(super) fn key(&mut self, key: KeyEvent) -> Done {
         match self {
             Self::Confirm(sheet) => sheet.key(key),
             Self::Pick(sheet) => sheet.key(key),
@@ -62,7 +62,7 @@ impl Sheet {
     }
 
     /// Pasted text, for the sheets with a field.
-    pub fn paste(&mut self, text: &str) {
+    pub(super) fn paste(&mut self, text: &str) {
         match self {
             Self::Confirm(sheet) => sheet.typed.paste(text),
             Self::Prompt(sheet) => sheet.input.paste(text),
@@ -75,7 +75,7 @@ impl Sheet {
     }
 
     /// The wheel, for the sheets that scroll.
-    pub fn wheel(&mut self, down: bool) {
+    pub(super) fn wheel(&mut self, down: bool) {
         match self {
             Self::Confirm(sheet) => sheet.rows.wheel(down),
             Self::Pick(sheet) => sheet.rows.wheel(down),
@@ -86,7 +86,7 @@ impl Sheet {
     }
 
     /// Draws it over the middle of `area`.
-    pub fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
+    pub(super) fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
         match self {
             Self::Confirm(sheet) => sheet.draw(f, area),
             Self::Pick(sheet) => sheet.draw(f, area),
@@ -140,7 +140,7 @@ fn fit(lines: usize, most: u16) -> u16 {
 }
 
 /// A question asked before anything is changed.
-pub struct Confirm {
+pub(super) struct Confirm {
     ask: Ask,
     /// Whether the yes button has the cursor.
     on_yes: bool,
@@ -150,7 +150,7 @@ pub struct Confirm {
 
 impl Confirm {
     /// The sheet for `ask`. The cursor starts on yes only when that is safe.
-    pub fn new(ask: Ask) -> Self {
+    pub(super) fn new(ask: Ask) -> Self {
         let on_yes = ask.risk < Risk::Destroys && ask.word.is_none();
         let mut rows = Rows::default();
         rows.fit(ask.lines.len());
@@ -166,17 +166,17 @@ impl Confirm {
         if self.armed() { Done::Reply(Reply::Yes(self.ask.tag)) } else { Done::Stay }
     }
 
-    fn no(&self) -> Done {
+    const fn no(&self) -> Done {
         Done::Reply(Reply::No(self.ask.tag))
     }
 
     fn key(&mut self, key: KeyEvent) -> Done {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => return self.no(),
             KeyCode::Char('c') if ctrl => return self.no(),
             KeyCode::Enter if self.on_yes || self.ask.word.is_some() => return self.yes(),
-            KeyCode::Enter => return self.no(),
+            // Enter is a no only once the arm above has passed it by.
+            KeyCode::Esc | KeyCode::Enter => return self.no(),
             KeyCode::Tab | KeyCode::BackTab => self.on_yes = !self.on_yes,
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Up | KeyCode::Down => {
                 self.rows.key(key);
@@ -206,9 +206,12 @@ impl Confirm {
         let width = 64.min(area.width.saturating_sub(2));
         let wide = usize::from(width.saturating_sub(6));
         let word_rows: u16 = if self.ask.word.is_some() { 2 } else { 0 };
-        let most = area.height.saturating_sub(9 + word_rows).max(1);
+        let most = area.height.saturating_sub(word_rows.saturating_add(9)).max(1);
         let listed = fit(self.ask.lines.len(), most);
-        let height = 7 + listed + u16::from(listed > 0) + word_rows;
+        let height = listed
+            .saturating_add(7)
+            .saturating_add(u16::from(listed > 0))
+            .saturating_add(word_rows);
         let foot: &[(&str, &str)] = if self.ask.word.is_some() {
             &[("enter", "go on"), ("esc", "cancel")]
         } else {
@@ -241,13 +244,13 @@ impl Confirm {
         if more > 0
             && let Some(last) = lines.last_mut()
         {
-            *last = Line::from(muted(format!("… and {} more (↓)", more + 1)));
+            *last = Line::from(muted(format!("… and {} more (↓)", more.saturating_add(1))));
         }
         f.render_widget(Paragraph::new(lines), list);
 
         if let Some(expected) = &self.ask.word {
             let mut line = vec![muted(format!("Type {expected} to go on: "))];
-            let room = usize::from(word.width).saturating_sub(cells(expected) + 20);
+            let room = usize::from(word.width).saturating_sub(cells(expected).saturating_add(20));
             line.extend(self.typed.line(room.max(4), true).spans);
             f.render_widget(Paragraph::new(Line::from(line)), word);
         }
@@ -276,14 +279,14 @@ impl Confirm {
 }
 
 /// A choice of one.
-pub struct Picker {
+pub(super) struct Picker {
     pick: Pick,
     rows: Rows,
 }
 
 impl Picker {
     /// The sheet for `pick`, the cursor where it asks.
-    pub fn new(pick: Pick) -> Self {
+    pub(super) fn new(pick: Pick) -> Self {
         let mut rows = Rows::default();
         rows.fit(pick.choices.len());
         rows.at = pick.at.min(pick.choices.len().saturating_sub(1));
@@ -305,12 +308,12 @@ impl Picker {
 
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
         let widest = self.pick.choices.iter().map(|choice| cells(choice)).max().unwrap_or(0);
-        let width = u16::try_from(widest + 10).unwrap_or(u16::MAX).clamp(36, 72);
+        let width = u16::try_from(widest.saturating_add(10)).unwrap_or(u16::MAX).clamp(36, 72);
         let most = area.height.saturating_sub(6).max(1);
         let listed = fit(self.pick.choices.len(), most);
         let foot = [("↑↓", "move"), ("enter", "choose"), ("esc", "cancel")];
-        let inner =
-            sheet_box(f, area, (width, listed + 4), &self.pick.title, theme::accent(), &foot);
+        let size = (width, listed.saturating_add(4));
+        let inner = sheet_box(f, area, size, &self.pick.title, theme::accent(), &foot);
         let window = self.rows.window(usize::from(listed));
         let wide = usize::from(inner.width);
         let lines: Vec<Line<'static>> = window
@@ -332,14 +335,14 @@ impl Picker {
 }
 
 /// A line of text to type.
-pub struct Prompter {
+pub(super) struct Prompter {
     prompt: Prompt,
     input: Input,
 }
 
 impl Prompter {
     /// The sheet for `prompt`, its field filled as it asks.
-    pub fn new(prompt: Prompt) -> Self {
+    pub(super) fn new(prompt: Prompt) -> Self {
         let mut input = Input::new(&prompt.value);
         input.secret = prompt.secret;
         Self { prompt, input }
@@ -358,13 +361,13 @@ impl Prompter {
         }
     }
 
-    fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
+    fn draw(&self, f: &mut Frame<'_>, area: Rect) {
         let width = 68.min(area.width.saturating_sub(2));
         let wide = usize::from(width.saturating_sub(6)).max(1);
         let help = fold(&self.prompt.help, wide);
         let help_rows = fit(help.len(), 6);
         let foot = [("enter", "done"), ("esc", "cancel")];
-        let size = (width, 5 + help_rows + u16::from(help_rows > 0));
+        let size = (width, help_rows.saturating_add(5).saturating_add(u16::from(help_rows > 0)));
         let inner = sheet_box(f, area, size, &self.prompt.title, theme::accent(), &foot);
         let (field, rest) = top(inner, 1);
         let mut line = vec![draw::accent("› ")];
@@ -377,7 +380,7 @@ impl Prompter {
 }
 
 /// Text to read, and nothing to decide.
-pub struct TextSheet {
+pub(super) struct TextSheet {
     title: String,
     pager: Pager,
     lines: usize,
@@ -386,7 +389,7 @@ pub struct TextSheet {
 
 impl TextSheet {
     /// A sheet titled `title` over `lines`.
-    pub fn new(title: impl Into<String>, lines: Vec<Line<'static>>) -> Self {
+    pub(super) fn new(title: impl Into<String>, lines: Vec<Line<'static>>) -> Self {
         let widest = lines.iter().map(Line::width).max().unwrap_or(0);
         Self { title: title.into(), lines: lines.len(), pager: Pager::new(lines), widest }
     }
@@ -406,8 +409,8 @@ impl TextSheet {
     }
 
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect) {
-        let width = u16::try_from(self.widest + 6).unwrap_or(u16::MAX).clamp(40, 84);
-        let height = fit(self.lines + 4, area.height.saturating_sub(2).max(5));
+        let width = u16::try_from(self.widest.saturating_add(6)).unwrap_or(u16::MAX).clamp(40, 84);
+        let height = fit(self.lines.saturating_add(4), area.height.saturating_sub(2).max(5));
         let foot = [("↑↓", "scroll"), ("/", "find"), ("esc", "close")];
         let inner = sheet_box(f, area, (width, height), &self.title, theme::accent(), &foot);
         self.pager.draw(f, inner);
@@ -416,7 +419,7 @@ impl TextSheet {
 
 /// One thing the palette offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
+pub(super) struct Entry {
     /// Where it belongs: a tab's name, "Go to", "Run".
     pub group: String,
     /// What it is called.
@@ -426,7 +429,7 @@ pub struct Entry {
 }
 
 /// Every command, narrowed as one types.
-pub struct Palette {
+pub(super) struct Palette {
     entries: Vec<Entry>,
     input: Input,
     /// The entries that match, best first, by their number.
@@ -436,7 +439,7 @@ pub struct Palette {
 
 impl Palette {
     /// A palette over `entries`, all of them listed to begin with.
-    pub fn new(entries: Vec<Entry>) -> Self {
+    pub(super) fn new(entries: Vec<Entry>) -> Self {
         let mut palette =
             Self { entries, input: Input::default(), hits: Vec::new(), rows: Rows::default() };
         palette.filter();
@@ -455,9 +458,9 @@ impl Palette {
             .filter_map(|(at, entry)| {
                 let name = entry.name.to_lowercase();
                 let rest = format!("{} {}", entry.group, entry.about).to_lowercase();
-                let mut score = 0;
+                let mut score = 0_u32;
                 for word in &words {
-                    score += if name.starts_with(word) {
+                    let worse = if name.starts_with(word) {
                         0
                     } else if name.split_whitespace().any(|part| part.starts_with(word)) {
                         1
@@ -471,6 +474,7 @@ impl Palette {
                     } else {
                         return None;
                     };
+                    score = score.saturating_add(worse);
                 }
                 Some((score, at))
             })
@@ -515,7 +519,8 @@ impl Palette {
         let width = 76.min(area.width.saturating_sub(2));
         let listed = area.height.saturating_sub(10).clamp(3, 14);
         let foot = [("↑↓", "move"), ("enter", "go"), ("esc", "close")];
-        let inner = sheet_box(f, area, (width, listed + 6), "Commands", theme::accent(), &foot);
+        let size = (width, listed.saturating_add(6));
+        let inner = sheet_box(f, area, size, "Commands", theme::accent(), &foot);
         let (field, rest) = top(inner, 2);
         let mut line = vec![draw::accent("› ")];
         if self.input.is_empty() {
@@ -561,7 +566,7 @@ impl Palette {
 }
 
 /// The lines of a key table: a heading, then `keys  what they do`.
-pub fn key_table(title: &str, keys: &[(String, String)]) -> Vec<Line<'static>> {
+pub(super) fn key_table(title: &str, keys: &[(String, String)]) -> Vec<Line<'static>> {
     let width = keys.iter().map(|(name, _)| cells(name)).max().unwrap_or(0);
     let mut lines = vec![draw::heading(title)];
     lines.extend(keys.iter().map(|(name, does)| {
@@ -577,7 +582,7 @@ pub fn key_table(title: &str, keys: &[(String, String)]) -> Vec<Line<'static>> {
 }
 
 /// A heading and a paragraph, for a sheet of prose.
-pub fn prose(title: &str, text: &str, width: usize) -> Vec<Line<'static>> {
+pub(super) fn prose(title: &str, text: &str, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![Line::from(strong(title))];
     lines.extend(fold(text, width).into_iter().map(|row| Line::from(muted(row))));
     lines.push(Line::default());

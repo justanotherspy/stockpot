@@ -156,6 +156,7 @@ pub fn find_as(dir: &Path, trust: &Trust) -> Result<Dirs, Error> {
 }
 
 /// The nearest directory at or above `dir` that holds a `.git` of any kind.
+///
 /// The first one ends the walk: one that is refused or broken must not hand
 /// the directory to a repository further up. Whose it is, is [`find`]'s to say.
 #[must_use]
@@ -268,6 +269,8 @@ fn commit(text: &str) -> Option<String> {
 /// Whether `name` is a ref git would write and `HEAD` may point at: under
 /// `refs/`, and a path that stays inside the git directory. The rules are
 /// git's `check_refname_format`.
+// `.lock` is git's rule for a ref's name, byte for byte, and no file extension.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 fn is_ref(name: &str) -> bool {
     let part = |part: &str| {
         !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock") && part != "@"

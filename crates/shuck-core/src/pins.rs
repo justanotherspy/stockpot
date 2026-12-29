@@ -105,6 +105,8 @@ fn invalid(file: &str, why: &str) -> Use {
 }
 
 /// An open collection while walking the events.
+// Three states of a key: none yet, one that is not `uses`, and where `uses` is.
+#[allow(clippy::option_option)]
 enum Frame {
     Sequence,
     /// A mapping, and the key waiting for its value: its line when the key is
@@ -213,7 +215,7 @@ fn read_uses(name: &str, lines: &[&str], text: &str, out: &mut Vec<Use>) -> Resu
 }
 
 /// Records that a node other than a scalar was a key or a value.
-fn finish_node(stack: &mut [Frame]) {
+const fn finish_node(stack: &mut [Frame]) {
     if let Some(Frame::Mapping { key }) = stack.last_mut() {
         *key = if key.is_some() { None } else { Some(None) };
     }
@@ -248,7 +250,7 @@ fn new_use(file: &str, lines: &[&str], key: Marker, value: &str, end: Marker) ->
 fn line_comment(lines: &[&str], key: Marker, end: Marker, raw: &str) -> String {
     let after = |at: Marker, text: &str| {
         let line = lines.get(at.line().checked_sub(1)?)?;
-        let rest = line.get(line.rfind(text)? + text.len()..)?;
+        let rest = line.get(line.rfind(text)?.checked_add(text.len())?..)?;
         let rest = rest.strip_prefix(['"', '\'', ':']).unwrap_or(rest);
         // `a/b@v1#x` is one value: a comment needs a space before it.
         let comment = rest.trim_start().strip_prefix('#')?.trim();
@@ -629,14 +631,20 @@ impl ResolveCache<'_> {
         let resolver = self.resolver;
         self.seen
             .entry(key)
-            .or_insert_with_key(|key| match resolver {
-                None => Err(Error::new(format!(
-                    "no resolver configured — {} was not checked against its releases",
-                    reference.slug()
-                ))),
-                Some(resolver) => resolver.resolve(&reference).map_err(|e| {
-                    Error::new(format!("cannot resolve the latest release of {key}: {e}"))
-                }),
+            .or_insert_with_key(|key| {
+                resolver.map_or_else(
+                    || {
+                        Err(Error::new(format!(
+                            "no resolver configured — {} was not checked against its releases",
+                            reference.slug()
+                        )))
+                    },
+                    |resolver| {
+                        resolver.resolve(&reference).map_err(|e| {
+                            Error::new(format!("cannot resolve the latest release of {key}: {e}"))
+                        })
+                    },
+                )
             })
             .clone()
     }
@@ -682,7 +690,7 @@ pub fn render(w: &mut dyn io::Write, rep: &Report) -> io::Result<()> {
     }
 
     if rep.has_issues() {
-        let issues = rep.unpinned + rep.stale;
+        let issues = rep.unpinned.saturating_add(rep.stale);
         writeln!(
             w,
             "\n✗ {issues} {} {} attention — {} unpinned, {} behind the latest release.",

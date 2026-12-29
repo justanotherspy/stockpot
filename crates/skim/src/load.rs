@@ -1,4 +1,5 @@
 //! Reads repositories from GitHub and turns what came back into the model.
+//!
 //! This is skim's only reader, and it only reads: every call here is a
 //! `GET`. Each source is asked for by itself, so a refusal costs that
 //! source (it lands in `Repo::unread`, with its status) and never the
@@ -43,6 +44,8 @@ use crate::{
 /// What to read about a repository. Each part costs calls: the checks of
 /// the default branch 2, the pull requests 1 and 3 more for each one open,
 /// the alerts 3, Renovate about 5, the posture about 12.
+// Five independent parts of a read, each asked for by itself or not at all.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wants {
     /// The checks of the default branch's tip.
@@ -551,7 +554,7 @@ impl Session {
             state: pull.state.clone(),
             merged: pull.merged,
             body: pull.body.clone(),
-            node_id: pull.node_id.clone(),
+            node_id: pull.node_id,
             merge_methods: merge_methods(
                 merge.as_ref().and_then(|m| m.merge.as_ref()),
                 rules.as_ref(),
@@ -586,12 +589,13 @@ impl Session {
         let severities =
             dependabot.iter().map(|a| a.severity).chain(code.iter().map(|a| a.severity));
         for severity in severities {
-            match severity {
-                SecuritySeverity::Critical => out.critical += 1,
-                SecuritySeverity::High => out.high += 1,
-                SecuritySeverity::Medium => out.medium += 1,
-                _ => out.low += 1,
-            }
+            let count = match severity {
+                SecuritySeverity::Critical => &mut out.critical,
+                SecuritySeverity::High => &mut out.high,
+                SecuritySeverity::Medium => &mut out.medium,
+                _ => &mut out.low,
+            };
+            *count = count.saturating_add(1);
         }
         out
     }
@@ -694,7 +698,7 @@ impl Session {
         } else {
             renovate::findings(&seen)
         };
-        let extends = effect.map(|e| e.extends).unwrap_or_default();
+        let extends = effect.map_or_default(|e| e.extends);
         (Renovate { config, extends, onboarding, dashboard, issues_read, findings }, missed)
     }
 
@@ -895,7 +899,7 @@ mod tests {
         assert_eq!(merge_methods(Some(&all), Some(&squash_only)), ["squash"]);
         let no_squash = MergeSettings { merge_commit: true, ..MergeSettings::default() };
         assert_eq!(merge_methods(Some(&no_squash), None), ["merge"]);
-        assert!(merge_methods(Some(&no_squash), Some(&squash_only)).is_empty());
-        assert!(merge_methods(None, Some(&squash_only)).is_empty());
+        assert_eq!(merge_methods(Some(&no_squash), Some(&squash_only)), Vec::<String>::new());
+        assert_eq!(merge_methods(None, Some(&squash_only)), Vec::<String>::new());
     }
 }

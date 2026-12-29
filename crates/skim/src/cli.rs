@@ -555,10 +555,10 @@ fn pull(session: &Session, dir: &Path, args: &PrArgs, out: &mut impl Write) -> R
     let detail = session.pull(&owner, &repo, number)?;
     // What was kept in the screen for this pull request. A file that does
     // not parse stops a review here, and only tells when just looking.
-    let kept = match &session.state {
-        Some(dir) => Pending::load(dir, &owner, &repo, number),
-        None => Ok(None),
-    };
+    let kept = session
+        .state
+        .as_ref()
+        .map_or_else(|| Ok(None), |dir| Pending::load(dir, &owner, &repo, number));
     let (review, waiting) = match args.review {
         Some(verdict) => {
             let pending = kept?

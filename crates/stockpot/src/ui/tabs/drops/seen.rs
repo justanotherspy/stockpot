@@ -20,14 +20,14 @@ use super::super::time::{
 use crate::ui::{kit::text::plain, view::Tone};
 
 /// How old a look at the queue may get.
-pub const PACE: Pace =
+pub(super) const PACE: Pace =
     Pace { in_sight: Duration::from_secs(4), out_of_sight: Duration::from_secs(90) };
 /// How long a knock on this machine's own door may take.
 const KNOCK: Duration = Duration::from_millis(250);
 
 /// Who says where drops go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Said {
+pub(super) enum Said {
     /// Nobody: it is the address the server listens on by itself.
     Nobody,
     /// The environment, in `STOCKPOT_DROP_URL`.
@@ -38,7 +38,7 @@ pub enum Said {
 
 /// Where a drop sent from here goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Endpoint {
+pub(super) struct Endpoint {
     /// The whole address. It is never drawn: only its host is.
     url: String,
     /// Who named it.
@@ -47,7 +47,7 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// The endpoint `STOCKPOT_DROP_URL` (as `named`) adds up to.
-    pub fn from(named: Option<&str>) -> Self {
+    pub(super) fn from(named: Option<&str>) -> Self {
         named.map(str::trim).filter(|url| !url.is_empty()).map_or_else(
             || Self { url: DEFAULT_DROP_URL.to_owned(), said: Said::Nobody },
             |url| Self { url: url.to_owned(), said: Said::Environment },
@@ -56,7 +56,7 @@ impl Endpoint {
 
     /// An endpoint typed in the screen, or why it will not do. A typed one
     /// ends up on a command line, so it may carry nothing secret.
-    pub fn typed(text: &str) -> Result<Self, &'static str> {
+    pub(super) fn typed(text: &str) -> Result<Self, &'static str> {
         let url = plain(text.trim());
         let scheme = url.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
         if !matches!(scheme.as_deref(), Some("http" | "https")) {
@@ -74,30 +74,30 @@ impl Endpoint {
     }
 
     /// Its host and port: all of it that may be shown.
-    pub fn host(&self) -> String {
+    pub(super) fn host(&self) -> String {
         host(&self.url)
     }
 
     /// Its addresses on this machine; none when it is another one.
-    pub fn here(&self) -> Vec<SocketAddr> {
+    pub(super) fn here(&self) -> Vec<SocketAddr> {
         loopback_addrs(&self.url)
     }
 
     /// Whether a drop sent there crosses a network unencrypted.
-    pub fn exposed(&self) -> bool {
+    pub(super) fn exposed(&self) -> bool {
         in_the_clear(&self.url) && self.here().is_empty()
     }
 
     /// The address to hand `stockpot drop --endpoint`: only one typed in the
     /// screen. The command finds the other two by itself.
-    pub fn to_pass(&self) -> Option<&str> {
+    pub(super) fn to_pass(&self) -> Option<&str> {
         (self.said == Said::Typed).then_some(self.url.as_str())
     }
 }
 
 /// Where the tab reads from.
 #[derive(Debug, Clone)]
-pub struct Source {
+pub(super) struct Source {
     /// The server's data folder on this machine, when a home is known.
     pub data_dir: Option<PathBuf>,
     /// Where drops sent from here go.
@@ -113,7 +113,7 @@ pub struct Source {
 
 impl Source {
     /// This machine's queue, the environment's endpoint and the wall clock.
-    pub fn real() -> Self {
+    pub(super) fn real() -> Self {
         let set = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
         Self {
             data_dir: serve::paths::default_data_dir(),
@@ -127,7 +127,7 @@ impl Source {
 
 /// Whether anything listens at one of `addrs`. Only this machine's own
 /// addresses are knocked on, and nothing is said once the door opens.
-pub fn answers(addrs: &[SocketAddr]) -> bool {
+pub(super) fn answers(addrs: &[SocketAddr]) -> bool {
     addrs
         .iter()
         .filter(|addr| addr.ip().is_loopback())
@@ -137,7 +137,7 @@ pub fn answers(addrs: &[SocketAddr]) -> bool {
 /// One drop in the queue, ready to draw: everything a sender wrote is
 /// already plain text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Queued {
+pub(super) struct Queued {
     /// Its id.
     pub id: String,
     /// The name it is signed with; none when it is anonymous.
@@ -158,7 +158,7 @@ pub struct Queued {
 
 impl Queued {
     /// The drop in `entry`, made safe to draw.
-    pub fn of(entry: &Entry, dead: bool) -> Self {
+    pub(super) fn of(entry: &Entry, dead: bool) -> Self {
         let payload = &entry.payload;
         Self {
             id: plain(&payload.id),
@@ -178,35 +178,35 @@ impl Queued {
     }
 
     /// Who sent it, for a person to read.
-    pub fn who(&self) -> &str {
+    pub(super) fn who(&self) -> &str {
         self.from.as_deref().unwrap_or("anonymous")
     }
 
     /// The first line of the message that says anything.
-    pub fn opening(&self) -> &str {
+    pub(super) fn opening(&self) -> &str {
         self.message.iter().map(|line| line.trim()).find(|line| !line.is_empty()).unwrap_or("")
     }
 
     /// The message as text to copy.
-    pub fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         self.message.join("\n")
     }
 
     /// How many seconds ago it came in, as of `now`.
-    pub fn age(&self, now: u64) -> Option<u64> {
+    pub(super) fn age(&self, now: u64) -> Option<u64> {
         let at = u64::try_from(self.at?).ok()?;
         Some(now.saturating_sub(at))
     }
 
     /// How many seconds until the server tries it again; none when it is due.
-    pub fn held_for(&self, now: u64) -> Option<u64> {
+    pub(super) fn held_for(&self, now: u64) -> Option<u64> {
         self.not_before.checked_sub(now).filter(|left| *left > 0 && !self.dead)
     }
 }
 
 /// One look at the queue and at the door.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Seen {
+pub(super) struct Seen {
     /// Whether the server's folder is there: one has run on this machine.
     pub served: bool,
     /// Every drop it holds, newest first, the ones given up on among them.
@@ -220,18 +220,18 @@ pub struct Seen {
 
 impl Seen {
     /// How many drops wait.
-    pub fn waiting(&self) -> usize {
+    pub(super) fn waiting(&self) -> usize {
         self.drops.iter().filter(|drop| !drop.dead).count()
     }
 
     /// How many were given up on.
-    pub fn dead(&self) -> usize {
+    pub(super) fn dead(&self) -> usize {
         self.drops.iter().filter(|drop| drop.dead).count()
     }
 
     /// What is known of the door drops go through, and how good that news
     /// is. Only a door on this machine is ever knocked on.
-    pub fn door(&self, endpoint: &Endpoint) -> (String, Tone) {
+    pub(super) fn door(&self, endpoint: &Endpoint) -> (String, Tone) {
         let host = endpoint.host();
         match self.answering {
             Some(true) => (format!("● the server answers on {host}"), Tone::Good),
@@ -242,15 +242,15 @@ impl Seen {
 
     /// Whether there is a dead drop to speak of: a server ran here, one
     /// answers here, or the environment names one somewhere.
-    pub fn set_up(&self, endpoint: &Endpoint) -> bool {
+    pub(super) fn set_up(&self, endpoint: &Endpoint) -> bool {
         self.served || endpoint.said == Said::Environment || self.answering == Some(true)
     }
 }
 
 /// Reads the queue and knocks where drops go. Nothing is created or changed.
-pub fn look(source: &Source) -> Seen {
+pub(super) fn look(source: &Source) -> Seen {
     let dir = source.data_dir.as_deref().filter(|dir| dir.is_dir());
-    let listing = dir.map(|dir| Queue::at(dir).look()).unwrap_or_default();
+    let listing = dir.map_or_default(|dir| Queue::at(dir).look());
     let mut drops: Vec<Queued> = listing
         .waiting
         .iter()
@@ -269,7 +269,7 @@ pub fn look(source: &Source) -> Seen {
 }
 
 #[cfg(test)]
-pub mod testing {
+pub(super) mod testing {
     //! A server's folder in a temporary directory, for the tab's tests.
 
     use serve::dropbox::schema::Payload;
@@ -278,11 +278,11 @@ pub mod testing {
     use super::*;
 
     /// The moment the tests happen at: 2026-05-25 15:00:00 UTC.
-    pub const NOW: u64 = 1_779_721_200;
+    pub(crate) const NOW: u64 = 1_779_721_200;
 
     /// A source over a temporary directory with no server's folder in it:
     /// nothing answers, nothing is named.
-    pub fn source() -> (TempDir, Source) {
+    pub(crate) fn source() -> (TempDir, Source) {
         let dir = tempfile::tempdir().unwrap();
         let source = Source {
             data_dir: Some(dir.path().join("serve")),
@@ -295,8 +295,9 @@ pub mod testing {
     }
 
     /// An entry that came in `minutes` before [`NOW`].
-    pub fn entry(id: &str, minutes: u64, alias: Option<&str>, message: &str) -> Entry {
-        let at = jiff::Timestamp::from_second(i64::try_from(NOW - minutes * 60).unwrap()).unwrap();
+    pub(crate) fn entry(id: &str, minutes: u64, alias: Option<&str>, message: &str) -> Entry {
+        let then = minutes.checked_mul(60).and_then(|seconds| NOW.checked_sub(seconds)).unwrap();
+        let at = jiff::Timestamp::from_second(i64::try_from(then).unwrap()).unwrap();
         Entry::new(Payload {
             id: id.to_owned(),
             ts: at.strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
@@ -308,7 +309,7 @@ pub mod testing {
 
     /// Makes the server's folder with `waiting` in its queue and `dead` in
     /// its dead letters.
-    pub fn serve(source: &Source, waiting: &[Entry], dead: &[Entry]) {
+    pub(crate) fn serve(source: &Source, waiting: &[Entry], dead: &[Entry]) {
         let queue = Queue::open(source.data_dir.as_deref().unwrap()).unwrap();
         for entry in waiting {
             queue.put(entry).unwrap();

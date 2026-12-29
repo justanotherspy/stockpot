@@ -8,11 +8,16 @@ mod common;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
 };
 
 use common::write_script;
 use tempfile::TempDir;
+
+/// Everything a command printed: what went to stdout, then what went to stderr.
+fn printed(output: &Output) -> String {
+    [String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)].concat()
+}
 
 /// Says what is installed, and notes every install it is asked for.
 const CARGO: &str = r#"#!/bin/sh
@@ -74,9 +79,8 @@ fn run_from(dir: &Path, home: &Path, module: &str) -> (Option<i32>, String, Stri
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     let installs = fs::read_to_string(home.join("installs")).unwrap_or_default();
-    (output.status.code(), text.into_owned(), installs)
+    (output.status.code(), printed(&output), installs)
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -255,8 +259,7 @@ fn run_bare(
         command.env("DEVUP_INSTALL", "1");
     }
     let output = command.output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    (output.status.code(), text.into_owned())
+    (output.status.code(), printed(&output))
 }
 
 /// Every script that can put its tool in place does so only when it is told
@@ -445,8 +448,7 @@ fn with_lib(home: &Path, lines: &str) -> (bool, String) {
         .current_dir(home)
         .output()
         .unwrap();
-    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    (output.status.success(), text.into_owned())
+    (output.status.success(), printed(&output))
 }
 
 #[test]

@@ -37,10 +37,10 @@ Then restart Claude Code. Your options stay as they were. The corner shows the s
 Put the binary on your `PATH`:
 
 ```
-brew install --cask justanotherspy/tap/stockpot
+cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot
 ```
 
-With a Rust nightly, `cargo install --locked --git https://github.com/justanotherspy/stockpot stockpot` builds the same thing. Then open `/stockpot` and press **Look again**, or start a new session. Outside Claude Code, `stockpot` in a terminal opens a screen of its own with a tab for every tool. For CI, the binary uses `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` sign-in.
+That builds it from source, and stable Rust is enough. Once there is a release, `brew install --cask justanotherspy/tap/stockpot` brings a prebuilt binary for Linux. Then open `/stockpot` and press **Look again**, or start a new session. Outside Claude Code, `stockpot` in a terminal opens a screen of its own with a tab for every tool. For CI, the binary uses `GITHUB_TOKEN`, `GH_TOKEN` or your `gh` sign-in.
 
 If you use the `garlic` or `shuck` plugins, turn them off: this one does their work, and with both you get two bands and two monitors. If you ran `stockpot setup` before, run it again, and it takes out the hooks that this plugin now brings.
 

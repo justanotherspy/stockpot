@@ -1,10 +1,12 @@
 //! A small HTTP server on a local port that plays GitHub in tests: the
 //! tests of this crate and of whatever is built on [`crate::gh::Client`].
+//!
 //! Point a client at it with [`crate::gh::Client::with_base`]. It answers
 //! one request a connection and remembers every request it saw, so a test
 //! can say what was sent, and above all what was not.
 
 use std::{
+    fmt::Write as _,
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{TcpListener, TcpStream},
     sync::{Arc, Mutex, PoisonError},
@@ -155,10 +157,10 @@ pub fn serve(route: impl Fn(&Seen, &str) -> Reply + Send + 'static) -> std::io::
             // A 204 has no body and no length, as GitHub sends it.
             let mut out = format!("HTTP/1.1 {} X\r\nConnection: close\r\n", reply.status);
             if reply.status != 204 {
-                out.push_str(&format!("Content-Length: {}\r\n", reply.body.len()));
+                let _ = write!(out, "Content-Length: {}\r\n", reply.body.len());
             }
             for (name, value) in &reply.headers {
-                out.push_str(&format!("{name}: {value}\r\n"));
+                let _ = write!(out, "{name}: {value}\r\n");
             }
             let body = if reply.status == 204 { "" } else { reply.body.as_str() };
             // One write: an answer sent in pieces waits about 40 ms for the

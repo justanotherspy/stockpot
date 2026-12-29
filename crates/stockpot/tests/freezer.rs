@@ -162,8 +162,9 @@ fn feed(mut command: Command, input: &str) -> Ran {
     // A program that needs no input may be gone already.
     let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     let Output { status, stdout, stderr } = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&stdout) + String::from_utf8_lossy(&stderr);
-    Ran { ok: status.success(), text: text.into_owned() }
+    let mut text = String::from_utf8_lossy(&stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&stderr));
+    Ran { ok: status.success(), text }
 }
 
 /// Everything under `dir`: mode, and the contents or where a link leads.
@@ -893,7 +894,7 @@ fn the_stove_shows_updates_and_installs_none() {
     world.power(true, 90);
     assert_eq!(tree(&world.home()), before);
     assert!(world.run(&["stove", "--apply"], "y\ny\ny\n").bad().contains("terminal"));
-    assert!(installed(&world).is_empty());
+    assert_eq!(installed(&world), Vec::<String>::new());
 }
 
 #[test]
@@ -923,7 +924,7 @@ fn firmware_waits_for_power_a_backup_and_a_yes() {
         assert!(said.contains("passphrase") && said.contains("nothing was changed"), "{said}");
     }
     assert!(world.typed("stove --apply --word please engine", "y\n").bad().contains("is not it"));
-    assert!(installed(&world).is_empty());
+    assert_eq!(installed(&world), Vec::<String>::new());
 
     // Two on offer, one named.
     let said = world.typed("stove --apply engine", "y\nflash\n").good();
@@ -958,7 +959,7 @@ fn in_wsl_the_stove_and_the_backup_say_where_they_are() {
     };
     assert!(run(&["stove"]).good().contains("Windows updates the firmware"));
     assert!(run(&["stove", "--apply"]).bad().contains("Windows updates the firmware"));
-    assert!(installed(&world).is_empty());
+    assert_eq!(installed(&world), Vec::<String>::new());
     let said = run(&["freeze", "--to", "~/back"]).good();
     assert!(said.contains("a file on the Windows drive"), "{said}");
     assert!(!world.run(&["freeze", "--to", "~/back"], "").good().contains("Windows"));
@@ -978,7 +979,7 @@ fn on_a_mac_the_library_is_taken_in_parts_and_the_stove_stays_off() {
     };
     assert!(run(&["stove"], "").good().contains("Software Update"));
     assert!(run(&["stove", "--apply"], "").bad().contains("Software Update"));
-    assert!(installed(&world).is_empty());
+    assert_eq!(installed(&world), Vec::<String>::new());
 
     world.tool("brew", "echo \"$*\" >> \"$HOME/../brew.log\"; echo 'brew \"jq\"'");
     world.write("Library/Preferences/com.example.app.plist", "set", 0o600);
@@ -1053,5 +1054,5 @@ fn restock_mentions_firmware_and_the_backup_and_touches_neither() {
     world.freeze(&["--groups", "documents,config"]).good();
     let said = restock("");
     assert!(said.contains("backup    checked just now\n"), "{said}");
-    assert!(installed(&world).is_empty());
+    assert_eq!(installed(&world), Vec::<String>::new());
 }

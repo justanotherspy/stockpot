@@ -13,12 +13,12 @@ use ratatui::{
 
 use super::text::{cells, clip, fold};
 use crate::{
-    theme,
+    num, theme,
     ui::view::{Risk, Tone},
 };
 
 /// The colour a tone is drawn in.
-pub fn tone(tone: Tone) -> Color {
+pub(crate) fn tone(tone: Tone) -> Color {
     match tone {
         Tone::Plain => theme::muted(),
         Tone::Good => theme::good(),
@@ -28,7 +28,7 @@ pub fn tone(tone: Tone) -> Color {
 }
 
 /// The mark in front of something with a tone.
-pub const fn mark(tone: Tone) -> &'static str {
+pub(crate) const fn mark(tone: Tone) -> &'static str {
     match tone {
         Tone::Plain => "·",
         Tone::Good => "✓",
@@ -38,7 +38,7 @@ pub const fn mark(tone: Tone) -> &'static str {
 }
 
 /// The colour that says how much is at stake.
-pub fn risk(risk: Risk) -> Color {
+pub(crate) fn risk(risk: Risk) -> Color {
     match risk {
         Risk::Reads => theme::good(),
         Risk::Changes => theme::wait(),
@@ -47,49 +47,49 @@ pub fn risk(risk: Risk) -> Color {
 }
 
 /// Text in the ordinary colour.
-pub fn plain(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn plain(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::text()))
 }
 
 /// Text that matters.
-pub fn strong(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn strong(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::text()).add_modifier(Modifier::BOLD))
 }
 
 /// Text that explains.
-pub fn muted(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn muted(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::muted()))
 }
 
 /// Text that is barely there: rules, placeholders.
-pub fn faint(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn faint(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::faint()))
 }
 
 /// Text in the tab's own colour.
-pub fn accent(text: impl Into<String>) -> Span<'static> {
+pub(crate) fn accent(text: impl Into<String>) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(theme::accent()).add_modifier(Modifier::BOLD))
 }
 
 /// Text in a tone's colour.
-pub fn toned(text: impl Into<String>, of: Tone) -> Span<'static> {
+pub(crate) fn toned(text: impl Into<String>, of: Tone) -> Span<'static> {
     Span::styled(text.into(), Style::new().fg(tone(of)))
 }
 
 /// A key as it is shown wherever a key is named.
-pub fn key(name: &str) -> Span<'static> {
+pub(crate) fn key(name: &str) -> Span<'static> {
     Span::styled(name.to_owned(), Style::new().fg(theme::accent()).add_modifier(Modifier::BOLD))
 }
 
 /// A small label on a coloured ground.
-pub fn chip(text: &str, of: Tone) -> Span<'static> {
+pub(crate) fn chip(text: &str, of: Tone) -> Span<'static> {
     let ground = if of == Tone::Plain { theme::faint() } else { tone(of) };
     let ink = if of == Tone::Plain { theme::text() } else { theme::back() };
     Span::styled(format!(" {text} "), Style::new().fg(ink).bg(ground).add_modifier(Modifier::BOLD))
 }
 
 /// A rounded box with a title, for one part of a page.
-pub fn panel(title: &str) -> Block<'static> {
+pub(crate) fn panel(title: &str) -> Block<'static> {
     let block = Block::new()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -110,69 +110,73 @@ pub fn panel(title: &str) -> Block<'static> {
 }
 
 /// A box like [`panel`] whose border says it has the keys.
-pub fn panel_on(title: &str, focus: bool) -> Block<'static> {
+pub(crate) fn panel_on(title: &str, focus: bool) -> Block<'static> {
     let colour = if focus { theme::accent() } else { theme::faint() };
     panel(title).border_style(Style::new().fg(colour))
 }
 
 /// A frame that turns, for something under way.
-pub fn spinner(clock: Duration) -> &'static str {
+pub(crate) fn spinner(clock: Duration) -> &'static str {
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    let at = usize::try_from(clock.as_millis() / 90).unwrap_or(0) % FRAMES.len();
+    let turns = usize::try_from(clock.as_millis() / 90).unwrap_or(0);
+    let at = turns.checked_rem(FRAMES.len()).unwrap_or(0);
     FRAMES.get(at).copied().unwrap_or("⠋")
 }
 
 /// A bar `width` cells long, `share` of it filled.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "cells on a screen"
-)]
-pub fn bar(width: usize, share: f64, colour: Color) -> Vec<Span<'static>> {
+pub(crate) fn bar(width: usize, share: f64, colour: Color) -> Vec<Span<'static>> {
     let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
-    let full = ((width as f64) * share).round() as usize;
+    let full = num::f64_to_usize((num::usize_to_f64(width) * share).round());
     let full = full.min(width);
     vec![
         Span::styled("█".repeat(full), Style::new().fg(colour)),
-        Span::styled("░".repeat(width - full), Style::new().fg(theme::faint())),
+        Span::styled("░".repeat(width.saturating_sub(full)), Style::new().fg(theme::faint())),
     ]
 }
 
 /// A rectangle of at most `width` by `height` in the middle of `area`.
-pub fn centred(area: Rect, width: u16, height: u16) -> Rect {
+pub(crate) fn centred(area: Rect, width: u16, height: u16) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     Rect {
-        x: area.x + (area.width - width) / 2,
-        y: area.y + (area.height - height) / 2,
+        x: area.x.saturating_add(area.width.saturating_sub(width) / 2),
+        y: area.y.saturating_add(area.height.saturating_sub(height) / 2),
         width,
         height,
     }
 }
 
 /// `area` without `by` cells at its left and right.
-pub fn inset(area: Rect, by: u16) -> Rect {
+pub(crate) fn inset(area: Rect, by: u16) -> Rect {
     let by = by.min(area.width / 2);
-    Rect { x: area.x + by, width: area.width - by * 2, ..area }
+    Rect {
+        x: area.x.saturating_add(by),
+        width: area.width.saturating_sub(by.saturating_mul(2)),
+        ..area
+    }
 }
 
 /// The first `height` lines of `area`, and what is left under them.
-pub fn top(area: Rect, height: u16) -> (Rect, Rect) {
+pub(crate) fn top(area: Rect, height: u16) -> (Rect, Rect) {
     let height = height.min(area.height);
-    (Rect { height, ..area }, Rect { y: area.y + height, height: area.height - height, ..area })
+    let under = Rect {
+        y: area.y.saturating_add(height),
+        height: area.height.saturating_sub(height),
+        ..area
+    };
+    (Rect { height, ..area }, under)
 }
 
 /// What is left of `area` above its last `height` lines, and those lines.
-pub fn bottom(area: Rect, height: u16) -> (Rect, Rect) {
+pub(crate) fn bottom(area: Rect, height: u16) -> (Rect, Rect) {
     let height = height.min(area.height);
-    let rest = area.height - height;
-    (Rect { height: rest, ..area }, Rect { y: area.y + rest, height, ..area })
+    let rest = area.height.saturating_sub(height);
+    (Rect { height: rest, ..area }, Rect { y: area.y.saturating_add(rest), height, ..area })
 }
 
 /// A page with nothing on it yet: a title, a few lines saying why and what
 /// to press, in the middle.
-pub fn empty(f: &mut Frame<'_>, area: Rect, title: &str, why: &str) {
+pub(crate) fn empty(f: &mut Frame<'_>, area: Rect, title: &str, why: &str) {
     let width = usize::from(area.width.saturating_sub(4)).clamp(1, 64);
     let mut lines = vec![Line::from(strong(title)), Line::default()];
     lines.extend(fold(why, width).into_iter().map(|row| Line::from(muted(row))));
@@ -183,7 +187,7 @@ pub fn empty(f: &mut Frame<'_>, area: Rect, title: &str, why: &str) {
 }
 
 /// Something under way, in the middle of a page.
-pub fn waiting(f: &mut Frame<'_>, area: Rect, what: &str, clock: Duration) {
+pub(crate) fn waiting(f: &mut Frame<'_>, area: Rect, what: &str, clock: Duration) {
     let line = Line::from(vec![accent(spinner(clock)), Span::raw(" "), muted(what.to_owned())]);
     let place = centred(area, area.width, 1);
     f.render_widget(Paragraph::new(line).alignment(Alignment::Center), place);
@@ -191,7 +195,7 @@ pub fn waiting(f: &mut Frame<'_>, area: Rect, what: &str, clock: Duration) {
 
 /// One row of a list: a mark, a name, what there is to say about it, and
 /// something at the right edge. The row the cursor is on is lit.
-pub struct Row<'a> {
+pub(crate) struct Row<'a> {
     /// The mark at the left: a check, a box, a dot.
     pub mark: Span<'static>,
     /// What it is.
@@ -208,16 +212,17 @@ pub struct Row<'a> {
 
 impl Row<'_> {
     /// The row as a line `width` cells wide.
-    pub fn line(self, width: usize) -> Line<'static> {
+    pub(crate) fn line(self, width: usize) -> Line<'static> {
         let ground = if self.picked { theme::picked() } else { theme::back() };
         let pointer = if self.picked { accent("▌") } else { Span::raw(" ") };
         let name_width = if self.name_width == 0 { cells(self.name) } else { self.name_width };
         let right = cells(self.right.content.as_ref());
-        let fixed = 1 + cells(self.mark.content.as_ref()) + 1 + right + 2;
+        // The pointer, the mark, a space, what is at the right and the two spaces after it.
+        let fixed = cells(self.mark.content.as_ref()).saturating_add(right).saturating_add(4);
         let room = width.saturating_sub(fixed);
         let name = clip(self.name, name_width.min(room));
         let name_cells = cells(&name).max(name_width.min(room));
-        let left = room.saturating_sub(name_cells + 2);
+        let left = room.saturating_sub(name_cells.saturating_add(2));
         let detail = if left > 3 { clip(self.detail, left) } else { String::new() };
         let gap = room.saturating_sub(name_cells).saturating_sub(cells(&detail));
         let name_style = if self.picked {
@@ -231,7 +236,7 @@ impl Row<'_> {
             self.mark,
             Span::raw(" "),
             Span::styled(name, name_style),
-            Span::raw(" ".repeat(pad + if detail.is_empty() { 0 } else { 2 })),
+            Span::raw(" ".repeat(pad.saturating_add(if detail.is_empty() { 0 } else { 2 }))),
             muted(detail.clone()),
             Span::raw(" ".repeat(gap.saturating_sub(if detail.is_empty() { 0 } else { 2 }))),
             self.right,
@@ -242,7 +247,7 @@ impl Row<'_> {
 }
 
 /// A heading inside a list or a page.
-pub fn heading(text: &str) -> Line<'static> {
+pub(crate) fn heading(text: &str) -> Line<'static> {
     Line::from(Span::styled(
         text.to_uppercase(),
         Style::new().fg(theme::muted()).add_modifier(Modifier::BOLD),
@@ -250,7 +255,7 @@ pub fn heading(text: &str) -> Line<'static> {
 }
 
 /// `name  value` with the names in one column.
-pub fn fact(name: &str, value: impl Into<String>, name_width: usize) -> Line<'static> {
+pub(crate) fn fact(name: &str, value: impl Into<String>, name_width: usize) -> Line<'static> {
     Line::from(vec![muted(format!("{name:<name_width$}  ")), plain(value)])
 }
 

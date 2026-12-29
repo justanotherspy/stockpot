@@ -1,7 +1,8 @@
-//! Pull requests skim will not plan a merge for, by rule. The rules are
-//! data: a few are built in (`holds.json`, next to this file) and the
-//! person adds their own in skim's config file. A rule holds a pull request
-//! when every condition it has matches.
+//! Pull requests skim will not plan a merge for, by rule.
+//!
+//! The rules are data: a few are built in (`holds.json`, next to this file)
+//! and the person adds their own in skim's config file. A rule holds a pull
+//! request when every condition it has matches.
 
 use std::path::{Path, PathBuf};
 
@@ -117,13 +118,12 @@ impl Holds {
             hold: Vec<HoldRule>,
         }
         let seed: Seed = serde_json::from_str(SEEDED).wrap_err("read the built-in hold rules")?;
-        let mut rules: Vec<HoldRule> = seed
+        let rules = seed
             .hold
             .into_iter()
             .filter(|built_in| !own.iter().any(|r| r.name == built_in.name))
-            .collect();
-        rules.extend(own.iter().cloned());
-        let compiled = rules.into_iter().filter(|r| !r.off).map(|rule| {
+            .chain(own.iter().cloned());
+        let compiled = rules.filter(|r| !r.off).map(|rule| {
             if rule.name.is_empty() || rule.why.is_empty() {
                 bail!("a hold rule needs a name and a why: {}", serde_json::to_string(&rule)?);
             }

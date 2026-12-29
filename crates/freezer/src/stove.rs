@@ -287,7 +287,7 @@ fn backed_up(home: &Home, backup: Standing) -> Result<bool> {
 fn install(updates: &[Update]) -> Result<()> {
     let fwupd = on_path(FWUPD).ok_or_else(|| eyre!("fwupdmgr is no longer installed"))?;
     let mut failed = Vec::new();
-    let mut done = 0;
+    let mut done = 0_i32;
     for update in updates {
         say(format_args!("\n{} {} -> {}", update.name, update.current, update.new));
         let status =
@@ -295,7 +295,7 @@ fn install(updates: &[Update]) -> Result<()> {
                 .status()
                 .wrap_err("running fwupdmgr")?;
         match status.code() {
-            Some(0) => done += 1,
+            Some(0) => done = done.saturating_add(1),
             Some(NOTHING) => say("fwupd had nothing to do here."),
             _ => failed.push(update.name.as_str()),
         }
@@ -396,6 +396,8 @@ struct Listing {
     devices: Vec<Device>,
 }
 
+// The fields are the keys of fwupd's JSON.
+#[allow(clippy::struct_field_names)]
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Device {
@@ -757,7 +759,7 @@ MAKER 123
         let refuses = fwupd(tmp.path(), "echo 'no \x1b[2Jdaemon' >&2; exit 1");
         let said = pending(&refuses, None).unwrap_err();
         assert_eq!(format!("{said:#}"), "fwupd cannot say what is waiting: no [2Jdaemon");
-        assert!(pending(&fwupd(tmp.path(), "exit 2"), None).unwrap().is_empty());
+        assert_eq!(pending(&fwupd(tmp.path(), "exit 2"), None).unwrap(), Vec::<Update>::new());
     }
 
     #[test]

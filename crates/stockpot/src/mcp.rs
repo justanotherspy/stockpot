@@ -18,7 +18,7 @@ use crate::snapshot;
 const PROTOCOLS: [&str; 2] = ["2025-11-25", "2025-06-18"];
 
 /// Serve until stdin closes.
-pub fn run() -> Result<()> {
+pub(crate) fn run() -> Result<()> {
     let mut out = std::io::stdout().lock();
     // By bytes: one bad character spoils one message, not the session.
     for line in std::io::stdin().lock().split(b'\n') {
@@ -229,17 +229,17 @@ fn call(name: &str, args: &Value) -> Option<Result<String>> {
 mod tests {
     use super::*;
 
-    fn ask(message: Value) -> Value {
+    fn ask(message: &Value) -> Value {
         answer(&message.to_string()).unwrap()
     }
 
     #[test]
     fn it_introduces_itself_in_the_version_asked_for() {
-        let r = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        let r = ask(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18"}}));
         assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(r["result"]["serverInfo"]["name"], "stockpot");
-        let r = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        let r = ask(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "1999-01-01"}}));
         assert_eq!(r["result"]["protocolVersion"], PROTOCOLS[0]);
     }
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_missing_argument_is_a_tool_error_and_not_a_crash() {
-        let r = ask(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        let r = ask(&json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": "pin_action", "arguments": {}}}));
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(r["id"], 7);
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn an_argument_of_the_wrong_type_is_an_error_and_never_a_default() {
         let call = |name: &str, arguments: Value| {
-            ask(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            ask(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                 "params": {"name": name, "arguments": arguments}}))
         };
         // Would have gone to the network although asked not to.
@@ -296,7 +296,7 @@ mod tests {
     fn notifications_get_no_reply_and_junk_gets_an_error() {
         assert!(answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         assert_eq!(answer("{").unwrap()["error"]["code"], -32700);
-        let r = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}));
+        let r = ask(&json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}));
         assert_eq!(r["error"]["code"], -32601);
     }
 }

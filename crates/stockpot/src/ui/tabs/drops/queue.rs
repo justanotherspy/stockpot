@@ -84,8 +84,8 @@ fn row(drop: &Queued, picked: bool, now: u64, width: usize) -> Line<'static> {
     };
     // The kit's row lets a long detail run up against what is at the right
     // edge, so the opening is cut two cells short of it here.
-    let taken = 3 + cells(right.content.as_ref()) + 2 + NAMES + 2;
-    let opening = clip(drop.opening(), width.saturating_sub(taken + 2));
+    let taken = 3_usize.saturating_add(cells(right.content.as_ref())).saturating_add(2 + NAMES + 2);
+    let opening = clip(drop.opening(), width.saturating_sub(taken.saturating_add(2)));
     Row { mark, name: drop.who(), detail: &opening, right, picked, name_width: NAMES }.line(width)
 }
 
@@ -157,7 +157,7 @@ fn copied(drop: &Queued) -> Act {
 }
 
 /// What waits on this machine.
-pub struct QueuePage {
+pub(super) struct QueuePage {
     source: Source,
     watch: Watch<Seen>,
     rows: Rows,
@@ -167,7 +167,7 @@ pub struct QueuePage {
 
 impl QueuePage {
     /// The page over `source`.
-    pub fn new(source: Source) -> Self {
+    pub(super) fn new(source: Source) -> Self {
         let from = source.clone();
         Self {
             source,
@@ -267,7 +267,7 @@ impl View for QueuePage {
         let area = inset(area, 1);
         let width = usize::from(area.width);
         // A pane with room to spare starts one line down, as the Time pages do.
-        let roomy = usize::from(area.height) > seen.drops.len() + AIR;
+        let roomy = usize::from(area.height) > seen.drops.len().saturating_add(AIR);
         let (_, area) = top(area, u16::from(roomy));
 
         let (head, body) = top(area, 2);
@@ -302,10 +302,11 @@ impl View for QueuePage {
             .flat_map(|words_of| fold(words_of, words))
             .map(|row| Line::from(vec![Span::raw("  "), muted(clip(&row, words))]))
             .collect();
-        let spare = usize::from(body.height).saturating_sub(seen.drops.len().min(3) + 1);
+        let spare =
+            usize::from(body.height).saturating_sub(seen.drops.len().min(3).saturating_add(1));
         let foot_height = foot_lines.len().min(spare).min(4);
         // The words go right under the list, not at the far end of the pane.
-        let kept = if foot_height > 0 { foot_height + 1 } else { 0 };
+        let kept = if foot_height > 0 { foot_height.saturating_add(1) } else { 0 };
         let room = usize::from(body.height).saturating_sub(kept).min(seen.drops.len());
         let (list, under) = top(body, u16::try_from(room).unwrap_or(0));
         let window = self.rows.window(usize::from(list.height));
@@ -465,7 +466,7 @@ fn letter(drop: &Queued, seen_stuck: bool, now: u64, width: usize) -> Vec<Line<'
 }
 
 /// One drop, opened to read.
-pub struct Letter {
+pub(super) struct Letter {
     drop: Queued,
     /// Whether a running server has left it untried for too long.
     stuck: bool,
@@ -481,7 +482,7 @@ impl Letter {
     const WIDTH: u16 = 80;
 
     /// The page for `drop`, as of `now` (Unix seconds).
-    pub fn new(drop: Queued, stuck: bool, now: u64) -> Self {
+    pub(super) fn new(drop: Queued, stuck: bool, now: u64) -> Self {
         let pager = Pager::new(letter(&drop, stuck, now, usize::from(Self::WIDTH)));
         Self { drop, stuck, now, pager, width: Self::WIDTH }
     }

@@ -34,6 +34,7 @@ pub struct Place {
 impl Place {
     /// This machine, from the real environment: `SOUS_SEED` or the machine's
     /// id, and `XDG_CONFIG_HOME` or `HOME`.
+    #[must_use]
     pub fn here() -> Self {
         Self { seed: Seed::here(), file: prefs::file(&|name| std::env::var(name).ok()) }
     }
@@ -87,17 +88,20 @@ pub struct Today {
 
 impl Today {
     /// Now, by the machine's clock and time zone.
+    #[must_use]
     pub fn now() -> Self {
         let now = Zoned::now();
         Self { date: now.date(), hour: u8::try_from(now.hour()).unwrap_or(0) }
     }
 
     /// A moment of the caller's choosing.
+    #[must_use]
     pub const fn at(date: Date, hour: u8) -> Self {
         Self { date, hour }
     }
 
     /// The date as a count of days, which is all a line is picked by.
+    #[must_use]
     pub fn day(&self) -> i64 {
         days_between(Date::constant(1970, 1, 1), self.date)
     }
@@ -142,11 +146,12 @@ impl Sous {
     /// The sous of `place`: one small file read, and never an error. A file
     /// that is missing or broken gives the sous as it was born.
     pub fn load(place: &Place) -> Self {
-        let prefs = place.file.as_deref().map(Prefs::read).unwrap_or_default();
+        let prefs = place.file.as_deref().map_or_default(Prefs::read);
         Self::of(place.seed, prefs)
     }
 
     /// The sous a seed and a set of choices make.
+    #[must_use]
     pub fn of(seed: Seed, prefs: Prefs) -> Self {
         let traits = Traits::of(&seed);
         Self {
@@ -162,6 +167,7 @@ impl Sous {
     }
 
     /// The sprite: [`sprite::HEIGHT`] rows of [`sprite::WIDTH`] columns.
+    #[must_use]
     pub fn sprite(&self, frame: Frame) -> Drawing {
         let lines =
             sprite::sprite(self.traits.species, self.hat, self.eyes, frame, self.traits.copper);
@@ -169,6 +175,7 @@ impl Sous {
     }
 
     /// The face: one row of at most [`sprite::FACE_WIDTH`] columns.
+    #[must_use]
     pub fn face(&self, frame: Frame) -> Drawing {
         Drawing {
             lines: vec![sprite::face(self.traits.species, self.eyes, frame)],
@@ -177,34 +184,40 @@ impl Sous {
     }
 
     /// How it feels about the day it is told of.
+    #[must_use]
     pub fn mood(&self, facts: &Facts) -> Mood {
         Mood::of(facts)
     }
 
     /// What it has to say in `mood` at this time of `today`, in its own
     /// manner. Empty for a quiet sous. The same moment gives the same line.
+    #[must_use]
     pub fn line(&self, mood: Mood, today: &Today) -> &'static str {
         lines::line(&self.seed, self.manner, mood, today.day(), lines::turn(today.hour))
     }
 
     /// What it has to say about a `strain` on a session, picked as
     /// [`Sous::line`] picks one for a mood. Empty for a quiet sous.
+    #[must_use]
     pub fn said_of(&self, strain: Strain, today: &Today) -> &'static str {
         strain.line(&self.seed, self.manner, today.day(), lines::turn(today.hour))
     }
 
     /// What it makes of today's pot.
+    #[must_use]
     pub fn verdict(&self, today: &Today) -> &'static str {
         lines::verdict(&self.seed, today.day())
     }
 
     /// Which day together `today` is: 1 on its birthday, and 1 until a
     /// birthday is kept.
+    #[must_use]
     pub fn day(&self, today: &Today) -> i64 {
         self.born.map_or(1, |born| days_between(born, today.date).saturating_add(1).max(1))
     }
 
     /// Whether today is its birthday, a year or more on.
+    #[must_use]
     pub fn birthday(&self, today: &Today) -> bool {
         self.born.is_some_and(|born| {
             born.year() < today.date.year()
@@ -316,7 +329,7 @@ mod tests {
                 assert_eq!(line, sous.line(mood, &today));
                 assert!(lines::pool(*manner, mood).contains(&line) || line.is_empty());
             }
-            assert!(!sous.verdict(&today).is_empty());
+            assert_ne!(sous.verdict(&today), "");
         }
     }
 

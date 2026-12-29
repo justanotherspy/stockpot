@@ -40,7 +40,7 @@ const TICK: Duration = Duration::from_secs(1);
 const CACHE_PURGE_INTERVAL: SignedDuration = SignedDuration::from_secs(60 * 60);
 /// How old an entry has to be to be reclaimed. An event names a cached log's
 /// path and expects it to still be there when someone reads it.
-const CACHE_PURGE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const CACHE_PURGE_TTL: Duration = Duration::from_hours(24);
 
 /// Where the daemon's diagnostics go.
 #[derive(Clone, Default)]
@@ -61,8 +61,11 @@ impl Log {
     pub fn line(&self, message: &str) {
         if let Some(out) = &self.0 {
             let at = Zoned::now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
-            let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = writeln!(out, "{at} {}", one_line(message));
+            let _ = writeln!(
+                out.lock().unwrap_or_else(PoisonError::into_inner),
+                "{at} {}",
+                one_line(message)
+            );
         }
     }
 }
@@ -148,13 +151,21 @@ pub struct Daemon {
 }
 
 /// Runs a daemon in the default state directory until it is stopped or runs out
-/// of watches. Fails with [`server::AlreadyRunning`] when one is up already.
+/// of watches.
+///
+/// # Errors
+/// [`server::AlreadyRunning`] when one is up already, and otherwise when the
+/// state directory, the journal or the socket cannot be set up.
 pub fn run(opts: Options, client: Box<dyn GitHub>) -> Result<()> {
     Arc::new(Daemon::new(&crate::store::dir()?, opts, client)?).serve()
 }
 
 impl Daemon {
     /// Loads whatever a previous run left in `dir`.
+    ///
+    /// # Errors
+    /// When `dir` cannot be made, or the journal or the cursors in it cannot
+    /// be read. The other state files start empty when they cannot be.
     pub fn new(dir: &Path, mut opts: Options, client: Box<dyn GitHub>) -> Result<Self> {
         if opts.watch_ttl.is_zero() {
             opts.watch_ttl = DEFAULT_WATCH_TTL;
@@ -197,6 +208,10 @@ impl Daemon {
     /// Binds the socket, serves clients, and runs rounds until stopped. The
     /// rounds run on their own thread, so a stop is immediate even while one is
     /// waiting on the network.
+    ///
+    /// # Errors
+    /// [`server::AlreadyRunning`] when another daemon holds the socket, and
+    /// otherwise when the socket cannot be bound or the endpoint file written.
     pub fn serve(self: &Arc<Self>) -> Result<()> {
         let listener = server::listen(&self.paths.socket)?;
         let pid = std::process::id();
@@ -263,6 +278,8 @@ impl Daemon {
     /// One wake-up: re-read the watched trees, retire watches nobody is using,
     /// poll whatever is due, and keep the side files current. Asks the daemon to
     /// stop when nothing is left to watch and it was started on demand.
+    // The stop is decided and announced under one lock.
+    #[allow(clippy::significant_drop_tightening)]
     pub fn round(&self, now: Timestamp) {
         self.retarget(now);
         self.expire(now);
@@ -397,6 +414,8 @@ impl Daemon {
     }
 
     /// Changes a watch under the lock and journals the event that made, if any.
+    // The guard is in use to the last line, which journals under it.
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) fn update_watch(&self, id: &str, change: impl FnOnce(&mut Watch) -> Option<Event>) {
         let mut state = self.lock();
         let Some(watch) = state.watches.get_mut(id) else { return };
@@ -409,6 +428,8 @@ impl Daemon {
     }
 
     /// Retires watches that went the TTL without anyone asking.
+    // The watches go and their state is forgotten under one lock.
+    #[allow(clippy::significant_drop_tightening)]
     fn expire(&self, now: Timestamp) {
         let mut state = self.lock();
         let dropped = state.watches.expire(self.opts.watch_ttl, now);
@@ -455,6 +476,7 @@ impl Daemon {
             st.poked = false;
             out.insert(key, st.clone());
         }
+        drop(state);
         out.into_values().collect()
     }
 
@@ -464,6 +486,8 @@ impl Daemon {
     /// in the stored state: a poke that arrived mid-poll must not be pushed back
     /// to the round's own deadline, and reviews read since stay read. Events go
     /// first: that order can repeat one after a crash, the other would lose it.
+    // The guard is in use to the last line, which saves what it holds.
+    #[allow(clippy::significant_drop_tightening)]
     pub(crate) fn store(&self, mut st: PrState, events: Vec<Event>) {
         let mut state = self.lock();
         if state.stopping {

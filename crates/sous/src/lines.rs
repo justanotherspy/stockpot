@@ -10,6 +10,7 @@ use crate::{dress::Manner, mood::Mood, seed::Seed};
 pub const TURNS: u32 = 8;
 
 /// Which turn of the day an hour falls in.
+#[must_use]
 pub fn turn(hour: u8) -> u32 {
     (u32::from(hour) % 24) / (24 / TURNS)
 }
@@ -337,6 +338,7 @@ const VERDICTS: [&str; 12] = [
 ];
 
 /// The lines a manner has for a mood. A quiet sous has none.
+#[must_use]
 pub fn pool(manner: Manner, mood: Mood) -> &'static [&'static str] {
     let pools = match manner {
         Manner::Warm => &WARM,
@@ -361,12 +363,14 @@ pub(crate) fn nth(lines: &'static [&'static str], start: u64, turn: u32) -> &'st
 
 /// The line for a mood on `day` (any count of days will do) at `turn` of it.
 /// Empty for a quiet sous.
+#[must_use]
 pub fn line(seed: &Seed, manner: Manner, mood: Mood, day: i64, turn: u32) -> &'static str {
     let start = seed.dice(&format!("line:{day}:{}", mood.name())).roll();
     nth(pool(manner, mood), start, turn)
 }
 
 /// What it makes of today's pot: one verdict a day.
+#[must_use]
 pub fn verdict(seed: &Seed, day: i64) -> &'static str {
     nth(&VERDICTS, seed.dice(&format!("taste:{day}")).roll(), 0)
 }
@@ -387,7 +391,7 @@ mod tests {
     }
 
     fn sound(line: &str) {
-        assert!(!line.is_empty());
+        assert_ne!(line, "");
         assert!(cells(line) <= WIDEST, "too long: {line}");
         assert!(line.chars().all(|c| c == ' ' || c.is_ascii_graphic()), "not plain: {line}");
         assert!(!line.contains("--") && !line.contains("  "), "{line}");
@@ -400,10 +404,14 @@ mod tests {
         for (manner, mood) in spoken() {
             let lines = pool(manner, mood);
             assert!(lines.len() >= usize::try_from(TURNS).unwrap(), "{manner:?} {mood:?}");
-            lines.iter().for_each(|line| sound(line));
+            for line in lines {
+                sound(line);
+            }
             all.extend(lines);
         }
-        VERDICTS.iter().for_each(|line| sound(line));
+        for line in &VERDICTS {
+            sound(line);
+        }
         // No line is written twice, anywhere.
         for (at, line) in all.iter().enumerate() {
             assert!(!all.iter().skip(at + 1).any(|other| other == line), "twice: {line}");

@@ -13,7 +13,7 @@ use crate::ui::{
 };
 
 /// How wide the column of names is.
-pub const NAME: usize = 11;
+pub(crate) const NAME: usize = 11;
 
 /// The widest line the box of a question shows whole: it cuts a longer one
 /// short, and what is cut could be where the files go.
@@ -29,7 +29,8 @@ fn rows(text: &str, width: usize) -> Vec<String> {
         let mut piece = String::new();
         for letter in row.chars() {
             let mut buffer = [0; 4];
-            if !piece.is_empty() && cells(&piece) + cells(letter.encode_utf8(&mut buffer)) > width {
+            let wide = cells(letter.encode_utf8(&mut buffer));
+            if !piece.is_empty() && cells(&piece).saturating_add(wide) > width {
                 let (full, rest) = broken(&piece, width);
                 rows.push(full);
                 piece = rest;
@@ -45,7 +46,9 @@ fn rows(text: &str, width: usize) -> Vec<String> {
 /// `/`, when that leaves at least half the row filled, and nothing otherwise.
 fn broken(piece: &str, width: usize) -> (String, String) {
     match piece.rsplit_once('/') {
-        Some((head, tail)) if !tail.is_empty() && (cells(head) + 1) * 2 >= width => {
+        Some((head, tail))
+            if !tail.is_empty() && cells(head).saturating_add(1).saturating_mul(2) >= width =>
+        {
             (format!("{head}/"), tail.to_owned())
         }
         _ => (piece.to_owned(), String::new()),
@@ -54,7 +57,13 @@ fn broken(piece: &str, width: usize) -> (String, String) {
 
 /// `  name   value`, the value in the tone's colour and folded under itself
 /// to fit `width`, in at most `most` lines. What does not fit ends in a mark.
-pub fn told(name: &str, value: &str, tone: Tone, width: usize, most: usize) -> Vec<Line<'static>> {
+pub(crate) fn told(
+    name: &str,
+    value: &str,
+    tone: Tone,
+    width: usize,
+    most: usize,
+) -> Vec<Line<'static>> {
     let room = width.saturating_sub(NAME + 5);
     let all = rows(value, room);
     let cut = all.len() > most;
@@ -79,7 +88,7 @@ pub fn told(name: &str, value: &str, tone: Tone, width: usize, most: usize) -> V
 
 /// A sentence in the tone's colour, folded to `width` under the margin, in
 /// at most `most` lines.
-pub fn folded(text: &str, tone: Tone, width: usize, most: usize) -> Vec<Line<'static>> {
+pub(crate) fn folded(text: &str, tone: Tone, width: usize, most: usize) -> Vec<Line<'static>> {
     let all = rows(text, width.saturating_sub(4));
     let cut = all.len() > most;
     let mut lines: Vec<Line<'static>> = all
@@ -98,13 +107,13 @@ pub fn folded(text: &str, tone: Tone, width: usize, most: usize) -> Vec<Line<'st
 
 /// The lines of a question, folded so that its box shows all of each. What
 /// continues a line is set in by two spaces, under the line's own margin.
-pub fn asked(lines: &[String]) -> Vec<String> {
+pub(crate) fn asked(lines: &[String]) -> Vec<String> {
     lines
         .iter()
         .flat_map(|line| {
             let text = line.trim_start();
             let margin = " ".repeat(cells(line).saturating_sub(cells(text)));
-            let room = ASKED.saturating_sub(margin.len() + 2);
+            let room = ASKED.saturating_sub(margin.len().saturating_add(2));
             rows(text, room).into_iter().enumerate().map(move |(at, row)| {
                 let set_in = if at == 0 { "" } else { "  " };
                 format!("{margin}{set_in}{row}")
@@ -115,33 +124,33 @@ pub fn asked(lines: &[String]) -> Vec<String> {
 
 /// The lines of a question as one text, the folds taken out again.
 #[cfg(test)]
-pub fn unfolded(lines: &[String]) -> String {
+pub(crate) fn unfolded(lines: &[String]) -> String {
     lines.iter().map(|line| line.trim()).collect::<Vec<_>>().join(" ")
 }
 
 /// The text of a line, for a test to read.
 #[cfg(test)]
-pub fn text(line: &Line<'_>) -> String {
+pub(crate) fn text(line: &Line<'_>) -> String {
     line.spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
 /// Lets a page take in everything it asked for in the background.
 #[cfg(test)]
-pub fn settle(page: &mut dyn crate::ui::view::View, cx: &crate::ui::view::Cx<'_>) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+pub(crate) fn settle(page: &mut dyn crate::ui::view::View, cx: &crate::ui::view::Cx<'_>) {
+    let began = std::time::Instant::now();
     // Once more after the last answer: taking one in may ask for the next.
-    let mut quiet = 0;
+    let mut quiet = 0_u8;
     while quiet < 2 {
         page.tick(cx);
-        quiet = if page.busy() { 0 } else { quiet + 1 };
-        assert!(std::time::Instant::now() < until, "the page never settled");
+        quiet = if page.busy() { 0 } else { quiet.saturating_add(1) };
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "the page never settled");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
 /// What a page draws into a terminal of this size, as one string.
 #[cfg(test)]
-pub fn drawn(
+pub(crate) fn drawn(
     page: &mut dyn crate::ui::view::View,
     cx: &crate::ui::view::Cx<'_>,
     width: u16,
@@ -196,7 +205,7 @@ mod tests {
         );
         // No room at all is no panic.
         let _ = told("Where", "x", Tone::Plain, 0, 1);
-        assert!(told("Where", "x", Tone::Plain, 40, 0).is_empty());
+        assert_eq!(told("Where", "x", Tone::Plain, 40, 0), Vec::<Line<'_>>::new());
     }
 
     #[test]

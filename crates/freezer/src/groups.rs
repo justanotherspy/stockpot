@@ -291,9 +291,10 @@ fn tagged(dir: &Path) -> bool {
     if !tag.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         return false;
     }
+    let length = u64::try_from(SIGNATURE.len()).unwrap_or(u64::MAX);
     let mut start = Vec::new();
     File::open(tag)
-        .and_then(|file| file.take(SIGNATURE.len() as u64).read_to_end(&mut start))
+        .and_then(|file| file.take(length).read_to_end(&mut start))
         .is_ok_and(|_| start == SIGNATURE)
 }
 

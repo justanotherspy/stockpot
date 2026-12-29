@@ -19,10 +19,10 @@ use crate::ui::{
 };
 
 /// What can be installed, as a kind of plan.
-pub struct Install;
+pub(super) struct Install;
 
 /// The tools that are missing. Reads only.
-pub fn look() -> Look<Vec<InstallItem>> {
+pub(super) fn look() -> Look<Vec<InstallItem>> {
     if !devup::supported() {
         return Look::Elsewhere;
     }
@@ -143,7 +143,7 @@ fn extras(item: &InstallItem) -> Option<String> {
 }
 
 #[cfg(test)]
-pub mod tests {
+pub(super) mod tests {
     use ratatui::crossterm::event::KeyCode;
 
     use super::{
@@ -171,7 +171,7 @@ pub mod tests {
     }
 
     /// One that comes alone, one that brings others, and one that cannot be.
-    pub fn found() -> Vec<InstallItem> {
+    pub(crate) fn found() -> Vec<InstallItem> {
         vec![
             InstallItem { cannot: Some("wrong processor".to_owned()), ..item("helm", "") },
             item("claude", "its maker's own installer"),

@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -157,7 +158,7 @@ pub(crate) fn run(args: &Freeze, home: &Home) -> Result<()> {
     match looked.plan.blocked.first() {
         Some(why) => say(format_args!("\nNothing was changed, and --apply would stop: {why}.")),
         None => {
-            say(format_args!("\nNothing was changed. {} makes this backup.", looked.plan.command))
+            say(format_args!("\nNothing was changed. {} makes this backup.", looked.plan.command));
         }
     }
     Ok(())
@@ -361,7 +362,10 @@ fn show(plan: &BackupPlan, applying: bool) {
     let chosen = plan.groups.iter().filter(|group| group.chosen).map(|group| group.name.clone());
     let names: Vec<String> = chosen.chain(plan.include.iter().cloned()).collect();
     let also = plan.groups.iter().filter(|group| group.chosen).filter_map(|g| g.also.as_deref());
-    let also: String = also.map(|also| format!(", and {also}")).collect();
+    let also = also.fold(String::new(), |mut all, also| {
+        let _ = write!(all, ", and {also}");
+        all
+    });
     say(format_args!(
         "\nGoing in: {}. {} file(s), {}{also}.",
         names.join(", "),
@@ -413,13 +417,13 @@ fn some(items: &[String]) {
         say(format_args!("  {item}"));
     }
     if items.len() > SHOWN {
-        say(format_args!("  and {} more", items.len() - SHOWN));
+        say(format_args!("  and {} more", items.len().saturating_sub(SHOWN)));
     }
 }
 
 /// The closest folder above `path` that is there.
 fn existing(path: &Path) -> PathBuf {
-    path.ancestors().find(|p| p.is_dir()).unwrap_or(Path::new("/")).to_path_buf()
+    path.ancestors().find(|p| p.is_dir()).unwrap_or_else(|| Path::new("/")).to_path_buf()
 }
 
 /// Makes the backup the plan showed.
@@ -524,7 +528,7 @@ fn open(
     let from_stdin = args.passphrase_stdin;
     if !new {
         let kept = if choices.keyring == Some(true) { keyring } else { None };
-        return unlock(program, repo, to, from_stdin, kept);
+        return unlock(&program, &repo, to, from_stdin, kept);
     }
     say("\nChoose a passphrase. It is the only way into this backup: lose it, and the backup");
     say("is lost too. Nobody can reset it. Keep it somewhere other than this laptop, such as");
@@ -550,8 +554,8 @@ fn open(
 /// typed. What it has to say on the way goes to stderr, because the answer
 /// that follows may be JSON.
 pub(crate) fn unlock(
-    program: PathBuf,
-    repo: PathBuf,
+    program: &Path,
+    repo: &Path,
     folder: &Path,
     from_stdin: bool,
     kept: Option<&dyn Keyring>,
@@ -559,7 +563,7 @@ pub(crate) fn unlock(
     if let (Some(keyring), false) = (kept, from_stdin) {
         match keyring.get(folder) {
             Ok(Some(passphrase)) => {
-                let restic = Restic::new(program.clone(), repo.clone(), passphrase);
+                let restic = Restic::new(program.to_path_buf(), repo.to_path_buf(), passphrase);
                 if restic.opens()? {
                     return Ok((restic, false));
                 }
@@ -574,7 +578,7 @@ pub(crate) fn unlock(
     }
     for _ in 0..3 {
         let passphrase = ask::passphrase(from_stdin, "Passphrase of this backup")?;
-        let restic = Restic::new(program.clone(), repo.clone(), passphrase);
+        let restic = Restic::new(program.to_path_buf(), repo.to_path_buf(), passphrase);
         if restic.opens()? {
             return Ok((restic, !from_stdin));
         }
@@ -742,6 +746,8 @@ mod tests {
     #[test]
     fn a_plan_says_where_the_passphrase_comes_from() {
         struct Fake;
+        // A plan that touches the keyring at all fails the test where it does.
+        #[allow(clippy::panic_in_result_fn)]
         impl Keyring for Fake {
             fn name(&self) -> &'static str {
                 "the test keyring"

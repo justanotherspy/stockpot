@@ -158,6 +158,7 @@ fn run(
     roots: &Roots,
     limit: Duration,
 ) -> Result<Said> {
+    type Pipe = Box<dyn std::io::Read + Send>;
     let mut command = Command::new(program);
     command
         .args(args)
@@ -174,8 +175,8 @@ fn run(
     let mut child = command.spawn().wrap_err_with(|| format!("cannot start {}", shown(program)))?;
     // Both pipes are read while it runs, so a chatty child never blocks.
     // What is over the limit is read and dropped.
-    let (heard, hears) = mpsc::channel::<Vec<u8>>();
-    let listen = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+    let (heard, incoming) = mpsc::channel::<Vec<u8>>();
+    let listen = |pipe: Option<Pipe>| {
         let heard = heard.clone();
         std::thread::spawn(move || {
             let mut text = Vec::new();
@@ -193,8 +194,8 @@ fn run(
             let _ = heard.send(text);
         });
     };
-    listen(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
-    listen(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>));
+    listen(child.stdout.take().map(|pipe| -> Pipe { Box::new(pipe) }));
+    listen(child.stderr.take().map(|pipe| -> Pipe { Box::new(pipe) }));
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -212,7 +213,7 @@ fn run(
     let patience =
         if status.is_some() { Duration::from_secs(5) } else { Duration::from_millis(200) };
     let output: Vec<u8> =
-        (0..2).filter_map(|_| hears.recv_timeout(patience).ok()).flatten().collect();
+        (0..2).filter_map(|_| incoming.recv_timeout(patience).ok()).flatten().collect();
     Ok(Said {
         output: String::from_utf8_lossy(&output).into_owned(),
         ok: status.is_some_and(|status| status.success()),

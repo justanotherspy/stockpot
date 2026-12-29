@@ -1,7 +1,8 @@
-//! Secrets stay in the files they were written in. What the pantry shows of
-//! a command, a URL, a header or an `env` block has every secret part
-//! replaced by the same four dots, on the way in, so that neither a list,
-//! nor JSON, nor a plan can print one.
+//! Secrets stay in the files they were written in.
+//!
+//! What the pantry shows of a command, a URL, a header or an `env` block has
+//! every secret part replaced by the same four dots, on the way in, so that
+//! neither a list, nor JSON, nor a plan can print one.
 //!
 //! It errs on the side of hiding: a long random-looking piece of a URL is
 //! masked whether or not it is a token. A reference to a variable
@@ -185,9 +186,10 @@ fn looks_like_a_key(piece: &str) -> bool {
 }
 
 /// A command line as text (a hook, a status line, one argument) without
-/// the secrets written into it: credentials in headers, `TOKEN=...`,
-/// `--api-key ...`, URLs with passwords or keys, and tokens that are
-/// recognised by their shape.
+/// the secrets written into it.
+///
+/// Those are credentials in headers, `TOKEN=...`, `--api-key ...`, URLs with
+/// passwords or keys, and tokens that are recognised by their shape.
 #[must_use]
 pub fn command(text: &str) -> String {
     let mut text = text.to_owned();

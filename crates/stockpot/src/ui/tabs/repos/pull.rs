@@ -170,7 +170,7 @@ fn typed(detail: &PullDetail, acts: &Acts) -> Vec<String> {
 }
 
 /// A pull request, and the review of it being written.
-pub struct PullPage {
+pub(super) struct PullPage {
     review: SharedReview,
     task: Task<Option<Result<Loaded, Trouble>>>,
     trouble: Option<Trouble>,
@@ -194,12 +194,12 @@ pub struct PullPage {
 
 impl PullPage {
     /// The page of `owner/repo#number`, keeping its review under `dir`.
-    pub fn new(owner: &str, repo: &str, number: u64, dir: Option<PathBuf>) -> Self {
+    pub(super) fn new(owner: &str, repo: &str, number: u64, dir: Option<PathBuf>) -> Self {
         Self::over(Review::open(dir, owner, repo, number).shared())
     }
 
     /// The page over a review that is already there.
-    pub fn over(review: SharedReview) -> Self {
+    pub(super) fn over(review: SharedReview) -> Self {
         Self {
             review,
             task: Task::default(),
@@ -217,7 +217,7 @@ impl PullPage {
 
     /// The page as the repository's own page opens it: the path above it
     /// names the repository, so its title is the number alone.
-    pub const fn under_repo(mut self) -> Self {
+    pub(super) const fn under_repo(mut self) -> Self {
         self.under_repo = true;
         self
     }
@@ -390,7 +390,7 @@ impl PullPage {
             lines.push(format!("Undo: {}", plain(&step.undo)));
         }
         lines.push(format!("Runs: {}", skim::show::command_line(&plan.command)));
-        self.sending = Some(plan.command.clone());
+        self.sending = Some(plan.command);
         Act::Ask(Ask {
             title: format!("Send this to GitHub for {}?", review.name()),
             lines: asked(&lines),
@@ -602,6 +602,8 @@ impl View for PullPage {
         hints
     }
 
+    // One page drawn top to bottom, with one arm for each kind of row.
+    #[allow(clippy::too_many_lines)]
     fn draw(&mut self, f: &mut Frame<'_>, area: Rect, cx: &Cx<'_>) {
         self.drawn = Some(cx.clock);
         let review = self.review.borrow();
@@ -645,7 +647,10 @@ impl View for PullPage {
         let ready = Line::from(vec![
             Span::raw("  "),
             toned(format!("{word}: "), tone),
-            muted(clip(&plain(&pull.readiness.why), width.saturating_sub(cells(&word) + 6))),
+            muted(clip(
+                &plain(&pull.readiness.why),
+                width.saturating_sub(cells(&word).saturating_add(6)),
+            )),
         ]);
         let head_lines = if tall {
             vec![Line::default(), Line::from(title), Line::from(muted(clip(&facts, width))), ready]
@@ -752,19 +757,21 @@ impl View for PullPage {
                             .iter()
                             .take(1)
                             .flat_map(|step| {
+                                // The lines are cut from a text that is made
+                                // here, so they are gathered before it goes.
+                                let excerpt = uncoloured(&step.excerpt);
+                                let lines: Vec<String> = excerpt
+                                    .lines()
+                                    .map(plain)
+                                    .filter(|line| !line.trim().is_empty())
+                                    .take(3)
+                                    .collect();
                                 std::iter::once(format!(
                                     "step {}: {}",
                                     step.number,
                                     plain(&step.name)
                                 ))
-                                .chain(
-                                    uncoloured(&step.excerpt)
-                                        .lines()
-                                        .map(plain)
-                                        .filter(|line| !line.trim().is_empty())
-                                        .take(3)
-                                        .collect::<Vec<_>>(),
-                                )
+                                .chain(lines)
                             })
                             .collect(),
                         None => Vec::new(),
@@ -856,8 +863,8 @@ impl View for PullPage {
                 }
                 Item::Note(note_at) => {
                     let Some(note) = review.pending.notes.get(note_at) else { continue };
-                    let lost = !note.is_on(&detail.files);
-                    let right = if lost {
+                    let adrift = !note.is_on(&detail.files);
+                    let right = if adrift {
                         toned("not in the diff now", Tone::Bad)
                     } else if note.side == "LEFT" {
                         faint("old side")
@@ -867,7 +874,7 @@ impl View for PullPage {
                     lines.push((
                         Some(row),
                         Row {
-                            mark: toned("●", if lost { Tone::Bad } else { Tone::Warn }),
+                            mark: toned("●", if adrift { Tone::Bad } else { Tone::Warn }),
                             name: &format!("{}:{}", plain(&note.path), note.line),
                             detail: &first_line(&note.body),
                             right,
@@ -924,7 +931,7 @@ impl View for PullPage {
             Some(Item::Check(check_at)) => detail
                 .checks
                 .get(check_at)
-                .map(|check| {
+                .map_or_default(|check| {
                     vec![format!(
                         "{}: {} ({}){}",
                         plain(&check.name),
@@ -932,23 +939,21 @@ impl View for PullPage {
                         plain(&check.app),
                         if check.state == "failed" { ". Enter shows why it failed." } else { "" }
                     )]
-                })
-                .unwrap_or_default(),
+                }),
             Some(Item::Passed) => vec!["Enter lists the checks that passed.".to_owned()],
             Some(Item::Review(review_at)) => detail
                 .reviews
                 .get(review_at)
-                .map(|said| {
+                .map_or_default(|said| {
                     vec![
                         format!("{} {}. Enter shows it in full.", plain(&said.author), said.state.replace('_', " ")),
                         first_line(&said.body),
                     ]
-                })
-                .unwrap_or_default(),
+                }),
             Some(Item::File(file_at)) => detail
                 .files
                 .get(file_at)
-                .map(|file| {
+                .map_or_default(|file| {
                     vec![format!(
                         "{} ({}), +{} -{}. Enter opens its diff.",
                         plain(&file.path),
@@ -956,13 +961,12 @@ impl View for PullPage {
                         file.additions,
                         file.deletions
                     )]
-                })
-                .unwrap_or_default(),
+                }),
             Some(Item::Note(note_at)) => review
                 .pending
                 .notes
                 .get(note_at)
-                .map(|note| {
+                .map_or_default(|note| {
                     vec![
                         format!(
                             "Your comment on {}:{}, not sent. e edits it, x drops it, enter goes to the line.",
@@ -971,8 +975,7 @@ impl View for PullPage {
                         ),
                         plain(&note.body),
                     ]
-                })
-                .unwrap_or_default(),
+                }),
             Some(Item::Description) => vec!["Enter shows the description in full.".to_owned()],
             None => Vec::new(),
         };

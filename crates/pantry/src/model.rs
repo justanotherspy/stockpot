@@ -183,7 +183,11 @@ impl Brings {
     /// Whether turning the plugin on starts code: a hook, a mod, a server or a monitor.
     #[must_use]
     pub const fn runs_code(&self) -> bool {
-        self.hooks + self.modules + self.mcp_servers + self.monitors > 0
+        self.hooks
+            .saturating_add(self.modules)
+            .saturating_add(self.mcp_servers)
+            .saturating_add(self.monitors)
+            > 0
     }
 
     /// The parts that run code, in words: "2 hooks, 1 MCP server".
@@ -608,21 +612,25 @@ impl Inventory {
 pub(crate) mod ser {
     use super::{Path, PathBuf, Serializer};
 
-    pub fn path<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn path<S: Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
         to.serialize_str(&path.to_string_lossy())
     }
 
     // serde hands a field to `serialize_with` by reference, whatever its type.
     #[allow(clippy::ref_option, reason = "the signature serde calls")]
-    pub fn opt_path<S: Serializer>(path: &Option<PathBuf>, to: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn opt_path<S: Serializer>(
+        path: &Option<PathBuf>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
         match path {
             Some(path) => to.serialize_str(&path.to_string_lossy()),
             None => to.serialize_none(),
         }
     }
 
+    // serde hands a field to `serialize_with` by reference, whatever its type.
     #[allow(clippy::ptr_arg, reason = "the signature serde calls")]
-    pub fn paths<S: Serializer>(paths: &Vec<PathBuf>, to: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn paths<S: Serializer>(paths: &Vec<PathBuf>, to: S) -> Result<S::Ok, S::Error> {
         to.collect_seq(paths.iter().map(|path| path.to_string_lossy()))
     }
 }

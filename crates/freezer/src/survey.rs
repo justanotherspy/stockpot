@@ -120,8 +120,8 @@ impl Walk<'_> {
         let path = self.home.join(rel);
         let tally = self.found.sizes.entry(group).or_default();
         if !meta.is_dir() {
-            tally.files += 1;
-            tally.bytes += if meta.is_file() { meta.len() } else { 0 };
+            tally.files = tally.files.saturating_add(1);
+            tally.bytes = tally.bytes.saturating_add(if meta.is_file() { meta.len() } else { 0 });
             return;
         }
         let why = if self.own == Some(path.as_path()) {
@@ -152,7 +152,7 @@ impl Walk<'_> {
 
 impl Survey {
     /// The groups there is anything of, in the order they are shown.
-    pub fn present(&self) -> Vec<&'static groups::Group> {
+    pub(crate) fn present(&self) -> Vec<&'static groups::Group> {
         GROUPS
             .iter()
             .filter(|g| g.name == "packages" || self.roots.iter().any(|(name, _)| *name == g.name))
@@ -160,7 +160,7 @@ impl Survey {
     }
 
     /// What restic gets for the `chosen` groups. The extra paths always go in.
-    pub fn load(&self, home: &Path, chosen: &[&'static str]) -> Load {
+    pub(crate) fn load(&self, home: &Path, chosen: &[&'static str]) -> Load {
         let taken = |group: &str| group == EXTRA || chosen.contains(&group);
         let roots = |yes: bool| {
             self.roots.iter().filter(move |(g, _)| taken(g) == yes).map(|(_, rel)| rel.as_path())
@@ -183,8 +183,8 @@ impl Survey {
             .collect();
         let mut total = Tally::default();
         for (_, tally) in self.sizes.iter().filter(|(group, _)| taken(group)) {
-            total.files += tally.files;
-            total.bytes += tally.bytes;
+            total.files = total.files.saturating_add(tally.files);
+            total.bytes = total.bytes.saturating_add(tally.bytes);
         }
         Load { targets, excludes: excludes.into_iter().collect(), skips, total }
     }

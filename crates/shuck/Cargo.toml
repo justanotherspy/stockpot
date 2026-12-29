@@ -14,7 +14,6 @@ color-eyre.workspace = true
 jiff.workspace = true
 regex.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 shuck-core.workspace = true
 shuck-gh.workspace = true
 shuck-monitor.workspace = true

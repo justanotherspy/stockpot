@@ -46,14 +46,14 @@ fn strip_v(s: &str) -> &str {
 /// One to three dot-separated numbers, and how many there were.
 fn numbers(s: &str) -> Option<(usize, [u64; 3])> {
     let mut out = [0; 3];
-    let mut count = 0;
+    let mut count = 0_usize;
     for field in s.split('.') {
         if field.is_empty() || !field.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         // Go parses into an int64, so a larger number is not a version.
         *out.get_mut(count)? = field.parse::<i64>().ok().and_then(|n| u64::try_from(n).ok())?;
-        count += 1;
+        count = count.saturating_add(1);
     }
     Some((count, out))
 }

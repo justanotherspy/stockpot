@@ -124,7 +124,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
     let (cmd, rest) = words.split_first().map_or(("", words.as_slice()), |(c, r)| (c.as_str(), r));
     if let Some(note) = removed(cmd) {
         for line in note {
-            eprintln!("{line}");
+            complain(line);
         }
         return 2;
     }
@@ -134,11 +134,11 @@ pub fn run(args: Vec<OsString>) -> i32 {
             return shuck_monitor::cli::run(args.into_iter().skip(2).collect());
         }
         "upgrade" => {
-            eprintln!("shuck: {PART_OF}");
+            complain(&format!("shuck: {PART_OF}"));
             return 2;
         }
         "setup" => {
-            eprintln!("shuck: `stockpot setup` wires this one into Claude Code");
+            complain("shuck: `stockpot setup` wires this one into Claude Code");
             return 2;
         }
         "version" => run_version(rest),
@@ -152,7 +152,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
     };
     done.unwrap_or_else(|e| {
         // An error quotes what GitHub answered or a file it could not read.
-        eprintln!("shuck: {}", plain(&format!("{e:#}")));
+        complain(&format!("shuck: {}", plain(&format!("{e:#}"))));
         2
     })
 }
@@ -170,14 +170,16 @@ fn parse(
         let code = match stop {
             Stop::Help => help_ok,
             Stop::Bad(why) => {
-                eprintln!("{}", plain(&why));
+                complain(&plain(&why));
                 2
             }
         };
         if usage.is_empty() {
-            eprintln!("Usage of {name}:");
+            complain(&format!("Usage of {name}:"));
         }
-        eprint!("{usage}{}", flags::defaults(specs));
+        // The usage ends its own last line. One that cannot be written is
+        // dropped, as in `complain`.
+        let _ = write!(io::stderr().lock(), "{usage}{}", flags::defaults(specs));
         code
     })
 }
@@ -210,6 +212,20 @@ fn options(p: &Parsed) -> Options {
     }
 }
 
+/// Writes one line to stderr, where the command line says what went wrong or
+/// what it is waiting for. A stderr that cannot be written to costs the line
+/// and nothing else: there is nowhere left to say so, and no answer or exit
+/// code depends on it.
+fn complain(line: &str) {
+    let _ = say(line);
+}
+
+/// [`complain`] for the one caller that must know whether the line arrived:
+/// `--watch`, which stops once nobody can read its progress.
+fn say(line: &str) -> io::Result<()> {
+    writeln!(io::stderr().lock(), "{line}")
+}
+
 /// Writes to stdout. A reader that went away is not worth an error.
 fn print(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -232,7 +248,7 @@ fn print_plain(write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<(
 /// dashboard that owns the terminal.
 fn tell(warnings: &[String]) {
     for warning in warnings {
-        eprintln!("shuck: warning: {}", one_line(warning));
+        complain(&format!("shuck: warning: {}", one_line(warning)));
     }
 }
 
@@ -251,7 +267,7 @@ fn emit(report: &Report, p: &Parsed) -> Result<i32> {
 /// Says on stderr, beside a JSON document, that threads may be resolved.
 fn note_unknown(report: &Report) {
     if !report.reviews.is_empty() && resolution_unknown(&report.reviews_fingerprint) {
-        eprintln!("shuck: {REST_NOTE}");
+        complain(&format!("shuck: {REST_NOTE}"));
     }
 }
 
@@ -263,10 +279,13 @@ fn run_version(args: &[String]) -> Result<i32> {
     let specs = [("check", Kind::Bool, "check for a newer release")];
     let usage = "shuck version: print the installed version.\n";
     let p = parsed!(parse("shuck version", usage, &specs, args, 0));
-    println!("shuck {}", env!("CARGO_PKG_VERSION"));
-    if p.on("check") {
-        println!("{PART_OF}");
-    }
+    print(|w| {
+        writeln!(w, "shuck {}", env!("CARGO_PKG_VERSION"))?;
+        if p.on("check") {
+            writeln!(w, "{PART_OF}")?;
+        }
+        Ok(())
+    })?;
     Ok(0)
 }
 
@@ -426,8 +445,8 @@ fn run_security(args: &[String]) -> Result<i32> {
     let token = token::discover(&p.text("token"));
     let report = security::security(&owner, &repo, &state, &token, p.on("refresh"))?;
     if token.is_empty() && !security::any_source_ok(&report) {
-        eprintln!(
-            "shuck: no GitHub token found (set GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`); security data and private repos usually require one."
+        complain(
+            "shuck: no GitHub token found (set GITHUB_TOKEN/GH_TOKEN, or run `gh auth login`); security data and private repos usually require one.",
         );
     }
     if p.on("json") {
@@ -444,7 +463,7 @@ fn run_default(args: &[String]) -> Result<i32> {
     let specs: Vec<Spec> = INSPECT.into_iter().chain(DEFAULT).collect();
     let p = parsed!(parse("shuck", usage::USAGE, &specs, args, 2));
     if p.on("version") {
-        println!("shuck {}", env!("CARGO_PKG_VERSION"));
+        print(|w| writeln!(w, "shuck {}", env!("CARGO_PKG_VERSION")))?;
         return Ok(0);
     }
     let tgt = target::resolve(&p.rest)?;
@@ -481,7 +500,7 @@ fn emit_all(report: &Report, alerts: &Result<SecurityReport>, p: &Parsed) -> Res
             schema_version: COMBINED_SCHEMA,
             inspection: jsonout::new_document(report),
             security: alerts.as_ref().ok().map(shuck_core::security::new_document),
-            security_error: alerts.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default(),
+            security_error: alerts.as_ref().err().map_or_default(|e| format!("{e:#}")),
         };
         print(|w| golang::encode_json(w, &doc))?;
     } else {
@@ -525,29 +544,35 @@ fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
         if !limit.is_zero() {
             let left = limit.saturating_sub(start.elapsed());
             if left.is_zero() {
-                eprintln!(
+                complain(&format!(
                     "shuck: gave up watching after {} with {running} job(s) still running",
                     go_duration(limit)
-                );
+                ));
                 return Ok(report);
             }
             wait = wait.min(left);
         }
         // The report that is answered has its own said when it is printed.
         tell(&report.warnings);
-        eprintln!(
+        // A watch nobody can read would go on asking GitHub, on the token's
+        // quota, until every check ends: it stops instead.
+        say(&format!(
             "shuck: {running} running, {} failed so far — re-checking in {}",
             report.failed_jobs.len(),
-            go_duration(Duration::from_secs((wait + Duration::from_millis(500)).as_secs()))
-        );
+            go_duration(Duration::from_secs(
+                wait.saturating_add(Duration::from_millis(500)).as_secs()
+            ))
+        ))
+        .wrap_err("--watch stopped: nobody can read its progress on stderr")?;
         std::thread::sleep(wait);
     }
 }
 
-/// The checks of a pull request or run, with the failing steps' logs. `target`
-/// is what the command line takes (`42`, `owner/repo 42`, `owner/repo#42` or a
-/// GitHub URL); without one it is the open pull request of the branch checked
-/// out in `dir`.
+/// The checks of a pull request or run, with the failing steps' logs.
+///
+/// `target` is what the command line takes (`42`, `owner/repo 42`,
+/// `owner/repo#42` or a GitHub URL); without one it is the open pull request
+/// of the branch checked out in `dir`.
 ///
 /// Nothing is printed. What could not be done on the way (annotations, the
 /// cache) is in the report's `warnings`, oldest first, for the caller to show:

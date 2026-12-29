@@ -140,6 +140,7 @@ fn top(shape: &Shape, hat: Hat, frame: Frame, copper: bool) -> String {
 }
 
 /// The sprite: [`HEIGHT`] rows, each exactly [`WIDTH`] columns.
+#[must_use]
 pub fn sprite(species: Species, hat: Hat, eyes: Eyes, frame: Frame, copper: bool) -> Vec<String> {
     let shape = shape(species);
     let features = features(eyes, frame);
@@ -149,6 +150,7 @@ pub fn sprite(species: Species, hat: Hat, eyes: Eyes, frame: Frame, copper: bool
 }
 
 /// The face: one row of at most [`FACE_WIDTH`] columns.
+#[must_use]
 pub fn face(species: Species, eyes: Eyes, frame: Frame) -> String {
     faced(shape(species).face, features(eyes, frame))
 }
@@ -203,8 +205,8 @@ mod tests {
     fn the_face_is_in_the_body_once_and_changes_with_the_frame() {
         for species in Species::ALL {
             let shape = shape(species);
-            let holding: Vec<_> = shape.body.iter().filter(|row| row.contains("EME")).collect();
-            assert_eq!(holding.len(), 1, "{species:?}");
+            let holding = shape.body.iter().filter(|row| row.contains("EME")).count();
+            assert_eq!(holding, 1, "{species:?}");
             let all: Vec<_> = Frame::ALL
                 .iter()
                 .map(|frame| sprite(species, Hat::None, Eyes::Dot, *frame, false))

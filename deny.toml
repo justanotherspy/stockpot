@@ -1,0 +1,71 @@
+# cargo-deny: the policy for every crate the binary is built from (`just deny`,
+# part of `just audit`). It needs the network for the advisory database, so
+# it is not part of `just check`: run it after any change to a Cargo.toml or
+# to Cargo.lock, and before a release. cargo-deny rejects unknown keys, so a
+# typo here fails the check and cannot quietly weaken it.
+# Reference: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+# RustSec advisories. Every vulnerability fails the check, and so does an
+# unmaintained or unsound crate anywhere in the graph (cargo-deny's default
+# looks only at direct dependencies). An advisory is ignored only with its
+# id and a reason.
+[advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+unused-ignored-advisory = "deny"
+ignore = [
+  # chrono reaches the binary through garlic alone, and garlic keeps its code
+  # as it came. The advisory names no fixed version. It goes away when garlic
+  # reads the clock through jiff, as every other crate here does.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; only garlic uses it, and moving garlic to jiff is its own piece of work" },
+]
+
+# Licences a dependency may carry. Add to the list on purpose; anything not
+# listed is denied.
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.93
+# The list is a policy, not an inventory: an allowance nothing uses yet is fine.
+unused-allowed-license = "allow"
+# A licence outside the list is allowed for the one crate that needs it, so a
+# second crate under the same terms comes back here to be looked at.
+exceptions = [
+  # dirs (garlic's home directory lookup) depends on it. MPL-2.0 asks for the
+  # source of changed files of that crate only, and nothing here changes it.
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  # Mozilla's root certificates, as data, for the TLS that ureq speaks.
+  { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[bans]
+# Duplicate versions cost build time and binary size, not safety: warn, and
+# leave the graph that only tests and benches use out of it.
+multiple-versions = "warn"
+multiple-versions-include-dev = false
+# A `*` version requirement on a crate from the registry is never acceptable.
+# The crates of this workspace name each other by path with no version, which
+# cargo-deny reads as a wildcard: that is allowed, since none is published.
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+# Crates come from crates.io only: no git dependencies, no other registry.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

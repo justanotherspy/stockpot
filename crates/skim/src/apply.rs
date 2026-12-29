@@ -1,8 +1,9 @@
-//! Runs a plan: the only place in skim that sends a write. Each step's
-//! ground is read again just before its write, a step whose ground moved
-//! is refused, every write is sent once, and the first step that does not
-//! succeed stops the rest. After a write the thing is read again, and the
-//! report says what is true now.
+//! Runs a plan: the only place in skim that sends a write.
+//!
+//! Each step's ground is read again just before its write, a step whose
+//! ground moved is refused, every write is sent once, and the first step
+//! that does not succeed stops the rest. After a write the thing is read
+//! again, and the report says what is true now.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -102,13 +103,12 @@ struct Fresh {
 impl Fresh {
     fn get(&mut self, session: &Session, owner: &str, repo: &str) -> Result<&Repo, String> {
         let at = self.repos.iter().position(|r| r.owner == owner && r.name == repo);
-        let at = match at {
-            Some(at) => at,
-            None => {
-                let read = session.posture_now(owner, repo).map_err(|e| reason(&e))?;
-                self.repos.push(Repo { owner: owner.to_owned(), name: repo.to_owned(), ..read });
-                self.repos.len().saturating_sub(1)
-            }
+        let at = if let Some(at) = at {
+            at
+        } else {
+            let read = session.posture_now(owner, repo).map_err(|e| reason(&e))?;
+            self.repos.push(Repo { owner: owner.to_owned(), name: repo.to_owned(), ..read });
+            self.repos.len().saturating_sub(1)
         };
         self.repos.get(at).ok_or_else(|| "it was not read".to_owned())
     }
@@ -287,8 +287,10 @@ fn run(session: &Session, fresh: &mut Fresh, step: &Step) -> Outcome {
 }
 
 /// Runs `plan`, a step at a time, and stops at the first that does not
-/// succeed. This is the one function in skim that changes anything on
-/// GitHub; call it only after a person said yes to this plan (`--apply`).
+/// succeed.
+///
+/// This is the one function in skim that changes anything on GitHub; call
+/// it only after a person said yes to this plan (`--apply`).
 #[must_use]
 pub fn apply(session: &Session, plan: &Plan) -> Vec<StepReport> {
     let mut fresh = Fresh::default();

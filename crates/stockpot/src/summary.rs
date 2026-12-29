@@ -9,10 +9,13 @@ use std::{
 use color_eyre::{Result, eyre::bail};
 use garlic::format::format_duration;
 
-use crate::snapshot::{self, Snapshot};
+use crate::{
+    num,
+    snapshot::{self, Snapshot},
+};
 
 /// Print the summary for `dir` (the current directory by default).
-pub fn run(json: bool, offline: bool, dir: Option<PathBuf>) -> Result<()> {
+pub(crate) fn run(json: bool, offline: bool, dir: Option<PathBuf>) -> Result<()> {
     let dir = directory(dir)?;
     let snapshot = snapshot::collect(&dir, offline);
     let mut out = std::io::stdout().lock();
@@ -26,7 +29,7 @@ pub fn run(json: bool, offline: bool, dir: Option<PathBuf>) -> Result<()> {
 }
 
 /// The directory asked for, or the current one, as an absolute path.
-pub fn directory(dir: Option<PathBuf>) -> Result<PathBuf> {
+pub(crate) fn directory(dir: Option<PathBuf>) -> Result<PathBuf> {
     let dir = std::path::absolute(dir.map_or_else(std::env::current_dir, Ok)?)?;
     if !dir.is_dir() {
         bail!("{} is not a directory", dir.display());
@@ -36,32 +39,32 @@ pub fn directory(dir: Option<PathBuf>) -> Result<PathBuf> {
 
 /// ANSI colour, or none.
 #[derive(Clone, Copy)]
-pub struct Paint(pub bool);
+pub(crate) struct Paint(pub bool);
 
 impl Paint {
     fn with(self, code: &str, text: &str) -> String {
         if self.0 { format!("\x1b[{code}m{text}\x1b[0m") } else { text.to_owned() }
     }
     /// The stamp red.
-    pub fn red(self, t: &str) -> String {
+    pub(crate) fn red(self, t: &str) -> String {
         self.with("31", t)
     }
-    pub fn green(self, t: &str) -> String {
+    pub(crate) fn green(self, t: &str) -> String {
         self.with("32", t)
     }
-    pub fn yellow(self, t: &str) -> String {
+    pub(crate) fn yellow(self, t: &str) -> String {
         self.with("33", t)
     }
-    pub fn dim(self, t: &str) -> String {
+    pub(crate) fn dim(self, t: &str) -> String {
         self.with("2", t)
     }
-    pub fn bold(self, t: &str) -> String {
+    pub(crate) fn bold(self, t: &str) -> String {
         self.with("1", t)
     }
 }
 
 /// The verdict with its mark, coloured.
-pub fn verdict(ci: &snapshot::Ci, paint: Paint) -> String {
+pub(crate) fn verdict(ci: &snapshot::Ci, paint: Paint) -> String {
     match ci.verdict.as_str() {
         "failing" => paint.red(&format!("✗ {} failing", ci.failed.len())),
         "running" => paint.yellow(&format!("… {} running", ci.running)),
@@ -170,9 +173,8 @@ fn text(s: &Snapshot, paint: Paint) -> String {
 }
 
 /// Whole minutes as garlic writes a duration, a round hour without its `00m`.
-#[allow(clippy::cast_precision_loss)]
-pub fn minutes(m: i64) -> String {
-    let text = format_duration(m as f64);
+pub(crate) fn minutes(m: i64) -> String {
+    let text = format_duration(num::i64_to_f64(m));
     text.strip_suffix(" 00m").map_or_else(|| text.clone(), str::to_owned)
 }
 

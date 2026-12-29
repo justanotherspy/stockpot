@@ -97,7 +97,7 @@ fn child(root: &Path) {
         "actions/checkout@1111111111111111111111111111111111111111 # v4.2.0"
     );
 
-    eprintln!("{DONE}");
+    std::io::stderr().write_all(format!("{DONE}\n").as_bytes()).unwrap();
     assert_eq!(shuck(&["logs", "o/r", "7"]), 0);
     assert_eq!(shuck(&["pins", root.to_str().unwrap()]), 0);
     assert_eq!(shuck(&["action", "actions/checkout@v4"]), 0);

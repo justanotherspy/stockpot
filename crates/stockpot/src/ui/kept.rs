@@ -31,37 +31,37 @@ fn look_from(text: &str) -> (String, bool) {
 }
 
 /// Whether nobody has seen the welcome yet.
-pub fn is_new() -> bool {
+pub(super) fn is_new() -> bool {
     home().is_some_and(|dir| !dir.join("welcomed").exists())
 }
 
 /// The welcome was read.
-pub fn welcomed() {
+pub(super) fn welcomed() {
     if let Some(dir) = home() {
         write(&dir, "welcomed", "");
     }
 }
 
 /// The theme's name, and whether things move, as they were left.
-pub fn look() -> (String, bool) {
+pub(super) fn look() -> (String, bool) {
     look_from(&home().and_then(|dir| read(&dir, "look")).unwrap_or_default())
 }
 
 /// Keeps the theme and the motion for the next visit.
-pub fn keep_look(theme: &str, motion: bool) {
+pub(super) fn keep_look(theme: &str, motion: bool) {
     if let Some(dir) = home() {
         write(&dir, "look", &format!("{theme} {}\n", if motion { "moving" } else { "still" }));
     }
 }
 
 /// A value a page wants back next time, under a name of its own.
-pub fn get(name: &str) -> Option<String> {
+pub(super) fn get(name: &str) -> Option<String> {
     let text = read(&home()?, name)?;
     Some(text.trim_end_matches('\n').to_owned())
 }
 
 /// Keeps a value under `name`. Names are plain words: anything else is not kept.
-pub fn set(name: &str, text: &str) {
+pub(super) fn set(name: &str, text: &str) {
     let plain = !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
         && !name.starts_with('.');

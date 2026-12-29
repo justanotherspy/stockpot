@@ -142,8 +142,8 @@ pub async fn serve(config: Config) -> Result<()> {
             log("stopping");
             let _ = stop.send(true);
         });
-    let served = tokio::select! {
-        served = async { server.await } => served,
+    let ended = tokio::select! {
+        ended = async { server.await } => ended,
         () = async {
             let _ = stopping.wait_for(|stop| *stop).await;
             tokio::time::sleep(DRAIN).await;
@@ -152,24 +152,24 @@ pub async fn serve(config: Config) -> Result<()> {
     if let Some(delivery) = delivery {
         let _ = delivery.await;
     }
-    served.wrap_err("the server failed")
+    ended.wrap_err("the server failed")
 }
 
 /// One line on whose clock garlic's day goes by, for the log: the wrong zone
 /// moves the daily reset and the bedtime nudge by hours, and nothing else
 /// would show it.
 fn garlic_day(zone: Option<&TimeZone>, own: &TimeZone) -> String {
-    match zone {
-        Some(zone) => {
-            format!("garlic's day is kept in one time zone for every machine: {}", named(zone))
-        }
-        None => format!(
-            "garlic's day follows the clock of the machine that sends the time; a garlic too \
-             old to say what its clock reads goes by this server's time zone ({}). Set \
-             GARLIC_TZ to hold every machine to one zone",
-            named(own)
-        ),
-    }
+    zone.map_or_else(
+        || {
+            format!(
+                "garlic's day follows the clock of the machine that sends the time; a garlic too \
+                 old to say what its clock reads goes by this server's time zone ({}). Set \
+                 GARLIC_TZ to hold every machine to one zone",
+                named(own)
+            )
+        },
+        |zone| format!("garlic's day is kept in one time zone for every machine: {}", named(zone)),
+    )
 }
 
 /// A zone as the log names it. A `TZ` that names no zone the machine knows

@@ -4,7 +4,7 @@ slow-timeout = { period = "30s", terminate-after = 2 }
 fail-fast = false
 
 # Tests that share GARNISH_CACHE_DIR or PATH shims must not run concurrently.
-# They are named cache_*, spawn_*, worker_* or gc_* (CLAUDE.md § Conventions);
+# They are named cache_*, spawn_*, worker_* or gc_* (CLAUDE.md § Tests);
 # a unit test's name is `module::tests::fn`, hence the `::` alternative.
 [test-groups]
 serial = { max-threads = 1 }

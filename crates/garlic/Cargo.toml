@@ -2,15 +2,15 @@
 name = "garlic-ward"
 version = "0.4.0"
 edition = "2021"
-rust-version = "1.89"
 description = "Track active coding time with Claude Code and nudge yourself to take breaks"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/justanotherspy/garlic"
-homepage = "https://github.com/justanotherspy/garlic"
 keywords = ["claude", "claude-code", "productivity", "cli", "hooks"]
 categories = ["command-line-utilities"]
-exclude = ["backend/", "CLAUDE.md", ".gitignore", ".github/", ".claude/", ".mcp.json", ".semgrepignore", "Makefile"]
+# This copy lives in stockpot and follows it. The crate on crates.io is
+# published from garlic's own repository, never from here.
+publish = false
 
 [[bin]]
 name = "garlic"
@@ -36,10 +36,6 @@ assert_cmd = "=2.2.2"
 predicates = "=3.1.4"
 httpmock = "=0.9.0"
 
-# Support `cargo binstall garlic-ward`, pointing at the GitHub Release assets
-# produced by the release workflow (taiki-e/upload-rust-binary-action), which
-# names archives `garlic-<target>.tar.gz` with the binary at the archive root.
-[package.metadata.binstall]
-pkg-url = "{ repo }/releases/download/v{ version }/garlic-{ target }.{ archive-format }"
-pkg-fmt = "tgz"
-bin-dir = "garlic{ binary-ext }"
+# garlic keeps its own lints, as it came (CLAUDE.md): the empty table says
+# that nothing is inherited from the workspace on purpose.
+[lints]

@@ -38,10 +38,10 @@ const ASK: &str = "claude.line.ask";
 const RUN: &str = "claude.line.run";
 
 /// garnish's config as it is now, and the file it is in or would go to.
-pub type Current = fn() -> (Config, Option<PathBuf>);
+pub(super) type Current = fn() -> (Config, Option<PathBuf>);
 
 /// Reads garnish's config the way the status line does.
-pub fn current() -> (Config, Option<PathBuf>) {
+pub(super) fn current() -> (Config, Option<PathBuf>) {
     let loaded = garnish::config::load(None, &SCHEMAS);
     (loaded.config, loaded.path.or_else(garnish::config::default_path))
 }
@@ -63,29 +63,23 @@ fn rendered(preview: &Preview, config: &Config, columns: usize) -> Vec<Line<'sta
 fn facts(stock: &Stock) -> Vec<(Tone, String)> {
     let lines = &stock.inventory.status_lines;
     let mut facts = Vec::new();
-    match lines.iter().find(|line| line.active) {
-        Some(line) => {
-            facts.push((Tone::Plain, format!("runs    {}", plain(&line.command))));
-            facts.push((
-                Tone::Plain,
-                format!(
-                    "set in  {} ({})",
-                    stock.tilde(&line.source.file),
-                    stock.whence(&line.source)
-                ),
-            ));
-            if !setup::runs_us(&line.command) && !line.command.contains("garnish") {
-                let said = "That is not stockpot's or garnish's line, so a preset changes nothing it draws.";
-                facts.push((Tone::Warn, said.to_owned()));
-            }
-        }
-        None => {
-            let said = "No status line is drawn now. The Setup part sets one up: a there.";
+    if let Some(line) = lines.iter().find(|line| line.active) {
+        facts.push((Tone::Plain, format!("runs    {}", plain(&line.command))));
+        facts.push((
+            Tone::Plain,
+            format!("set in  {} ({})", stock.tilde(&line.source.file), stock.whence(&line.source)),
+        ));
+        if !setup::runs_us(&line.command) && !line.command.contains("garnish") {
+            let said =
+                "That is not stockpot's or garnish's line, so a preset changes nothing it draws.";
             facts.push((Tone::Warn, said.to_owned()));
         }
+    } else {
+        let said = "No status line is drawn now. The Setup part sets one up: a there.";
+        facts.push((Tone::Warn, said.to_owned()));
     }
     facts.extend(lines.iter().filter(|line| !line.active).map(|line| {
-        let why = line.off_because.as_deref().map(|why| stock.tilded(why)).unwrap_or_default();
+        let why = line.off_because.as_deref().map_or_default(|why| stock.tilded(why));
         (
             Tone::Plain,
             format!(
@@ -100,7 +94,7 @@ fn facts(stock: &Stock) -> Vec<(Tone, String)> {
 }
 
 /// The status line's page.
-pub struct StatusLine {
+pub(super) struct StatusLine {
     shared: Handle,
     current: Current,
     /// garnish's config as it is, read when the page first needs it and
@@ -118,9 +112,9 @@ pub struct StatusLine {
 
 impl StatusLine {
     /// The page, on the tab's shared look. `current` reads garnish's config.
-    pub fn new(shared: Handle, current: Current) -> Self {
+    pub(super) fn new(shared: Handle, current: Current) -> Self {
         let mut rows = Rows::default();
-        rows.fit(PRESETS.len() + 1);
+        rows.fit(PRESETS.len().saturating_add(1));
         Self {
             shared,
             current,
@@ -170,8 +164,7 @@ impl StatusLine {
             None => self
                 .config
                 .as_ref()
-                .map(|(config, _)| rendered(&self.preview, config, columns))
-                .unwrap_or_default(),
+                .map_or_default(|(config, _)| rendered(&self.preview, config, columns)),
         };
         self.drawn = Some((at, width, second, lines.clone()));
         lines
@@ -266,7 +259,8 @@ impl View for StatusLine {
             })
             .collect();
         let room = rest.height.saturating_sub(4);
-        let (told, rest) = top(rest, u16::try_from(said.len() + 1).unwrap_or(4).min(room));
+        let (told, rest) =
+            top(rest, u16::try_from(said.len().saturating_add(1)).unwrap_or(4).min(room));
         f.render_widget(Paragraph::new(said), told);
 
         // The preview gets what its rows need, the list at least three lines.
@@ -280,13 +274,12 @@ impl View for StatusLine {
         let window = self.rows.window(usize::from(list.height));
         let rows: Vec<Line<'static>> = window
             .map(|at| {
-                let (mark, name, detail, right) = match at
+                let (mark, name, detail, right) = at
                     .checked_sub(1)
                     .and_then(|at| PRESETS.get(at))
-                {
-                    Some(preset) => ("○", preset.name, preset.summary, preset.needs.unwrap_or("")),
-                    None => ("●", "yours", "garnish's config as it is now", ""),
-                };
+                    .map_or(("●", "yours", "garnish's config as it is now", ""), |preset| {
+                        ("○", preset.name, preset.summary, preset.needs.unwrap_or(""))
+                    });
                 Row {
                     mark: toned(mark, if at == 0 { Tone::Good } else { Tone::Plain }),
                     name,

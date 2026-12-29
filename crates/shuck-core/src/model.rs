@@ -532,9 +532,10 @@ pub struct SecurityReport {
 impl SecurityReport {
     #[must_use]
     pub const fn total_alerts(&self) -> usize {
-        self.code_scanning_alerts.len()
-            + self.secret_scanning_alerts.len()
-            + self.dependabot_alerts.len()
+        self.code_scanning_alerts
+            .len()
+            .saturating_add(self.secret_scanning_alerts.len())
+            .saturating_add(self.dependabot_alerts.len())
     }
 }
 
@@ -546,7 +547,8 @@ fn go_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, 
 }
 
 /// `omitempty` for a number.
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+// serde's `skip_serializing_if` hands the field over by reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
 pub(crate) const fn is_zero(n: &u64) -> bool {
     *n == 0
 }

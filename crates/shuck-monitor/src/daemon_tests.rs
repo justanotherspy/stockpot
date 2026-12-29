@@ -125,7 +125,7 @@ fn a_session_hears_its_own_sources_and_what_nobody_claims() {
         ["o/r#2 broke", "x/y#9 broke", "anything broke", "o/r broke"]
     );
     // What was filtered out is behind the cursor, never waiting in front of it.
-    assert!(rig.read_as("sa", &a).is_empty());
+    assert_eq!(rig.read_as("sa", &a), Vec::<String>::new());
     assert_eq!(rig.daemon.lock().journal.pending("sa"), 0);
 }
 
@@ -137,7 +137,7 @@ fn a_nested_worktree_is_not_its_parents_business() {
     let _ = rig.follow(&main);
     let inner = rig.follow(&nested);
     rig.say(&inner.path, "");
-    assert!(rig.read_as("main", &main).is_empty());
+    assert_eq!(rig.read_as("main", &main), Vec::<String>::new());
     assert_eq!(rig.read_as("inner", &nested).len(), 1);
 }
 
@@ -160,7 +160,7 @@ fn a_session_scope_follows_the_session_into_another_tree() {
         })
     };
     assert_eq!(read("s-1").len(), 1);
-    assert!(read("s-2").is_empty());
+    assert_eq!(read("s-2"), Vec::<String>::new());
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn a_derived_identity_starts_at_the_present_and_then_resumes() {
         Request { op: Op::Seek, consumer: "stream:x".into(), if_new: true, ..Request::default() };
     assert_eq!(rig.daemon.handle(&seek).cursor, 1);
     let read = || rig.read(Request { consumer: "stream:x".into(), ..Request::default() });
-    assert!(read().is_empty());
+    assert_eq!(read(), Vec::<String>::new());
     rig.say("new", "");
     assert_eq!(rig.daemon.handle(&seek).cursor, 1, "a second seed must not skip anything");
     assert_eq!(read(), ["new broke"]);
@@ -408,7 +408,7 @@ fn a_restarted_daemon_remembers_what_it_said() {
     let again = Daemon::new(rig.state.path(), options(), Box::new(Fake::new())).unwrap();
     assert!(again.lock().watches.get(&watch.id).is_some());
     let read = Request { op: Op::Events, consumer: "c".into(), ..Request::default() };
-    assert!(again.handle(&read).events.is_empty());
+    assert_eq!(again.handle(&read).events, Vec::<Event>::new());
     assert_eq!(again.lock().journal.latest(), 1);
 }
 
@@ -557,7 +557,7 @@ fn a_pin_finding_is_reported_once_per_repository_and_only_when_subscribed() {
         let events = daemon.lock().journal.since(0, 0);
         events.into_iter().map(|e| (e.target, e.title)).collect::<Vec<_>>()
     };
-    assert!(scan(|_| false).is_empty());
+    assert_eq!(scan(|_| false), Vec::<(String, String)>::new());
     let title = ".github/workflows/ci.yml:4 uses actions/checkout@v4, which is not SHA-pinned";
     assert_eq!(scan(|_| true), [("o/r".to_owned(), title.to_owned())]);
 }
@@ -582,7 +582,7 @@ fn git_is_not_sent_into_a_tree_that_is_someone_elses() {
     let daemon = Daemon::new(state.path(), opts, Box::new(Fake::new())).unwrap();
     let _ = daemon.handle(&Request { op: Op::Watch, watch: Some(watch), ..Request::default() });
     daemon.audit_pins(now());
-    assert!(daemon.lock().journal.since(0, 0).is_empty());
+    assert_eq!(daemon.lock().journal.since(0, 0), Vec::<Event>::new());
 }
 
 #[test]
@@ -649,8 +649,7 @@ fn a_deleted_worktree_does_not_become_the_checkout_around_it() {
     let watch = rig.follow(&nested);
     fs::remove_dir_all(&nested).unwrap();
     rig.daemon.retarget(now());
-    let state = rig.daemon.lock();
-    let watch = state.watches.get(&watch.id).unwrap();
+    let watch = rig.daemon.lock().watches.get(&watch.id).unwrap().clone();
     assert_eq!(watch.branch, "");
     assert!(watch.note.ends_with("is gone"), "{}", watch.note);
 }
@@ -682,9 +681,8 @@ fn a_watch_on_a_tree_that_is_someone_elses_stops_naming_a_pull_request() {
     // Nothing is polled for it, and the reason is said once.
     assert_eq!(rig.fake.calls("get_pr"), polls);
     let said = again.handle(&Request { op: Op::Events, all: true, ..Request::default() });
-    let notes: Vec<_> =
-        said.events.iter().filter(|e| e.title.contains("belongs to another user")).collect();
-    assert_eq!(notes.len(), 1, "{:?}", said.events);
+    let notes = said.events.iter().filter(|e| e.title.contains("belongs to another user")).count();
+    assert_eq!(notes, 1, "{:?}", said.events);
 }
 
 #[test]
@@ -693,7 +691,7 @@ fn a_rate_limit_note_is_one_event_whatever_its_request_id() {
     let _ = rig.follow(&rig.tree("a", "topic"));
     for (round, id) in ["AB:1", "CD:2"].into_iter().enumerate() {
         rig.fake.set(|c| c.open_pr_err = Some(format!("API rate limit, request ID {id}")));
-        rig.daemon.retarget(now() + SignedDuration::from_secs(61 * round as i64));
+        rig.daemon.retarget(now() + SignedDuration::from_secs(61 * i64::try_from(round).unwrap()));
     }
     assert_eq!(rig.fake.calls("find_open_pr"), 2);
     assert_eq!(rig.read(Request { all: true, ..Request::default() }).len(), 1);

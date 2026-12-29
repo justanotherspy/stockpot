@@ -6,7 +6,7 @@
 use freezer::{Fact, Firmware};
 
 /// What the pages ask about the laptop.
-pub trait Machine: Send + Sync {
+pub(super) trait Machine: Send + Sync {
     /// The firmware updates that are waiting, and what stands in their way.
     fn firmware(&self) -> Firmware;
 
@@ -15,7 +15,7 @@ pub trait Machine: Send + Sync {
 }
 
 /// fwupd, `/sys` and `/proc`, through the freezer crate.
-pub struct Real;
+pub(super) struct Real;
 
 impl Machine for Real {
     fn firmware(&self) -> Firmware {
@@ -29,7 +29,7 @@ impl Machine for Real {
 
 /// A laptop that answers from what a test gave it.
 #[cfg(test)]
-pub mod fake {
+pub(super) mod fake {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use freezer::{Check, Mark, Update};
@@ -38,7 +38,7 @@ pub mod fake {
 
     /// Answers from what it holds, and counts how often fwupd was asked.
     #[derive(Default)]
-    pub struct Fake {
+    pub(crate) struct Fake {
         /// What fwupd has waiting.
         pub firmware: Firmware,
         /// What the laptop is.
@@ -49,7 +49,7 @@ pub mod fake {
 
     impl Fake {
         /// How often the firmware was asked for so far.
-        pub fn asked(&self) -> usize {
+        pub(crate) fn asked(&self) -> usize {
             self.asked.load(Ordering::SeqCst)
         }
     }
@@ -71,7 +71,7 @@ pub mod fake {
 
     /// Two updates that could go in now, one of them with a restart, and a
     /// backup that is a little old.
-    pub fn waiting() -> Firmware {
+    pub(crate) fn waiting() -> Firmware {
         Firmware {
             available: true,
             note: None,
@@ -107,7 +107,7 @@ pub mod fake {
     }
 
     /// A laptop on battery with too little charge: nothing may go in.
-    pub fn on_battery() -> Firmware {
+    pub(crate) fn on_battery() -> Firmware {
         Firmware {
             checks: vec![
                 check("Power", "on battery, and Engine needs the charger", Mark::Bad),
@@ -121,7 +121,7 @@ pub mod fake {
     }
 
     /// What `/sys`, `/proc` and `df` said about a made-up laptop.
-    pub fn facts() -> Vec<Fact> {
+    pub(crate) fn facts() -> Vec<Fact> {
         let fact = |part: &str, name: &str, value: &str, percent, mark| Fact {
             part: part.into(),
             name: name.into(),

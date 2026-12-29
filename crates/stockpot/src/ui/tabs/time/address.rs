@@ -10,8 +10,8 @@ use crate::ui::kit::text::{cells, plain};
 
 /// The host (and port) of `url`, without the scheme, the path, the query or
 /// any `user:password@` in front. What comes back is safe to draw.
-pub fn host(url: &str) -> String {
-    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+pub(crate) fn host(url: &str) -> String {
+    let rest = url.trim().split_once("://").map_or_else(|| url.trim(), |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
     plain(host)
@@ -19,21 +19,21 @@ pub fn host(url: &str) -> String {
 
 /// Whether `url` carries something that must stay off a screen and off a
 /// command line: a `user:password@` in front of the host, or a query.
-pub fn carries_secret(url: &str) -> bool {
-    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, rest)| rest);
+pub(crate) fn carries_secret(url: &str) -> bool {
+    let rest = url.trim().split_once("://").map_or_else(|| url.trim(), |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     authority.contains('@') || rest.contains('?')
 }
 
 /// Whether `url` is sent in the clear: anything but `https`.
-pub fn in_the_clear(url: &str) -> bool {
+pub(crate) fn in_the_clear(url: &str) -> bool {
     !url.trim().get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
 }
 
 /// The addresses on this machine that `url` leads to: none when it leads to
 /// another one. A name is never looked up, so nothing leaves the machine to
 /// find this out. The port is the one in `url`, else the scheme's.
-pub fn loopback_addrs(url: &str) -> Vec<SocketAddr> {
+pub(crate) fn loopback_addrs(url: &str) -> Vec<SocketAddr> {
     let host = host(url);
     let (name, port) = host.strip_prefix('[').and_then(|rest| rest.split_once(']')).map_or_else(
         || host.rsplit_once(':').map_or((host.as_str(), ""), |(name, port)| (name, port)),
@@ -49,14 +49,13 @@ pub fn loopback_addrs(url: &str) -> Vec<SocketAddr> {
     } else {
         name.parse().ok().filter(IpAddr::is_loopback).into_iter().collect()
     };
-    port.map(|port| ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
-        .unwrap_or_default()
+    port.map_or_default(|port| ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
 }
 
 /// A file's path in at most `width` cells: `~` for the home folder, and when
 /// that is still too long, its end with `…` in front, since the end is what
 /// tells one file from another. What comes back is safe to draw.
-pub fn short_path(path: &Path, home: Option<&Path>, width: usize) -> String {
+pub(crate) fn short_path(path: &Path, home: Option<&Path>, width: usize) -> String {
     let whole = home
         .filter(|home| home.parent().is_some())
         .and_then(|home| path.strip_prefix(home).ok())
@@ -66,9 +65,9 @@ pub fn short_path(path: &Path, home: Option<&Path>, width: usize) -> String {
         return whole;
     }
     let mut kept: Vec<char> = Vec::new();
-    let mut taken = 1;
+    let mut taken = 1_usize;
     for letter in whole.chars().rev() {
-        taken += cells(letter.encode_utf8(&mut [0; 4]));
+        taken = taken.saturating_add(cells(letter.encode_utf8(&mut [0; 4])));
         if taken > width {
             break;
         }
@@ -82,7 +81,7 @@ pub fn short_path(path: &Path, home: Option<&Path>, width: usize) -> String {
 }
 
 /// [`short_path`] with this person's home folder.
-pub fn short(path: &Path, width: usize) -> String {
+pub(crate) fn short(path: &Path, width: usize) -> String {
     short_path(path, std::env::home_dir().as_deref(), width)
 }
 

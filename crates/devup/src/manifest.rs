@@ -151,8 +151,8 @@ impl Module {
             on: text(field("on")),
             own: text(field("own")),
             requires: given(field("requires")).map(lines),
-            needs: given(field("needs")).map(lines).unwrap_or_default(),
-            update: given(field("update")).map(lines).unwrap_or_default(),
+            needs: given(field("needs")).map_or_default(lines),
+            update: given(field("update")).map_or_default(lines),
             // The original asks whether it is empty, not whether it is there.
             script: text(field("script")).filter(|script| !script.is_empty()),
             completions: text(field("completions").get("generate").unwrap_or(&Value::Null)),
@@ -162,7 +162,7 @@ impl Module {
                 Install {
                     installer: text(field("installer")),
                     how: text(field("how")).unwrap_or_default(),
-                    wants: given(field("wants")).map(lines).unwrap_or_default(),
+                    wants: given(field("wants")).map_or_default(lines),
                     unless: text(field("unless")),
                     apt: text(field("apt")),
                     brew: text(field("brew")),
@@ -502,7 +502,7 @@ mod tests {
         // And the other way round: nothing embedded is left over.
         for (path, _) in SCRIPTS {
             assert!(
-                path.ends_with(".asc")
+                Path::new(path).extension().is_some_and(|extension| extension == "asc")
                     || ["modules/lib.sh", "modules/install.sh"].contains(path)
                     || scripts.contains(path),
                 "{path} is unused"

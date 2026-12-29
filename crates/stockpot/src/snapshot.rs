@@ -16,7 +16,7 @@ use shuck_core::plain::one_line;
 
 /// One look at everything.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Snapshot {
+pub(crate) struct Snapshot {
     /// The checkout the CI and pin lines are about.
     pub dir: PathBuf,
     pub time: Time,
@@ -30,7 +30,7 @@ pub struct Snapshot {
 
 /// Today in Claude Code, from garlic's state.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Time {
+pub(crate) struct Time {
     pub minutes: f64,
     /// The last break threshold: the day's budget.
     pub target_minutes: Option<i64>,
@@ -45,14 +45,14 @@ pub struct Time {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Day {
+pub(crate) struct Day {
     pub date: String,
     pub minutes: f64,
 }
 
 /// Where a pull request stands.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Ci {
+pub(crate) struct Ci {
     /// `passing`, `failing`, `running`, or `unknown` with `note` saying why.
     pub verdict: String,
     pub target: Option<String>,
@@ -67,7 +67,7 @@ pub struct Ci {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct FailedJob {
+pub(crate) struct FailedJob {
     pub name: String,
     pub steps: Vec<String>,
     /// The most telling line of the first failing step.
@@ -76,14 +76,14 @@ pub struct FailedJob {
 
 /// The checkout's workflow action pins, from its own files.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Pins {
+pub(crate) struct Pins {
     pub total: usize,
     pub unpinned: usize,
 }
 
 /// What `restock` would do.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Toolchain {
+pub(crate) struct Toolchain {
     pub due: Vec<String>,
     pub fresh: usize,
     pub missing: usize,
@@ -92,21 +92,21 @@ pub struct Toolchain {
 
 /// The HEY Imbox, by count only.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Mail {
+pub(crate) struct Mail {
     pub unseen: Option<usize>,
     pub note: Option<String>,
 }
 
 /// The dead-drop queue on this machine.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct Drops {
+pub(crate) struct Drops {
     pub queued: usize,
     pub dead: usize,
 }
 
 /// Look at everything. The slow parts run side by side; `offline` leaves out
 /// the ones that need a network.
-pub fn collect(dir: &Path, offline: bool) -> Snapshot {
+pub(crate) fn collect(dir: &Path, offline: bool) -> Snapshot {
     std::thread::scope(|s| {
         let ci = s.spawn(|| if offline { ci_last_known(dir) } else { ci_now(dir) });
         let mail = s.spawn(|| if offline { offline_mail() } else { mail() });
@@ -126,7 +126,7 @@ pub fn collect(dir: &Path, offline: bool) -> Snapshot {
 }
 
 /// Today's time and the week behind it.
-pub fn time() -> Time {
+pub(crate) fn time() -> Time {
     let paths = Paths::resolve();
     let config = read_config(&paths);
     let state = load_state(&paths, config.reset_hour);
@@ -260,7 +260,7 @@ fn outdated(s: &shuck_monitor::Standing, now: jiff::Timestamp) -> Option<String>
 }
 
 /// What the background monitor saw on its last look: no network.
-pub fn ci_last_known(dir: &Path) -> Ci {
+pub(crate) fn ci_last_known(dir: &Path) -> Ci {
     let Some(s) = shuck_monitor::last_known(dir) else {
         return Ci {
             verdict: "unknown".to_owned(),
@@ -343,10 +343,10 @@ fn mail() -> Mail {
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => note("hey took too long"),
         Err(_) => note("hey did not run"),
         Ok((3, _)) => note("not signed in (hey auth login)"),
-        Ok((0, out)) => match unseen(&out) {
-            Some(n) => Mail { unseen: Some(n), note: None },
-            None => note("hey answered something unexpected"),
-        },
+        Ok((0, out)) => unseen(&out).map_or_else(
+            || note("hey answered something unexpected"),
+            |n| Mail { unseen: Some(n), note: None },
+        ),
         Ok((n, _)) => note(&format!("hey exited {n}")),
     }
 }
@@ -364,7 +364,10 @@ const LEFTOVER: Duration = Duration::from_millis(300);
 
 /// Run a command for at most `limit`, returning its exit code and stdout.
 /// It is killed when the time is up.
-pub fn output_within(command: &mut Command, limit: Duration) -> std::io::Result<(i32, String)> {
+pub(crate) fn output_within(
+    command: &mut Command,
+    limit: Duration,
+) -> std::io::Result<(i32, String)> {
     let mut child =
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let (tell, told) = mpsc::channel();

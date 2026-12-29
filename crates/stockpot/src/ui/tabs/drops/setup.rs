@@ -24,7 +24,7 @@ const NAMES: usize = 10;
 
 /// What is known in this screen of the two things the server needs for
 /// Slack. Only whether they are set is known: never what they are.
-fn slack_words(slack: (bool, bool)) -> &'static str {
+const fn slack_words(slack: (bool, bool)) -> &'static str {
     match slack {
         (true, true) => {
             "Both are set in this screen, so a server started from here passes drops on."
@@ -56,7 +56,7 @@ fn step(number: usize, name: &str, words: &str, width: usize) -> Vec<Line<'stati
 }
 
 /// The page, for a pane `width` cells wide.
-pub fn lines(source: &Source, width: usize) -> Vec<Line<'static>> {
+pub(super) fn lines(source: &Source, width: usize) -> Vec<Line<'static>> {
     let host = source.endpoint.host();
     let mut lines = vec![heading("no dead drop here yet"), Line::default()];
     let what = format!(
@@ -93,7 +93,7 @@ pub fn lines(source: &Source, width: usize) -> Vec<Line<'static>> {
 }
 
 /// Draws the page.
-pub fn draw(f: &mut Frame<'_>, area: Rect, source: &Source) {
+pub(super) fn draw(f: &mut Frame<'_>, area: Rect, source: &Source) {
     let area = inset(area, 2);
     let mut lines = lines(source, usize::from(area.width));
     let room = usize::from(area.height);
@@ -107,7 +107,7 @@ pub fn draw(f: &mut Frame<'_>, area: Rect, source: &Source) {
 }
 
 /// Opens the page of the command that starts the server.
-pub fn open_serve() -> Act {
+pub(super) fn open_serve() -> Act {
     catalog::find(&["serve"])
         .map_or(Act::None, |entry| Act::Push(Box::new(CommandPage::new(entry))))
 }
@@ -155,7 +155,7 @@ mod tests {
         assert!(matches!(open_serve(), Act::Push(_)));
         let (_dir, source) = source();
         for width in [0, 1, 20, 40] {
-            assert!(!lines(&source, width).is_empty());
+            assert_ne!(lines(&source, width), Vec::<Line<'_>>::new());
         }
     }
 }

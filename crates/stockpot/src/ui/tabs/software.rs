@@ -15,13 +15,13 @@ use super::menu::Menu;
 use crate::ui::{kit::sections::Sections, view::View};
 
 /// A few words about the tab, over its list of commands.
-pub const ABOUT: &str = "Toolchains, command-line tools and the system's own packages, kept fresh by restock. The plan comes first: nothing is installed or removed until you run it.";
+pub(crate) const ABOUT: &str = "Toolchains, command-line tools and the system's own packages, kept fresh by restock. The plan comes first: nothing is installed or removed until you run it.";
 
 /// The picture that goes with it.
-pub const SCENE: usize = 1;
+pub(crate) const SCENE: usize = 1;
 
 /// The tab's first page.
-pub fn page() -> Box<dyn View> {
+pub(crate) fn page() -> Box<dyn View> {
     Box::new(Sections::new(
         "Software",
         vec![

@@ -157,6 +157,8 @@ impl World {
         self.pulls.entry(number).or_insert_with(|| a_pull(number, title, BOT, branch, head))
     }
 
+    // One arm for each request the pretend GitHub answers.
+    #[allow(clippy::too_many_lines)]
     fn answer(&mut self, seen: &Seen) -> Reply {
         let path = seen.path.split('?').next().unwrap_or_default().to_owned();
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
@@ -183,7 +185,7 @@ impl World {
             }
             ("PUT", ["repos", "o", "r", "actions", "permissions", "workflow"]) => {
                 let body: Value = serde_json::from_str(&seen.body).unwrap();
-                let held = self.gets.get(&path).map(|r| r.body.clone()).unwrap_or_default();
+                let held = self.gets.get(&path).map_or_default(|r| r.body.clone());
                 let mut now: Value = serde_json::from_str(&held).unwrap();
                 for (key, value) in body.as_object().unwrap() {
                     now[key] = value.clone();
@@ -249,7 +251,8 @@ impl World {
             }
             ("POST", ["repos", "o", "r", "issues", n, "comments"]) => {
                 if let Some(pull) = self.pulls.get_mut(&number(n)) {
-                    pull["comments"] = json!(pull["comments"].as_u64().unwrap_or(0) + 1);
+                    pull["comments"] =
+                        json!(pull["comments"].as_u64().unwrap_or(0).saturating_add(1));
                 }
                 Reply::status(
                     201,
@@ -319,22 +322,24 @@ impl Fake {
     }
 
     fn skim_in(&self, dir: &Path, words: &[&str]) -> (Result<(), String>, String) {
-        self.run(self.session(), dir, words)
+        run(&self.session(), dir, words)
     }
 
     /// [`Self::skim`] with pending reviews kept under `state`.
     fn skim_kept(&self, state: &Path, words: &[&str]) -> (Result<(), String>, String) {
         let dir = tempfile::tempdir().unwrap();
-        self.run(self.session().with_state(Some(state.to_owned())), dir.path(), words)
+        run(&self.session().with_state(Some(state.to_owned())), dir.path(), words)
     }
+}
 
-    fn run(&self, session: Session, dir: &Path, words: &[&str]) -> (Result<(), String>, String) {
-        let cli =
-            Top::try_parse_from(std::iter::once("skim").chain(words.iter().copied())).unwrap().cli;
-        let mut out = Vec::new();
-        let done = skim::run_in(&cli, &session, dir, &mut out).map_err(|e| format!("{e:#}"));
-        (done, String::from_utf8(out).unwrap())
-    }
+/// Runs `stockpot skim <words>` in `dir` with `session`, and gives what it
+/// answered and what it printed.
+fn run(session: &Session, dir: &Path, words: &[&str]) -> (Result<(), String>, String) {
+    let cli =
+        Top::try_parse_from(std::iter::once("skim").chain(words.iter().copied())).unwrap().cli;
+    let mut out = Vec::new();
+    let done = skim::run_in(&cli, session, dir, &mut out).map_err(|e| format!("{e:#}"));
+    (done, String::from_utf8(out).unwrap())
 }
 
 #[derive(Parser)]
@@ -379,7 +384,7 @@ fn a_repository_in_good_order_reads_as_one() {
         .collect();
     assert_eq!(not_passing.len(), 0, "{not_passing:?}");
     assert_eq!(repo.posture.len(), 25);
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     // Reading sends the token as a header and nothing else writes it down.
     assert!(
         fake.stub.seen().iter().all(|s| s.method == "GET" && s.auth.as_deref() == Some("Bearer t"))
@@ -424,7 +429,7 @@ fn a_source_that_refuses_is_unread_and_never_clean() {
         text.contains("Not everything could be read. What is missing is not known to be fine:")
     );
     assert!(text.contains("o/r: could not read the code scanning alerts (403: "));
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -532,7 +537,7 @@ fn updates_are_sorted_into_ready_and_held_with_the_reason() {
         prs.starts_with("o/r: 7 open pull requests\n") && prs.contains("Tidy the readme"),
         "{prs}"
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -631,7 +636,7 @@ fn a_plan_that_is_not_the_one_shown_is_not_run() {
     assert!(why.starts_with("The plan is not the one you were shown: its digest is "), "{why}");
     assert!(why.contains(&format!("not {digest}. Nothing was changed.")));
     assert!(text.starts_with("Plan: "), "the plan as it is now is printed: {text}");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -649,7 +654,7 @@ fn a_step_whose_ground_moved_is_refused_and_the_rest_is_not_tried() {
     let Outcome::Refused { why } = &report[0].outcome else { panic!("{:?}", report[0]) };
     assert!(why.starts_with("It is no longer ready (checks_failed): "), "{why}");
     assert_eq!(report[1].outcome, Outcome::Skipped);
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 
     // A head that moved is refused before anything is sent, too.
     fake.change(|w| {
@@ -668,7 +673,7 @@ fn a_step_whose_ground_moved_is_refused_and_the_rest_is_not_tried() {
     fake.change(|w| w.pulls.get_mut(&1).unwrap()["state"] = json!("closed"));
     let report = apply::apply(&session, &made);
     assert_eq!(report[0].outcome, Outcome::Refused { why: "It is no longer open.".into() });
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -713,7 +718,7 @@ fn flags_that_change_nothing_alone_say_what_they_need() {
             .unwrap_err()
             .starts_with("--apply needs something to do")
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     // clap refuses the combinations that make no sense before anything is read.
     for words in [
         vec!["updates", "o/r", "--merge-ready", "--plan", "--apply"],
@@ -760,7 +765,7 @@ fn a_pull_request_is_shown_with_its_files_checks_and_reviews() {
         v["pull"]["files"][0]["hunks"][0]["lines"][1],
         json!({"kind": "removed", "old": 2, "new": null, "text": "b"})
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     assert!(fake.skim(&["pr", "o/r"]).0.is_err(), "a repository is not a pull request");
 }
 
@@ -806,7 +811,7 @@ fn approving_and_merging_one_pull_request_is_a_plan_then_two_requests_in_order()
             digest_in(&text)
         )
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 
     let digest = digest_in(&text);
     let head = sha('7');
@@ -862,12 +867,12 @@ fn a_head_that_is_not_the_one_named_changes_nothing() {
     let (done, text) = fake.skim(&["pr", "o/r#7", "--approve", "--head", &other, "--apply"]);
     assert!(done.is_err());
     assert!(text.contains("Its head is now 7777777, not 0000000"), "{text}");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     // A method the repository does not allow is not planned either.
     let (done, text) = fake.skim(&["pr", "o/r#7", "--merge=rebase", "--apply"]);
     assert!(done.is_err());
     assert!(text.contains("A rebase merge is not allowed here (allowed: squash)."), "{text}");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 // ── A review with comments on lines ──────────────────────────────────────
@@ -878,7 +883,7 @@ fn kept_review(state: &Path, head: char) -> Pending {
     let mut kept = Pending::new("o", "r", 1, &sha(head));
     kept.put("Cargo.lock", 2, "RIGHT", "why c?");
     kept.put("Cargo.lock", 2, "LEFT", "b was fine");
-    kept.summary = "two questions".to_owned();
+    "two questions".clone_into(&mut kept.summary);
     kept.verdict = Some(PendingVerdict::RequestChanges);
     kept.save(state).unwrap();
     kept
@@ -902,7 +907,7 @@ fn a_kept_review_is_shown_with_the_pull_request_and_nothing_is_sent() {
     assert_eq!(v["pending"]["notes"][1]["side"], "LEFT");
     // Without a place to keep reviews there is nothing to show.
     assert!(!fake.skim(&["pr", "o/r#1"]).1.contains("Your review"));
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -923,7 +928,7 @@ fn a_review_is_a_plan_then_one_request_and_then_it_is_no_longer_pending() {
         )),
         "{text}"
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     let kept = Pending::path(state.path(), "o", "r", 1).unwrap();
     assert!(kept.exists(), "a plan sends nothing and drops nothing");
 
@@ -1004,7 +1009,7 @@ fn a_review_whose_comments_moved_or_changed_is_not_sent() {
     assert!(done.unwrap_err().contains("is not a pending review"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
     assert!(fake.skim_kept(state.path(), &["pr", "o/r#1"]).0.is_ok(), "looking still works");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1071,7 +1076,7 @@ fn the_posture_is_shown_check_by_check_with_the_fix_it_would_plan() {
         .unwrap();
     assert_eq!(check["verdict"], "fail");
     assert_eq!(check["fix"]["request"]["method"], "PATCH");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 // These four are one story told in parts: every run reads the whole
@@ -1094,7 +1099,7 @@ fn a_fix_plan_names_each_request_and_what_it_left_out() {
     assert!(text.contains("      alone  stockpot skim secure o/r --fix secret-scanning --apply"));
     assert!(text.contains("Not planned:\n  push-protection  It already passes."));
     assert!(text.trim_end().ends_with(&format!("stockpot skim secure o/r --fix secret-scanning merge-methods push-protection --apply --expect {}", digest_in(&text))));
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1144,7 +1149,7 @@ fn with_nothing_left_to_fix_nothing_is_sent_and_a_fix_needs_a_real_check_and_one
         fake.skim(&["secure", "--owner", "o", "--fix"]).0.is_err(),
         "the owner's listing is not there, and a fix is for one repository"
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1178,7 +1183,7 @@ fn a_fix_is_refused_when_the_setting_is_no_longer_what_the_plan_read() {
     let made = plan::fixes(&repo, &["secret-scanning".to_owned()], &[]).unwrap();
     // Someone turns it on by hand before the plan is applied.
     fake.change(|w| {
-        w.repo["security_and_analysis"]["secret_scanning"] = json!({"status": "enabled"})
+        w.repo["security_and_analysis"]["secret_scanning"] = json!({"status": "enabled"});
     });
     let report = apply::apply(&session, &made);
     let Outcome::Refused { why } = &report[0].outcome else { panic!("{:?}", report[0]) };
@@ -1186,7 +1191,7 @@ fn a_fix_is_refused_when_the_setting_is_no_longer_what_the_plan_read() {
         why,
         "secret-scanning read \"disabled\" when the plan was made and now reads \"enabled\" (pass)."
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1227,7 +1232,7 @@ fn a_flag_written_first_does_not_take_the_target_for_its_value() {
     assert!(two.starts_with("Plan: fix the posture of o/r (2 steps"), "{two}");
     let (_, same) = fake.skim(&["secure", "o/r", "--fix", "secret-scanning", "merge-methods"]);
     assert_eq!(digest_in(&two), digest_in(&same));
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1282,7 +1287,7 @@ fn renovate_says_whether_it_is_set_up_and_what_looks_off() {
     let (done, text) = fake.skim(&["renovate", "o/r"]);
     done.unwrap();
     assert!(text.starts_with("o/r: Renovate is not set up\n  dashboard: no open dependency dashboard issue\n  open updates: 0 (0 ready)\n  Looks off:\n"), "{text}");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 /// The busy repository, and an owner whose listing has it alone.
@@ -1315,7 +1320,7 @@ fn with_no_owner_the_owner_of_the_checkout_is_listed_and_the_next_step_is_named(
         lines.last().unwrap(),
         &"3 update(s) can be merged now. See the plan: stockpot skim updates --owner o --merge-ready"
     );
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1326,7 +1331,7 @@ fn an_owner_as_json_has_the_schema_and_every_update_with_its_readiness() {
     let v: Value = serde_json::from_str(&json).unwrap();
     assert_eq!((v["schema"].as_u64(), v["repos"][0]["name"].as_str()), (Some(1), Some("r")));
     assert_eq!(v["repos"][0]["updates"][3]["readiness"]["state"], "held");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1335,7 +1340,7 @@ fn a_repository_named_one_by_one_gets_its_own_plan_line() {
     let (_, named) = fake.skim(&["repos", "--repo", "o/r"]);
     let hint = "3 update(s) of o/r can be merged now. See the plan: stockpot skim updates o/r --merge-ready\n";
     assert!(named.ends_with(hint), "{named}");
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
 }
 
 #[test]
@@ -1356,7 +1361,7 @@ fn a_plan_as_json_carries_every_step_and_its_command() {
     assert_eq!(step["command"][0], "skim");
     assert_eq!(v["plan"]["command"].as_array().unwrap().last().unwrap(), &v["plan"]["digest"]);
     assert!(v.get("report").is_none());
-    assert!(fake.writes().is_empty());
+    assert_eq!(fake.writes(), Vec::<String>::new());
     let (done, json) = fake.skim(&["updates", "o/r", "--merge-ready", "--json", "--apply"]);
     done.unwrap();
     let v: Value = serde_json::from_str(&json).unwrap();

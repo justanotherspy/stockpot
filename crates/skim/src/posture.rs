@@ -1,10 +1,14 @@
 //! The security posture of one repository: a list of checks, each with
 //! what was read, how it came out, why it matters and, where one request
-//! can put it right, the fix. Pure: the facts are read elsewhere (`load`)
-//! and handed in, so every rule is tested without a network.
+//! can put it right, the fix.
+//!
+//! Pure: the facts are read elsewhere (`load`) and handed in, so every
+//! rule is tested without a network.
 //!
 //! A fact that could not be read makes its check `unknown` with the
 //! reason. It never makes it pass.
+
+use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use shuck_core::model::SourceStatus;
@@ -344,10 +348,10 @@ fn security_policy(f: &Facts) -> Check {
         why: "It tells someone who finds a vulnerability where to report it.",
     };
     match &f.files {
-        Ok(files) => match files.find("SECURITY.md") {
-            Some(path) => SPEC.is(Verdict::Pass, path),
-            None => SPEC.is(Verdict::Warn, "no SECURITY.md in the root, .github or docs"),
-        },
+        Ok(files) => files.find("SECURITY.md").map_or_else(
+            || SPEC.is(Verdict::Warn, "no SECURITY.md in the root, .github or docs"),
+            |path| SPEC.is(Verdict::Pass, path),
+        ),
         Err(unread) => SPEC.unread(unread),
     }
 }
@@ -382,6 +386,8 @@ fn codeowners(f: &Facts) -> Check {
 
 /// What guards the default branch, from rulesets or from the older branch
 /// protection.
+// Each flag is one protection GitHub reports by itself, and one check reads each.
+#[allow(clippy::struct_excessive_bools)]
 struct Guard {
     source: &'static str,
     force_push_blocked: bool,
@@ -583,7 +589,7 @@ fn admin_bypass(f: &Facts) -> Check {
                 );
             }
             Some(actors) => {
-                modes.extend(actors.iter().map(|a| (a.mode.as_str(), a.actor_type.as_str())))
+                modes.extend(actors.iter().map(|a| (a.mode.as_str(), a.actor_type.as_str())));
             }
         }
     }
@@ -799,10 +805,10 @@ fn open_alerts(f: &Facts) -> Check {
         )
     };
     if !blind.is_empty() {
-        read.push_str(&format!("; could not read: {}", blind.join(", ")));
+        let _ = write!(read, "; could not read: {}", blind.join(", "));
     }
     if !off.is_empty() {
-        read.push_str(&format!("; not turned on: {}", off.join(", ")));
+        let _ = write!(read, "; not turned on: {}", off.join(", "));
     }
     let verdict = if a.urgent() > 0 {
         Verdict::Fail
@@ -1041,7 +1047,7 @@ pub(crate) mod tests {
             checks(&f).into_iter().filter(|c| c.fix.is_some()).map(|c| c.id).collect();
         assert_eq!(offered, FIXABLE);
         // Every other check is one no single request puts right.
-        let mut bare = f.clone();
+        let mut bare = f;
         bare.rules = Ok(BranchRules::default());
         bare.rulesets = Ok(vec![]);
         bare.files = Ok(Files::default());
@@ -1064,7 +1070,7 @@ pub(crate) mod tests {
         f.actions = Err(refused.clone());
         f.workflow = Err(refused.clone());
         f.files = Err(refused.clone());
-        f.code_scanning_setup = Err(refused.clone());
+        f.code_scanning_setup = Err(refused);
         f.renovate = Renovate::default();
         f.alerts.code_scanning_source =
             SecuritySource { status: SourceStatus::Forbidden, message: "403".into() };

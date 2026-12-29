@@ -1,6 +1,8 @@
-//! Resolves an action reference (`owner/action`, optionally `@v3` or `@v3.1`)
-//! to the latest matching tag and the commit it points to, so a `uses:` line
-//! can be pinned to a SHA. The caller fetches the tags; selection is pure.
+//! Resolves an action reference to the latest matching tag and its commit.
+//!
+//! A reference is `owner/action`, optionally with `@v3` or `@v3.1`, and the
+//! answer is what a `uses:` line needs to be pinned to a SHA. The caller
+//! fetches the tags; selection is pure.
 
 use std::io;
 
