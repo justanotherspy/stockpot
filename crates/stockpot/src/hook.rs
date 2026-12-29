@@ -4,10 +4,11 @@
 //! the session into worktrees and re-checks CI after a push. A hook may never
 //! cost a session anything, so every path exits 0 and stays quiet.
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 /// Handle one event, with Claude Code's payload on stdin.
-pub fn run(event: &str) {
+pub(crate) fn run(event: &str) {
+    leave_quietly_on_a_panic();
     let mut bytes = Vec::new();
     // No payload is still an event worth counting.
     let _ = std::io::stdin().read_to_end(&mut bytes);
@@ -30,4 +31,18 @@ pub fn run(event: &str) {
             garlic::cli::hook_from_str(event, &payload, &mut out);
         }
     }
+}
+
+/// Make a panic end the hook with status 0.
+///
+/// The release build aborts on a panic, and an aborted hook is one Claude
+/// Code reports to the session. The reason goes to stderr, which a hook that
+/// exits 0 does not show.
+fn leave_quietly_on_a_panic() {
+    std::panic::set_hook(Box::new(|info| {
+        let _ = writeln!(std::io::stderr(), "stockpot hook: {info}");
+        // Leaving with 0 from inside the panic is the whole point of this hook.
+        #[allow(clippy::exit)]
+        std::process::exit(0);
+    }));
 }
