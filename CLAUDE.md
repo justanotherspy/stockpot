@@ -81,10 +81,13 @@ never tracks; the licence is not read for them.
    scope, a workflow, or loosening a lint, a rule in `deny.toml`, a
    ruleset or `.claude/settings.json` to make something pass.
 6. A tag is Dan's to make and to push. Never create or push a `v*` tag,
-   and never run `scripts/release-settings.sh` unasked.
-7. Hand a diff that touches `.github/`, `scripts/`, `.claude/`,
-   `deny.toml` or the dependencies to the `security-reviewer` agent
-   before it is pushed.
+   and never run `scripts/release-settings.sh` unasked. While a release
+   tag is made and not yet pushed, push a branch with `git push
+   --no-follow-tags`.
+7. Hand a diff that touches `.github/`, `scripts/`, the justfile,
+   `crates/devup/modules/`, `plugins/stockpot/`, `.claude/`, `deny.toml`
+   or the dependencies to the `security-reviewer` agent before it is
+   pushed. Its description says which code goes to it too.
 
 ## Layout
 
@@ -117,10 +120,10 @@ stable, and change the plugin in the same pull request when one must move:
 ## Commands
 
 ```
-just setup [--all]  # the toolchain and the tools, each download pinned and checksummed (--all: the tools of `just ci` too)
+just setup [--all]  # the toolchain (a rolling nightly, through rustup) and the tools; what the script fetches itself is pinned and checksummed (--all: the tools of `just ci` too)
 just doctor         # which tools are here and which are missing; changes nothing
 just check          # nothing-personal, fmt --check, clippy -D warnings, nextest, doctests, rustdoc -D warnings, shellcheck: before every commit
-just ci             # check, a build on stable Rust and audit: before a release
+just ci             # check, a build on stable Rust and audit: before a release, and before a push that touches the dependencies or .github/
 just audit          # cargo-deny, cargo-shear, actionlint, zizmor: after a change to Cargo.toml, Cargo.lock, deny.toml or .github/
 just nothing-personal   # the repository is public: no real address, home folder, link or unseen picture in a tracked file
 just hooks          # opt in to .githooks/: that check and fmt --check before each commit, and the check over its message
@@ -232,10 +235,15 @@ siblings, and force pushes; asks before a tag, a tag push, a release and
 recipes that only check or build. `just run`, `just setup`, `just
 install` and plain `cargo` are left out on purpose: `cargo run -- ...
 --apply` would change the machine. A new recipe gets an allow rule only
-when it writes nothing outside the tree. Do not weaken these rules or
-work around them.
+when it writes nothing outside the tree but cargo's and rustup's own
+directories. Do not weaken these rules or work around them.
 
 `.claude/hooks/session-start.sh` does something only in Claude Code on
 the web: it runs `scripts/setup.sh` and turns the git hooks on, and it
-never fails the session. A cloud session has no allow rules, so the deny
-and ask rules and the hook are what applies there.
+never fails the session. A cloud session that starts with this
+repository alone has no allow rules, so the deny and ask rules and the
+hook are what applies there. A session with several repositories, and a
+cloud thread in a Claude project, read none of the rules in
+`.claude/settings.json` and run no hook: there, run `bash
+scripts/setup.sh` and `git config core.hooksPath .githooks` by hand
+before the first commit, and keep to the deny and ask rules yourself.

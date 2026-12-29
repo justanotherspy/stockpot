@@ -13,13 +13,13 @@
 #                                through an installed cargo-binstall instead
 #                                of compiling them from crates.io source
 #   scripts/setup.sh --doctor    change nothing: say what is here and what is
-#                                missing, and exit 1 when `just check` cannot
-#                                run (`just doctor`)
+#                                missing or too old, and exit 1 when `just
+#                                check` cannot run (`just doctor`)
 #   scripts/setup.sh --help      this text
 #
 # It asks nothing and can be run again: a tool already at its pinned version
 # is left alone, so a second run takes seconds (the session hook under
-# .claude/ runs it in every cloud session). As root it needs no sudo;
+# .claude/ runs it in a cloud session that loads the hook). As root it needs no sudo;
 # otherwise sudo runs only when a system package is missing, and without a
 # terminal only if it needs no password. Every prebuilt download is pinned
 # and its sha256 is checked before it is used.
@@ -84,7 +84,7 @@ for arg in "$@"; do
         --binstall) use_binstall=1 ;;
         --doctor) doctor=1 ;;
         -h | --help)
-            awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
+            awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' scripts/setup.sh
             exit 0
             ;;
         *)
@@ -161,6 +161,14 @@ if [ "$doctor" = 1 ]; then
     }
     echo "required for just check:"
     report just "everything" just --version
+    # A just older than the justfile's minimum-version cannot read it at all.
+    just_min="$(sed -n 's/^set minimum-version := "\([0-9.]*\)".*/\1/p' justfile)"
+    just_has="$(version_of just --version)"
+    if [ -n "$just_min" ] && [ -n "$just_has" ] &&
+        [ "$(printf '%s\n%s\n' "$just_min" "$just_has" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != "$just_min" ]; then
+        printf '  old      %-14s %s, and the justfile needs %s or newer\n' just "$just_has" "$just_min"
+        missing=$((missing + 1))
+    fi
     report rustup "everything" rustup --version
     report cargo "everything" cargo --version
     report cargo-nextest "just test" cargo nextest --version
@@ -185,7 +193,7 @@ if [ "$doctor" = 1 ]; then
     report claude "the plugin's validate and tests" claude --version
     report jq "the plugin's wiring test" jq --version
     if [ "$missing" -ne 0 ]; then
-        echo "$missing tool(s) that just check needs are missing: scripts/setup.sh installs them"
+        echo "$missing tool(s) that just check needs are missing or too old: scripts/setup.sh installs them"
         exit 1
     fi
     exit 0
@@ -489,13 +497,15 @@ for tool in $installed_bins; do
 done
 
 # A shell or a Claude Code session started before rustup was on PATH will not
-# find cargo until it is: hand the directory on where we can.
-bin_dir="${proxy_dir:-$cargo_bin}"
-case ":$orig_path:" in
-    *":$bin_dir:"*) ;;
-    *)
-        if [ -n "${CLAUDE_ENV_FILE:-}" ]; then printf 'export PATH="%s:%s"\n' "$bin_dir" "\$PATH" >>"$CLAUDE_ENV_FILE"; fi
-        note PATH "$bin_dir is not on this shell's PATH: open a new terminal, or run: export PATH=\"$bin_dir:\$PATH\""
-        ;;
-esac
+# find cargo until it is, and just, cargo-nextest and shellcheck are in
+# $cargo_bin wherever the proxies are: hand both directories on where we can.
+for bin_dir in "$cargo_bin" ${proxy_dir:+"$proxy_dir"}; do
+    case ":$orig_path:" in
+        *":$bin_dir:"*) ;;
+        *)
+            if [ -n "${CLAUDE_ENV_FILE:-}" ]; then printf 'export PATH="%s:%s"\n' "$bin_dir" "\$PATH" >>"$CLAUDE_ENV_FILE"; fi
+            note PATH "$bin_dir is not on this shell's PATH: open a new terminal, or run: export PATH=\"$bin_dir:\$PATH\""
+            ;;
+    esac
+done
 echo "Next: just hooks (once in a new clone, before the first commit), then just check before every commit."

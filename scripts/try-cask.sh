@@ -37,6 +37,10 @@ tap="$(brew --repository)/Library/Taps/stockpot/homebrew-try"
 [ ! -e "$tap" ] || fail "$tap exists already"
 home="$(mktemp -d)"
 cleanup() {
+  # `stockpot link --apply` made these, and the cask does not know them.
+  for name in garlic garnish shuck restock devup; do
+    [ ! -L "$bin/$name" ] || rm -f "$bin/$name"
+  done
   brew uninstall --cask --force stockpot/try/stockpot >/dev/null 2>&1 || true
   brew untrust --cask stockpot/try/stockpot >/dev/null 2>&1 || true
   rm -rf "$tap" "$home"
@@ -44,9 +48,10 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$tap/Casks"
 
-# Its settings and state land in a home of their own.
+# Its settings and state land in a home of their own, whatever the calling
+# shell points Claude Code, garlic or the config folder at.
 pot() {
-  HOME="$home" "$bin/stockpot" "$@"
+  env -u CLAUDE_CONFIG_DIR -u GARLIC_DIR -u XDG_CONFIG_HOME HOME="$home" "$bin/stockpot" "$@"
 }
 
 version="$(scripts/version.sh)"

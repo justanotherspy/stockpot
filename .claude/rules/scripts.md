@@ -5,6 +5,7 @@ paths:
   - ".claude/hooks/**"
   - "justfile"
   - "crates/devup/modules/**"
+  - "crates/devup/modules.json"
   - "plugins/stockpot/scripts/**"
   - "plugins/stockpot/tests/*.sh"
 ---
@@ -86,7 +87,8 @@ cloud sessions, and nowhere else.
   `"$@"`, or `{{ quote(name) }}` for a named one. A recipe in which cargo
   builds or tests passes `--locked` (`run` alone does not).
 - A recipe gets an allow rule in `.claude/settings.json` only when it
-  writes nothing outside the tree (`CLAUDE.md` § Claude Code setup).
+  writes nothing outside the tree but cargo's and rustup's own directories
+  (`CLAUDE.md` § Claude Code setup).
 
 ## Hooks
 

@@ -21,9 +21,9 @@ lcov.info
 !.env.example
 
 # Claude Code: per-user settings and notes, and agent worktrees
-.claude/settings.local.json
+**/.claude/settings.local.json
 CLAUDE.local.md
-.claude/worktrees/
+**/.claude/worktrees/
 
 # The plugin (plugins/stockpot): Claude Code writes its types and a tsconfig
 # beside a mod it loads from this folder
@@ -45,6 +45,7 @@ desktop.ini
 *~
 .vscode/
 
-# garnish's benchmark results and scratch docs (crates/garnish)
+# garnish's benchmark results, scratch docs and logs (crates/garnish)
 crates/garnish/bench/results/
 crates/garnish/docs/_tmp/
+crates/garnish/**/*.log

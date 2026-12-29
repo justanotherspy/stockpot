@@ -34,7 +34,7 @@ opened, so the checks a change gets are the ones run on your own machine.
 | recipe | when | what it runs |
 | --- | --- | --- |
 | `just check` | before every push, and better before every commit | the nothing-personal check, `cargo fmt --check`, clippy with warnings as errors, the tests and doctests, rustdoc with warnings as errors, and shellcheck over `scripts/`, the hooks, restock's modules and the plugin's scripts |
-| `just ci` | before a release, and before a push that touches dependencies (`Cargo.toml`, `Cargo.lock`, `deny.toml`), `scripts/` or `.github/` | `just check`, `cargo check` on stable Rust, and the audits: cargo-deny against `deny.toml` (it needs the network), cargo-shear, actionlint and zizmor |
+| `just ci` | before a release, and before a push that touches dependencies (`Cargo.toml`, `Cargo.lock`, `deny.toml`) or `.github/` | `just check`, `cargo check` on stable Rust, and the audits: cargo-deny against `deny.toml` (it needs the network), cargo-shear, actionlint and zizmor |
 
 ## The rules a change keeps
 

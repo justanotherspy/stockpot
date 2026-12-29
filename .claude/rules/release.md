@@ -29,6 +29,10 @@ cask in the tap exists today, and prepare none unasked.
   and to push.
 - A tag is never moved or deleted, and the tag of a deleted release cannot
   be used again. What needs a change to the code is the next version.
+- While a release tag is made and not yet pushed, a session pushes
+  branches with `git push --no-follow-tags`. With `push.followTags=true` in
+  a git config, a plain `git push` sends the tag too, and the ask rules read
+  only the command line.
 
 ## The changelog
 
@@ -59,8 +63,9 @@ cask in the tap exists today, and prepare none unasked.
 
 - **Asset names are a contract** between the matrix in `release-build.yml`,
   the `want` list in `draft release`, `scripts/package-release.sh`,
-  `scripts/render-cask.sh`, the cask template and `docs/releasing.md`:
-  change them together. The targets are `x86_64-unknown-linux-musl` and
+  `scripts/render-cask.sh`, the cask template, `docs/releasing.md` and
+  `SECURITY.md` § Verifying a download: change them together. The targets
+  are `x86_64-unknown-linux-musl` and
   `aarch64-unknown-linux-musl`, and no other. Each has
   `stockpot-<target>.tar.gz` and `stockpot-<target>.sha256` (one
   `<hex>  <archive>` line). With `stockpot-X.Y.Z.cdx.json` and

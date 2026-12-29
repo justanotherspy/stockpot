@@ -333,7 +333,7 @@ Not defended:
 |---|---|---|
 | A dependency carries bad code or a known flaw | A new crate is the maintainer's decision. `just deny` fails on RustSec advisories (unmaintained, unsound and yanked too), a licence off the list, a wildcard version or a source other than crates.io, and an ignored advisory needs its id and a reason. `Cargo.lock` is committed, and the release build, `just deny` and every recipe in which cargo compiles or tests pass `--locked` (`just run` does not) | `CLAUDE.md`, `deny.toml`, `justfile` |
 | A development tool is swapped on the way | Each prebuilt download is pinned to a version and a SHA-256, and rustup comes from a pinned `rustup-init`, never a piped script | `scripts/setup.sh`, `scripts/test-restic.sh` |
-| A Claude Code session reads credentials, publishes or force pushes | Deny rules for reads and edits of credential files, `cargo publish` and its siblings and force pushes. The allow rules name `just` recipes one by one, without `run`, `setup`, `install` or `tag`, and git commands that only read | `.claude/settings.json` |
+| A Claude Code session reads credentials, publishes or force pushes | Deny rules for reads and edits of credential files, `cargo publish` and its siblings and force pushes (`--force`, `-f` or a `+` before the ref; `--force-with-lease` is not matched). The allow rules name `just` recipes one by one, without `run`, `setup`, `install` or `tag`, and `git status`, `diff`, `log`, `show` and the listing of branches. An ask rule stands before `--output` and `--no-index`, and `git diff` given a path outside the tree still prints that file | `.claude/settings.json` |
 | Something personal lands in a public repository | A check for the shapes of real addresses, home folders and private links, in `just check` and in the commit hooks | `scripts/nothing-personal.sh`, `.githooks/` |
 | A test touches the real machine | Tests use temporary homes, stub programs and injected clocks | `CLAUDE.md` § Tests |
 
@@ -355,7 +355,7 @@ proposes none of them.
 
 | control | what stands instead | why |
 |---|---|---|
-| CI on pushes and pull requests | `just check` on the author's machine before every push, and `just ci` before a release. The `main` ruleset has no required checks | The maintainer's decision, written in `CLAUDE.md` ("There is no CI"), which also says not to add such a workflow |
+| CI on pushes and pull requests | `just check` on the author's machine before every push, and `just ci` before a release and before a push that touches the dependencies or `.github/`. The `main` ruleset has no required checks | The maintainer's decision, written in `CLAUDE.md` ("There is no CI"), which also says not to add such a workflow |
 | Code scanning, and a scorecard of the repository's practices | clippy with the workspace's lints, in `just check` | `CLAUDE.md` allows no workflow on pushes or pull requests. No other reason is written down |
 | A check of each pull request's dependency changes | `just deny`, when a person runs it | The same |
 | A scheduled advisory check | `just deny`, when a person runs it. An advisory published after the last run is not seen until the next | No reason is written down |
@@ -365,5 +365,5 @@ proposes none of them.
 | A sandbox for Claude Code | `.claude/settings.json` has deny, ask and allow rules and no sandbox settings. A build that a session runs has the person's rights | No reason is written down |
 | A repository setting that requires SHA pins | Every action in the two workflows is pinned, and `just zizmor` reads them. `scripts/release-settings.sh` sets the environment, the rulesets and immutable releases, and nothing else | No reason is written down |
 | A second reviewer | One maintainer approves their own pull requests | There is one maintainer |
-| A pinned toolchain | Rolling nightly for the tools. `just stable` checks that the code builds on stable | `rust-toolchain.toml` gives the reason: nightly is for clippy's newest lints, not for the code |
+| A pinned toolchain | Rolling nightly for the tools. `just stable` checks that the code builds on stable | `rust-toolchain.toml` gives the reason: nightly is for rustfmt's unstable options and clippy's newest lints, not for the code |
 | Release binaries for macOS | A Mac builds from source with `cargo install`. The release has two Linux targets, and the cask template is Linux only | No reason is written down |

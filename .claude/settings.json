@@ -38,7 +38,8 @@
       "Bash(git push * --force *)",
       "Bash(git push -f *)",
       "Bash(git push * -f)",
-      "Bash(git push * -f *)"
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)"
     ],
     "ask": [
       "Bash(git tag *)",
@@ -57,7 +58,11 @@
       "Bash(scripts/release-settings.sh *)",
       "Bash(./scripts/release-settings.sh *)",
       "Bash(bash scripts/release-settings.sh *)",
-      "Bash(bash ./scripts/release-settings.sh *)"
+      "Bash(bash ./scripts/release-settings.sh *)",
+      "Bash(git diff *--output*)",
+      "Bash(git log *--output*)",
+      "Bash(git show *--output*)",
+      "Bash(git diff *--no-index*)"
     ],
     "allow": [
       "Bash(just)",

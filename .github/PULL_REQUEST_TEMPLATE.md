@@ -11,7 +11,7 @@ values, and never paste its output. -->
 ## Checklist
 
 - [ ] `just check` passes on the last commit (there is no CI behind it)
-- [ ] `just ci` passes too, for a change to dependencies (`Cargo.toml`, `Cargo.lock`, `deny.toml`), `scripts/` or `.github/`
+- [ ] `just ci` passes too, for a change to dependencies (`Cargo.toml`, `Cargo.lock`, `deny.toml`) or `.github/`
 - [ ] Tests added or updated where behaviour changed, and none touches the real home directory or the network
 - [ ] `CHANGELOG.md` has a line under `## Unreleased` for what a user would notice
 - [ ] Docs updated where behaviour or a rule changed (`README.md`, `docs/`, `CLAUDE.md` or `.claude/rules/`)

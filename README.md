@@ -313,17 +313,19 @@ Left out on purpose:
   installed `hey` for one number, the unseen count.
 - **garlic's and shuck's own plugins** stay in their repositories and keep working
   through the links. Switch them off when the stockpot plugin is on.
-- `shuck upgrade` and `shuck setup`: Homebrew does the first and `stockpot setup`
-  the second.
+- `shuck upgrade` and `shuck setup`: `stockpot restock` does the first for a stockpot
+  installed with `cargo install --git`, as Homebrew will once it comes from there, and
+  `stockpot setup` does the second.
 - `devup --doctor` checks the one laptop devup was written for, so it stays with
   the original.
 - The templates, the tap, the renovate preset and the site are not tools.
 
 ## Development
 
-`just setup` installs what the work needs on Linux or a Mac: the Rust toolchain,
-`just`, cargo-nextest and shellcheck, each download pinned and checked against its
-checksum. `just doctor` says what is there and what is missing, and changes nothing.
+`just setup` installs what the work needs on Linux or a Mac: the Rust toolchain
+through rustup, which is a rolling nightly, and `just`, cargo-nextest and shellcheck,
+each of those three pinned and checked against its checksum. `just doctor` says what
+is there and what is missing, and changes nothing.
 
 There is no CI. `just check`, run locally before every push, is the gate: a check
 that no tracked file holds anything of a real person or machine
@@ -336,8 +338,8 @@ puts in `target/tools`.
 `just ci` is `just check` plus a build on stable Rust and `just audit`: cargo-deny
 against [deny.toml](deny.toml) (advisories, licences, sources), cargo-shear for
 dependencies nothing uses, and actionlint and zizmor over the release workflows.
-`just setup --all` installs those tools. Run it before a release and after any
-change to `Cargo.toml`, `Cargo.lock` or `.github/`.
+`just setup --all` installs those tools. Run `just ci` before a release, and before a
+push that touches `Cargo.toml`, `Cargo.lock`, `deny.toml` or `.github/`.
 
 `just plugin-check` checks the plugin and needs Claude Code, shellcheck and jq.
 `cargo build --release` makes the one binary.

@@ -1,6 +1,7 @@
 ---
 paths:
   - ".github/**"
+  - "scripts/release-settings.sh"
 ---
 
 # GitHub workflows and repository settings

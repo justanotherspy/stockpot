@@ -5,8 +5,9 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-# `just setup` installs 1.59.0, and nothing older than this was tried. An
-# older just stops here with a plain message, not at a recipe it cannot read.
+# `just setup` installs 1.59.0, and nothing older than this was tried. A just
+# from 1.55 on says here which version it needs. An older one stops at this
+# line too, because it does not know the setting: run scripts/setup.sh then.
 set minimum-version := "1.56.0"
 
 default:
@@ -17,7 +18,7 @@ default:
 # Nothing personal, fmt --check, clippy, tests, doctests, rustdoc and shellcheck: run before every commit.
 check: nothing-personal fmt-check clippy test doctest docs lint-shell
 
-# check, the build on stable Rust and the audits: before a push that touches dependencies, scripts or workflows.
+# check, the build on stable Rust and the audits: before a release, and before a push that touches dependencies or workflows.
 ci: check stable audit
 
 # fmt --check and clippy.
