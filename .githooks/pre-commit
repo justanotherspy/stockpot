@@ -7,11 +7,12 @@ cd "$(git rev-parse --show-toplevel)"
 scripts/nothing-personal.sh --cached
 # Formatting is checked where rustfmt runs. Where it does not (no cargo, no
 # rustfmt in the toolchain, a toolchain that will not load) the commit goes
-# through and the reason is printed: `just check` is the gate. The probe never
-# fetches a toolchain by itself (rustup 1.28 and later would).
+# through and the reason is printed: `just check` is the gate. Nothing here
+# fetches a toolchain or a component by itself (rustup 1.28 and later would).
+export RUSTUP_AUTO_INSTALL=0
 if ! command -v cargo >/dev/null 2>&1; then
     echo "pre-commit: no cargo here, so formatting was not checked (just setup installs it)" >&2
-elif why="$(RUSTUP_AUTO_INSTALL=0 cargo fmt --version 2>&1)"; then
+elif why="$(cargo fmt --version 2>&1)"; then
     cargo fmt --all --check
 else
     printf 'pre-commit: cargo fmt does not run here, so formatting was not checked (just setup installs it):\n%s\n' "$why" >&2
