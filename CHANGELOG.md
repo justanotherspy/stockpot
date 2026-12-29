@@ -121,7 +121,8 @@ message and its release notes ([docs/releasing.md](docs/releasing.md)).
   go on with a wrong one. `stockpot line` and `stockpot hook` still never fail a
   Claude Code session.
 - When a line cannot be written (a closed pipe, a full disk), `shuck` says so and
-  ends and `restock` goes on. Both used to stop with a panic.
+  ends and `restock` goes on. Both used to stop with a panic. A `shuck --watch`
+  ends too, once nobody can read its progress.
 - `stockpot garnish install` and `garnish doctor` no longer point at `make install`
   when garnish is not on PATH.
 

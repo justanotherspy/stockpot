@@ -217,7 +217,13 @@ fn options(p: &Parsed) -> Options {
 /// and nothing else: there is nowhere left to say so, and no answer or exit
 /// code depends on it.
 fn complain(line: &str) {
-    let _ = writeln!(io::stderr().lock(), "{line}");
+    let _ = say(line);
+}
+
+/// [`complain`] for the one caller that must know whether the line arrived:
+/// `--watch`, which stops once nobody can read its progress.
+fn say(line: &str) -> io::Result<()> {
+    writeln!(io::stderr().lock(), "{line}")
 }
 
 /// Writes to stdout. A reader that went away is not worth an error.
@@ -548,13 +554,16 @@ fn watch(tgt: &Target, o: &Options, p: &Parsed) -> Result<Report> {
         }
         // The report that is answered has its own said when it is printed.
         tell(&report.warnings);
-        complain(&format!(
+        // A watch nobody can read would go on asking GitHub, on the token's
+        // quota, until every check ends: it stops instead.
+        say(&format!(
             "shuck: {running} running, {} failed so far — re-checking in {}",
             report.failed_jobs.len(),
             go_duration(Duration::from_secs(
                 wait.saturating_add(Duration::from_millis(500)).as_secs()
             ))
-        ));
+        ))
+        .wrap_err("--watch stopped: nobody can read its progress on stderr")?;
         std::thread::sleep(wait);
     }
 }
