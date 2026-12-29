@@ -375,7 +375,9 @@ fn status_core(state: &State, config: &Config, json: bool, now: f64, out: &mut d
                 .copied()
                 .max()
                 .unwrap_or(0);
-            let span = next_t - prev_t;
+            // The thresholds are whatever numbers the config file holds: two
+            // too far apart to subtract are the widest span, not an overflow.
+            let span = next_t.saturating_sub(prev_t);
             let progress = if span > 0 {
                 (minutes - prev_t as f64) / span as f64
             } else {
@@ -1778,6 +1780,37 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
         assert_eq!(data["next_threshold"], serde_json::Value::Null);
+    }
+
+    /// The config file takes any numbers as thresholds, and `status` measures
+    /// the way from the last one crossed to the next. Two that are too far
+    /// apart to subtract still get their status.
+    #[test]
+    fn status_survives_thresholds_too_far_apart_to_subtract() {
+        let (_t, paths) = env();
+        std::fs::write(
+            paths.config(),
+            "reset_hour = 2\nnudge_thresholds_minutes = [-1, 9223372036854775807]\nnudge_style = \"gentle\"\n",
+        )
+        .unwrap();
+        write_state(&paths, &crate::state::current_date(2), 5.0, vec![-1], false);
+        let mut out = Vec::new();
+        let code = cmd_status(
+            None,
+            &paths,
+            false,
+            false,
+            false,
+            dt(2026, 4, 14),
+            &mut out,
+            &mut Vec::new(),
+        );
+        assert_eq!(code, 0);
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("to go"),
+            "the way to the next threshold is shown: {text}"
+        );
     }
 
     #[test]
