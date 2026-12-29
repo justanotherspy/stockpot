@@ -48,10 +48,12 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$tap/Casks"
 
-# Its settings and state land in a home of their own, whatever the calling
-# shell points Claude Code, garlic or the config folder at.
+# Its settings land in a home of their own, whatever the calling shell points
+# Claude Code, garlic or the config folder at. It runs from that home too:
+# `setup` takes the repository around the working directory as its project,
+# and this checkout's `.claude/` is not the trial's to rewrite.
 pot() {
-  env -u CLAUDE_CONFIG_DIR -u GARLIC_DIR -u XDG_CONFIG_HOME HOME="$home" "$bin/stockpot" "$@"
+  (cd "$home" && env -u CLAUDE_CONFIG_DIR -u GARLIC_DIR -u XDG_CONFIG_HOME HOME="$home" "$bin/stockpot" "$@")
 }
 
 version="$(scripts/version.sh)"
