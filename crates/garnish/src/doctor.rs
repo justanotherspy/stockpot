@@ -62,7 +62,11 @@ pub fn report_with(
     let _ = writeln!(
         o,
         "on PATH  {}",
-        if on_path { "yes" } else { "no (run `make install` or `garnish install --absolute`)" }
+        if on_path {
+            "yes"
+        } else {
+            "no (run `stockpot link --apply` or `garnish install --absolute`)"
+        }
     );
     let _ = writeln!(o, "git      {}", git_version());
     let _ = writeln!(o);
